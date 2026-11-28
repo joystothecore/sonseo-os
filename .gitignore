@@ -1,0 +1,44 @@
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.key
+*.pem
+*.p12
+*.pfx
+*secret*
+*token*
+*credential*
+!scripts/scan-secrets.mjs
+
+# Local Auth / Encrypted Token Stores
+.dpapi-store/
+.test-state/
+*.dpapi
+
+# Personal Data, Backups & Private Documents
+*.gsheet
+*.gdoc
+*.zip
+*backup*
+*private*
+*personal*
+data/private/
+
+# Build, Dependencies & Runtime Caches
+node_modules/
+dist/
+build/
+.wrangler/
+.pages/
+.vite/
+*.log
+npm-debug.log*
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,13 @@
+{
+  "name": "sonseo-os",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SONSEO OS — Owner-controlled Personal Assistant & Unified Memory OS",
+  "scripts": {
+    "scan:secrets": "node scripts/scan-secrets.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
