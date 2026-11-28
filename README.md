@@ -26,6 +26,7 @@ sonseo-os/
 │   └── google-bridge/    # Google Memory Core / Calendar / Tasks contracts
 ├── docs/
 │   └── ARCHITECTURE.md   # Technical architecture overview
+├── workspace-template/   # Empty folder template for personal Drive/Obsidian workspace (no private data)
 ├── scripts/
 │   └── scan-secrets.mjs  # Pre-commit secret & PII safety scanner
 └── .env.example          # Safe environment variable template

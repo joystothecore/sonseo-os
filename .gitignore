@@ -23,6 +23,8 @@
 *.gdoc
 *.zip
 *backup*
+!workspace-template/MEMORY_CORE/BACKUP/
+!workspace-template/MEMORY_CORE/BACKUP/.gitkeep
 *private*
 *personal*
 data/private/
