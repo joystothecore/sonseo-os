@@ -367,6 +367,39 @@
 
           <section class="section-block">
             <div class="section-head">
+              <h3>실제 웹 알림 · 일일 브리핑 (M4-04)</h3>
+              <span id="notifPermBadge" class="pill">확인 중</span>
+            </div>
+            <div class="card">
+              <p class="body-muted">브라우저 알림 권한을 허용하면 D1에 예약된 알림과 일일 브리핑을 PC·모바일 기기에서 실제 알림으로 수신합니다. (₩0)</p>
+              <div class="btn-row">
+                <button id="btnRequestNotifPerm" class="btn primary sm" type="button">알림 권한 허용</button>
+                <button id="btnTestWebNotif" class="btn outline sm" type="button">테스트 알림 발송</button>
+              </div>
+              <button id="btnBriefingNotif" class="btn secondary sm full-width" type="button">오늘 일일 브리핑 알림 보내기</button>
+
+              <form id="scheduleNotifForm" class="inline-form" style="margin-top:4px;">
+                <input id="notifTitleInput" type="text" placeholder="예약 알림 제목 (예: 30분 전 준비)" maxlength="100" />
+                <select id="notifDelaySelect" class="select-input" style="width:96px;flex-shrink:0;">
+                  <option value="1">1분 뒤</option>
+                  <option value="5">5분 뒤</option>
+                  <option value="30">30분 뒤</option>
+                </select>
+                <button class="btn outline sm" type="submit">예약</button>
+              </form>
+
+              <div class="now-subblock" style="margin-top:4px;">
+                <div class="card-head">
+                  <span class="micro-label">예약된 알림 (연기·해제 제어)</span>
+                  <span id="notifCount" class="pill">0건</span>
+                </div>
+                <div id="notifList" class="stack-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
               <h3>운영 백업 · 무결성 (M6-04)</h3>
             </div>
             <div class="card">

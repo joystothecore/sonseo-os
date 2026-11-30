@@ -100,7 +100,8 @@ const state = {
     completion_rate_pct: 0,
     top_abort_reasons: []
   },
-  m5PkgHistory: []
+  m5PkgHistory: [],
+  notifications: []
 };
 
 function $(id) {
@@ -689,6 +690,139 @@ function renderMemoryTab() {
   }
 }
 
+function updateNotifPermissionBadge() {
+  const badge = $("notifPermBadge");
+  if (!badge) return;
+  if (typeof Notification === "undefined") {
+    badge.textContent = "미지원 브라우저";
+    badge.className = "pill";
+    return;
+  }
+  const perm = Notification.permission;
+  if (perm === "granted") {
+    badge.textContent = "알림 허용됨";
+    badge.className = "pill ok";
+  } else if (perm === "denied") {
+    badge.textContent = "차단됨 (브라우저 설정 확인)";
+    badge.className = "pill";
+  } else {
+    badge.textContent = "권한 대기";
+    badge.className = "pill";
+  }
+}
+
+async function fireWebNotification(title, body) {
+  updateNotifPermissionBadge();
+  if (typeof Notification === "undefined") {
+    showToast(`${title}: ${body}`);
+    return false;
+  }
+  if (Notification.permission !== "granted") {
+    showToast("먼저 [알림 권한 허용]을 눌러주세요.");
+    return false;
+  }
+  try {
+    const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if (reg && typeof reg.showNotification === "function") {
+      await reg.showNotification(title, { body, tag: `sonseo_${Date.now()}` });
+      return true;
+    }
+  } catch {
+    // Fallback to direct Notification constructor
+  }
+  try {
+    new Notification(title, { body });
+    return true;
+  } catch {
+    showToast(`${title}: ${body}`);
+    return false;
+  }
+}
+
+function renderNotifications() {
+  const listEl = $("notifList");
+  const countEl = $("notifCount");
+  if (!listEl) return;
+  const active = state.notifications.filter((n) => n.status === "scheduled" || n.status === "snoozed");
+  if (countEl) countEl.textContent = `${active.length}건`;
+  listEl.innerHTML = "";
+  if (active.length === 0) {
+    listEl.innerHTML = `<div class="item-row">예약된 알림이 없습니다. 위에서 1분 뒤 알림을 예약해 테스트해 보세요.</div>`;
+    return;
+  }
+  for (const n of active) {
+    const at = n.scheduled_at ? new Date(n.scheduled_at).toTimeString().slice(0, 5) : "";
+    const row = document.createElement("div");
+    row.className = "timer-hist-item";
+    row.innerHTML = `
+      <div class="timer-hist-top">
+        <strong>${escapeHtml(n.title)}</strong>
+        <span class="pill">${escapeHtml(n.status === "snoozed" ? `연기됨 · ${at}` : at)}</span>
+      </div>
+      <div class="btn-row" style="margin-top:4px;">
+        <button class="btn outline sm" data-nact="snooze" type="button">10분 연기</button>
+        <button class="btn outline sm" data-nact="cancel" type="button">해제</button>
+      </div>
+    `;
+    row.querySelector('[data-nact="snooze"]').addEventListener("click", async () => {
+      if (state.liveConnected) {
+        const res = await apiFetch(`/api/notifications/${n.id}/snooze`, {
+          method: "POST",
+          body: JSON.stringify({ minutes: 10 })
+        });
+        if (res.ok) {
+          await syncWithBackend();
+          showToast("알림을 10분 연기했습니다.");
+          return;
+        }
+      }
+      n.status = "snoozed";
+      n.scheduled_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      renderNotifications();
+      showToast("알림을 10분 연기했습니다.");
+    });
+    row.querySelector('[data-nact="cancel"]').addEventListener("click", async () => {
+      if (state.liveConnected) {
+        const res = await apiFetch(`/api/notifications/${n.id}/cancel`, { method: "POST" });
+        if (res.ok) {
+          await syncWithBackend();
+          showToast("예약 알림을 해제했습니다.");
+          return;
+        }
+      }
+      n.status = "cancelled";
+      renderNotifications();
+      showToast("예약 알림을 해제했습니다.");
+    });
+    listEl.appendChild(row);
+  }
+}
+
+async function pollDueWebNotifications() {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  if (state.liveConnected) {
+    const res = await apiFetch("/api/notifications/dispatch", { method: "POST" });
+    if (res.ok && Array.isArray(res.data?.dispatched) && res.data.dispatched.length > 0) {
+      for (const n of res.data.dispatched) {
+        await fireWebNotification(`SONSEO OS · ${n.title}`, n.body || "예약된 알림 시각입니다.");
+      }
+      await syncWithBackend();
+    }
+    return;
+  }
+  // Offline/demo local due check
+  const nowMs = Date.now();
+  let changed = false;
+  for (const n of state.notifications) {
+    if ((n.status === "scheduled" || n.status === "snoozed") && Date.parse(n.scheduled_at) <= nowMs) {
+      n.status = "sent";
+      changed = true;
+      await fireWebNotification(`SONSEO OS · ${n.title}`, n.body || "예약된 알림 시각입니다.");
+    }
+  }
+  if (changed) renderNotifications();
+}
+
 function renderM5PkgHistory() {
   const listEl = $("m5PkgHistoryList");
   const countEl = $("m5PkgHistoryCount");
@@ -826,6 +960,10 @@ async function syncWithBackend() {
       if (pkgHist.ok) {
         state.m5PkgHistory = pkgHist.data.items || [];
       }
+      const nList = await apiFetch("/api/notifications");
+      if (nList.ok) {
+        state.notifications = nList.data.notifications || nList.data.items || [];
+      }
       // M6-01: Automatically restore latest D1 web chat session after reload/reconnect
       if (!state.sessionId) {
         const latestSess = await apiFetch("/api/sessions/latest?channel=web");
@@ -848,6 +986,7 @@ async function syncWithBackend() {
       renderRecovery();
       renderTimerHistory();
       renderM5PkgHistory();
+      renderNotifications();
       renderMemoryTab();
       return true;
     }
@@ -1225,6 +1364,64 @@ function wireEvents() {
     showToast(ok ? "백엔드에 다시 연결되었습니다!" : "아직 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.");
   });
 
+  // M4-04: Web Notification permission, test, briefing & D1 schedule handlers
+  $("btnRequestNotifPerm")?.addEventListener("click", async () => {
+    if (typeof Notification === "undefined") {
+      showToast("이 브라우저는 웹 알림을 지원하지 않습니다.");
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    updateNotifPermissionBadge();
+    showToast(perm === "granted" ? "웹 알림이 허용되었습니다!" : "알림 권한이 허용되지 않았습니다.");
+  });
+
+  $("btnTestWebNotif")?.addEventListener("click", async () => {
+    const ok = await fireWebNotification("SONSEO OS · 테스트 알림", "실제 기기 웹 알림이 정상 작동합니다! (₩0)");
+    if (ok) showToast("테스트 알림을 발송했습니다!");
+  });
+
+  $("btnBriefingNotif")?.addEventListener("click", async () => {
+    const headline = $("heroHeadline")?.textContent || "오늘의 브리핑을 확인해 보세요.";
+    const evtCount = state.events.length;
+    const ok = await fireWebNotification("SONSEO OS · 오늘 일일 브리핑", `${headline} (일정 ${evtCount}건)`);
+    if (ok) showToast("일일 브리핑 알림을 발송했습니다!");
+  });
+
+  $("scheduleNotifForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("notifTitleInput").value.trim() || "SONSEO OS 리마인더";
+    const delayMin = Math.max(1, Number($("notifDelaySelect")?.value || 1));
+    const scheduledAt = new Date(Date.now() + delayMin * 60 * 1000).toISOString();
+
+    if (state.liveConnected) {
+      const res = await apiFetch("/api/notifications", {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          body: `${delayMin}분 전 예약된 알림입니다.`,
+          scheduled_at: scheduledAt,
+          channel: "web"
+        })
+      });
+      if (res.ok) {
+        $("notifTitleInput").value = "";
+        await syncWithBackend();
+        showToast(`${delayMin}분 뒤 알림을 D1에 예약했습니다.`);
+        return;
+      }
+    }
+    state.notifications.unshift({
+      id: `ntf_local_${Date.now()}`,
+      title,
+      body: `${delayMin}분 전 예약된 알림입니다.`,
+      scheduled_at: scheduledAt,
+      status: "scheduled"
+    });
+    $("notifTitleInput").value = "";
+    renderNotifications();
+    showToast(`${delayMin}분 뒤 테스트 알림이 예약되었습니다.`);
+  });
+
   // M6-04: Operational D1 Backup JSON Download
   $("btnDownloadBackup")?.addEventListener("click", async () => {
     let payload = null;
@@ -1408,8 +1605,11 @@ renderChat();
 renderRecovery();
 renderTimerHistory();
 renderM5PkgHistory();
+renderNotifications();
+updateNotifPermissionBadge();
 renderMemoryTab();
 renderStatus(null);
 loadWeather();
 syncWithBackend();
 setInterval(() => renderTimetable(), 60_000);
+setInterval(() => pollDueWebNotifications(), 30_000);
