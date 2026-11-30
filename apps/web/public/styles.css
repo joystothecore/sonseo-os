@@ -580,16 +580,83 @@ body {
   color: #211c2d;
 }
 
-/* Bottom NOW Active Event Panel */
+/* Floating NOW Active Event Sheet (above bottom nav on Today tab; drag down to minimize) */
 .now-panel {
   border: 1.5px solid var(--now-accent);
   box-shadow: var(--now-glow);
+}
+.now-floating {
+  position: fixed;
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: calc(100% - 24px);
+  max-width: 696px;
+  z-index: 26;
+  padding: 8px 14px 12px;
+  gap: 6px;
+  max-height: 46dvh;
+  overflow-y: auto;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), padding 0.2s ease, box-shadow 0.2s ease;
+}
+.now-floating.minimized {
+  padding: 6px 14px 9px;
+  max-height: 76px;
+  overflow: hidden;
+}
+.now-floating.minimized .now-collapsible {
+  max-height: 0;
+  opacity: 0;
+  margin-top: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.now-collapsible {
+  max-height: 360px;
+  opacity: 1;
+  transition: max-height 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+.now-drag-handle {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 2px 0 4px;
+  cursor: ns-resize;
+  display: flex;
+  justify-content: center;
+  touch-action: none;
+}
+.drag-bar {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-default);
+}
+.now-head-row {
+  flex-wrap: nowrap;
+}
+.now-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.sm-icon {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
 }
 .now-title-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
+}
+.now-title-wrap h3 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .now-pill {
   font-size: 10px;
@@ -607,14 +674,35 @@ body {
 .now-panel-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   padding-top: 8px;
+  margin-top: 6px;
   border-top: 1px solid var(--border-default);
 }
 .now-subblock {
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+/* Give Today tab extra bottom breathing room for the floating NOW sheet */
+#tab-today {
+  padding-bottom: 180px;
+}
+
+@media (min-width: 1024px) {
+  .now-floating {
+    bottom: 18px;
+    left: auto;
+    right: auto;
+    transform: none;
+    position: sticky;
+    width: 100%;
+    max-width: 100%;
+  }
+  #tab-today {
+    padding-bottom: 24px;
+  }
 }
 
 .timetable-list {

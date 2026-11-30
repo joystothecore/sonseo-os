@@ -112,42 +112,50 @@
             </div>
           </section>
 
-          <!-- NOW Active Event Panel (shown below timetable when current time has an event) -->
-          <section id="nowEventPanel" class="card now-panel" aria-label="현재 진행 중인 일정">
-            <div class="card-head">
+          <!-- NOW Active Event Floating Sheet (fixed above bottom nav on Today tab; drag down to minimize) -->
+          <section id="nowEventPanel" class="card now-panel now-floating" aria-label="현재 진행 중인 일정" data-no-swipe="true">
+            <button id="nowDragHandle" class="now-drag-handle" type="button" aria-label="NOW 보드 최소화/펼치기" title="아래로 당기거나 눌러서 최소화/펼치기">
+              <span class="drag-bar" aria-hidden="true"></span>
+            </button>
+            <div class="card-head now-head-row">
               <div class="now-title-wrap">
                 <span class="now-pill">NOW</span>
                 <h3 id="nowPanelTitle">현재 시각 일정 확인 중...</h3>
               </div>
-              <button id="btnNowOpenDetail" class="btn outline sm hidden" type="button">30분 체크</button>
+              <div class="now-head-btns">
+                <button id="btnNowOpenDetail" class="btn outline sm hidden" type="button">30분 체크</button>
+                <button id="btnNowToggleMin" class="icon-btn sm-icon" type="button" aria-label="최소화/펼치기">⌄</button>
+              </div>
             </div>
-            <p id="nowPanelMeta" class="body-muted"></p>
+            <div id="nowCollapsible" class="now-collapsible">
+              <p id="nowPanelMeta" class="body-muted"></p>
 
-            <div id="nowPanelBody" class="now-panel-body hidden">
-              <div class="now-subblock">
-                <div class="card-head">
-                  <span class="micro-label">하위 태스크 (0~5)</span>
-                  <span id="nowTodoCount" class="pill">0/5</span>
+              <div id="nowPanelBody" class="now-panel-body hidden">
+                <div class="now-subblock">
+                  <div class="card-head">
+                    <span class="micro-label">하위 태스크 (0~5)</span>
+                    <span id="nowTodoCount" class="pill">0/5</span>
+                  </div>
+                  <div id="nowTodoList" class="stack-list"></div>
+                  <form id="nowTodoForm" class="inline-form">
+                    <input id="nowTodoInput" type="text" placeholder="하위 태스크 추가..." maxlength="80" />
+                    <button class="btn outline sm" type="submit">추가</button>
+                  </form>
                 </div>
-                <div id="nowTodoList" class="stack-list"></div>
-                <form id="nowTodoForm" class="inline-form">
-                  <input id="nowTodoInput" type="text" placeholder="하위 태스크 추가..." maxlength="80" />
-                  <button class="btn outline sm" type="submit">추가</button>
-                </form>
+
+                <div class="now-subblock">
+                  <span class="micro-label">일정 메모</span>
+                  <div id="nowMemoList" class="stack-list"></div>
+                  <form id="nowMemoForm" class="inline-form">
+                    <input id="nowMemoInput" type="text" placeholder="진행 중 떠오른 메모를 빠르게 기록..." maxlength="200" />
+                    <button class="btn primary sm" type="submit">저장</button>
+                  </form>
+                </div>
               </div>
 
-              <div class="now-subblock">
-                <span class="micro-label">일정 메모</span>
-                <div id="nowMemoList" class="stack-list"></div>
-                <form id="nowMemoForm" class="inline-form">
-                  <input id="nowMemoInput" type="text" placeholder="진행 중 떠오른 메모를 빠르게 기록..." maxlength="200" />
-                  <button class="btn primary sm" type="submit">저장</button>
-                </form>
+              <div id="nowEmptyAction" class="hidden" style="margin-top:6px;">
+                <button id="btnAddNowTestEvent" class="btn outline sm" type="button">지금 시각에 테스트 일정 넣어보기</button>
               </div>
-            </div>
-
-            <div id="nowEmptyAction" class="hidden">
-              <button id="btnAddNowTestEvent" class="btn outline sm" type="button">지금 시각에 테스트 일정 넣어보기</button>
             </div>
           </section>
 

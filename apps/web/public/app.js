@@ -1013,8 +1013,50 @@ function wireEvents() {
     showToast("테스트 환류 완료! 위 '승인 대기 후보'에 추가되었습니다.");
   });
 
-  // 24h Timetable & NOW Active Event Panel handlers
+  // 24h Timetable & NOW Active Event Floating Sheet handlers
   $("btnScrollNow")?.addEventListener("click", () => scrollTimetableToNow(true));
+
+  function setNowMinimized(minimized) {
+    const panel = $("nowEventPanel");
+    const toggleBtn = $("btnNowToggleMin");
+    if (!panel) return;
+    panel.classList.toggle("minimized", minimized);
+    if (toggleBtn) toggleBtn.textContent = minimized ? "⌃" : "⌄";
+  }
+
+  $("btnNowToggleMin")?.addEventListener("click", () => {
+    const isMin = $("nowEventPanel")?.classList.contains("minimized");
+    setNowMinimized(!isMin);
+  });
+
+  $("nowDragHandle")?.addEventListener("click", () => {
+    const isMin = $("nowEventPanel")?.classList.contains("minimized");
+    setNowMinimized(!isMin);
+  });
+
+  // Drag down on NOW sheet handle/header to minimize, drag up to expand
+  const nowPanelEl = $("nowEventPanel");
+  if (nowPanelEl) {
+    let nowTouchY = 0;
+    nowPanelEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        nowTouchY = e.touches[0].clientY;
+      },
+      { passive: true }
+    );
+    nowPanelEl.addEventListener(
+      "touchend",
+      (e) => {
+        if (e.changedTouches.length !== 1) return;
+        const dy = e.changedTouches[0].clientY - nowTouchY;
+        if (dy > 36) setNowMinimized(true);
+        else if (dy < -36) setNowMinimized(false);
+      },
+      { passive: true }
+    );
+  }
 
   $("btnNowOpenDetail")?.addEventListener("click", () => {
     const active = state.events.find((e) => e.id === state.nowActiveEventId);
@@ -1092,6 +1134,7 @@ function wireEvents() {
         if (e.touches.length !== 1) return;
         const tag = String(e.target?.tagName || "").toUpperCase();
         if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
+        if (e.target?.closest?.('[data-no-swipe="true"]')) return;
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
         swipeTracking = true;
