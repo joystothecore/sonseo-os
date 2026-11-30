@@ -3,6 +3,7 @@
   "name": "sonseo-os-dev",
   "main": "src/index.js",
   "compatibility_date": "2026-01-01",
+  "compatibility_flags": ["fetch_redirect_error"],
   "d1_databases": [
     {
       "binding": "DB",
@@ -24,6 +25,7 @@
   "env": {
     "production": {
       "name": "sonseo-os-worker",
+      "compatibility_flags": ["fetch_redirect_error"],
       "triggers": {
         "crons": ["*/5 * * * *"]
       },

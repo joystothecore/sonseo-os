@@ -242,7 +242,9 @@ export async function verifyOwnerRequest(request, env = {}, opts = {}) {
     let candidateKeys = [];
     try {
       candidateKeys = await resolveRs256Keys(env, header.kid || null, fetchFn);
-    } catch {
+    } catch (err) {
+      // Operator-only diagnostic (never returned to clients): error class + message, no secrets.
+      console.error("AUTH_JWKS_FETCH_FAILED", String(err?.name || "Error"), String(err?.message || "").slice(0, 200));
       return { ok: false, status: 401, code: "AUTH_JWKS_FETCH_FAILED" };
     }
     if (candidateKeys.length === 0) {
