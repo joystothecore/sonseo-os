@@ -1,6 +1,7 @@
 /**
- * SONSEO OS — Mobile-First PWA Client (M0-05 v2 Approved Spec)
- * Connects to Cloudflare Worker API when authenticated, with clean synthetic offline fallback.
+ * SONSEO OS — Dust Mist Mobile & PC PWA Client (Figma Design System + M0-05 v2)
+ * Same-origin `/api/*` via Cloudflare Pages Functions Service Binding on *.pages.dev,
+ * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
 const DEFAULT_API_BASE =
@@ -8,9 +9,17 @@ const DEFAULT_API_BASE =
     ? ""
     : "http://127.0.0.1:8787";
 
+const ENERGY_COPY = {
+  normal: "오늘은 핵심 1개만 끝내도 충분해요",
+  low: "저에너지 모드 · 5분 워밍업 1개만 가볍게 해봐요",
+  rest: "휴식 모드 · 오늘은 회복이 가장 중요한 일정이에요"
+};
+
 const state = {
   apiBase: DEFAULT_API_BASE,
-  devJwt: "", // Memory-only (never persisted to localStorage)
+  devJwt: "", // Memory-only (never persisted)
+  theme: "light", // "light" (Dust Mist) | "dark" (Purple Dark)
+  energyMode: "normal", // "normal" | "low" | "rest"
   liveConnected: false,
   sessionId: null,
   activeTab: "today",
@@ -19,36 +28,46 @@ const state = {
   events: [
     {
       id: "evt_syn_001",
-      start: "10:00",
+      start: "09:30",
       end: "11:00",
-      summary: "[합성] Stage 1 MVP 핵심 점검",
+      summary: "M1 백엔드 API 스키마 점검",
       category: "work",
-      isFocus: true,
+      isFocus: false,
       location: null
     },
     {
       id: "evt_syn_002",
-      start: "14:00",
-      end: "14:30",
-      summary: "[합성] 가벼운 산책 및 휴식",
+      start: "13:00",
+      end: "15:30",
+      summary: "UI 테마 토큰 & 피그마 뼈대 커스텀",
+      category: "focus",
+      isFocus: true,
+      location: "근처 카페 (합성)"
+    },
+    {
+      id: "evt_syn_003",
+      start: "16:30",
+      end: "17:30",
+      summary: "동네 산책 & 커피 리프레시",
       category: "health",
       isFocus: false,
-      location: "근처 공원 (합성)"
+      location: null
     }
   ],
   approvals: [],
   recovery: {
     id: null,
-    title: "[합성] 중단된 문서 초안 마무리",
-    last_checkpoint: "목차 2개 작성 후 잠시 중단됨",
-    first_tiny_step: "[5분 첫 행동] 문서 열고 다음 한 줄만 적어보기",
-    reward_hint: "5분 첫 행동만 끝내면 따뜻한 음료 한 잔 + 10분 휴식!"
+    title: "못 시작해도 괜찮아요. 딱 5분만 열어봐요.",
+    last_checkpoint: "완벽하게 끝낼 필요 없이, 화면만 켜고 첫 줄만 보는 게 오늘 목표예요.",
+    first_tiny_step: "이것만 5분 시작하면 → 따뜻한 음료 + 10분 휴식!",
+    reward_hint: "작은 보상과 연결하면 뇌의 시작 저항이 절반으로 줄어들어요."
   },
   memories: [],
   candidates: [],
   chatHistory: [
     {
       role: "assistant",
+      time: "지금",
       content: "안녕하세요! AI 호출 없이도 일정·할 일·메모·기억 검색이 즉시 작동합니다. (/브리핑, /메모, 내일 오후 3시 치과 예약 등)"
     }
   ],
@@ -60,12 +79,48 @@ function $(id) {
   return document.getElementById(id);
 }
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function showToast(msg) {
   const el = $("toast");
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => el.classList.add("hidden"), 2600);
+}
+
+function applyTheme(nextTheme) {
+  const mode = nextTheme === "dark" ? "dark" : "light";
+  state.theme = mode;
+  document.documentElement.setAttribute("data-theme", mode);
+  const meta = $("metaThemeColor");
+  if (meta) meta.setAttribute("content", mode === "dark" ? "#211c2d" : "#e2e3e9");
+
+  document.querySelectorAll("[data-theme-choice]").forEach((tile) => {
+    const isAct = tile.dataset.themeChoice === mode;
+    tile.classList.toggle("active", isAct);
+  });
+
+  const sideName = $("sidebarThemeName");
+  if (sideName) {
+    sideName.textContent = mode === "dark" ? "🌙 Purple Dark (Active)" : "☀️ Dust Mist Light (Active)";
+  }
+}
+
+function applyEnergyMode(mode) {
+  state.energyMode = mode;
+  document.querySelectorAll(".energy-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.energy === mode);
+  });
+  if (!state.liveConnected) {
+    $("heroHeadline").textContent = ENERGY_COPY[mode] || ENERGY_COPY.normal;
+  }
 }
 
 async function apiFetch(path, opts = {}) {
@@ -87,10 +142,18 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
   });
-  document.querySelectorAll(".nav-btn").forEach((b) => {
+  document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tabName);
   });
   $("chatForm").classList.toggle("hidden", tabName !== "chat");
+}
+
+function categoryBadgeLabel(cat, isFocus) {
+  if (isFocus || cat === "focus") return "FOCUS";
+  if (cat === "work") return "DEV";
+  if (cat === "health") return "REST";
+  if (cat === "life") return "LIFE";
+  return "PLAN";
 }
 
 function renderTimetable() {
@@ -101,22 +164,40 @@ function renderTimetable() {
     return;
   }
   for (const evt of state.events) {
+    const row = document.createElement("div");
+    row.className = "slot-row";
+
+    const rail = document.createElement("div");
+    rail.className = `slot-rail-time${evt.isFocus ? " is-focus" : ""}`;
+    rail.textContent = evt.start || "09:00";
+
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `slot-card cat-${evt.category || "general"}${evt.isFocus ? " focus-glow" : ""}`;
+
     const todos = state.subTodosByEvent[evt.id] || [];
-    const metaParts = [];
-    if (evt.location) metaParts.push(`📍 ${evt.location}`);
-    if (todos.length > 0) metaParts.push(`✅ 투두 ${todos.filter((t) => t.done).length}/${todos.length}`);
+    const metaParts = [`${evt.start}-${evt.end}`];
+    if (evt.location) metaParts.push(`🚌 ${evt.location}`);
+    if (todos.length > 0) metaParts.push(`서브할일 ${todos.filter((t) => t.done).length}/${todos.length}`);
+
+    const catText = categoryBadgeLabel(evt.category, evt.isFocus);
     btn.innerHTML = `
-      <span class="slot-time">${evt.start}~${evt.end}</span>
+      <span class="slot-bar" aria-hidden="true"></span>
       <div class="slot-body">
-        <div class="slot-title">${evt.summary}</div>
-        ${metaParts.length ? `<div class="slot-meta">${metaParts.join(" · ")}</div>` : ""}
+        <div class="slot-badges">
+          <span class="cat-badge">${escapeHtml(catText)}</span>
+          ${evt.isFocus ? `<span class="cat-badge focus">FOCUS GLOW</span>` : ""}
+        </div>
+        <div class="slot-title">${escapeHtml(evt.summary)}</div>
+        <div class="slot-meta">${escapeHtml(metaParts.join(" · "))}</div>
+        ${evt.isFocus ? `<span class="slot-checkin-chip">⏰ 30분 전 상황 체크 &amp; 일정 자동 조정</span>` : ""}
       </div>
     `;
     btn.addEventListener("click", () => openEventModal(evt));
-    container.appendChild(btn);
+
+    row.appendChild(rail);
+    row.appendChild(btn);
+    container.appendChild(row);
   }
 }
 
@@ -134,12 +215,12 @@ function renderApprovals() {
     const label = appr.payload?.summary || appr.payload?.title || appr.action_type;
     row.innerHTML = `
       <div>
-        <strong>${label}</strong>
-        <div class="slot-meta">${appr.action_type} · 10분 만료</div>
+        <strong>${escapeHtml(label)}</strong>
+        <div class="slot-meta">${escapeHtml(appr.action_type)} · 10분 만료</div>
       </div>
       <div class="btn-row">
-        <button class="btn primary" data-act="approve" type="button">승인</button>
-        <button class="btn danger" data-act="reject" type="button">취소</button>
+        <button class="btn primary sm" data-act="approve" type="button">승인</button>
+        <button class="btn outline sm" data-act="reject" type="button">취소</button>
       </div>
     `;
     row.querySelector('[data-act="approve"]').addEventListener("click", () => handleApproval(appr.id, "approve"));
@@ -200,9 +281,9 @@ function renderSubTodos() {
     row.innerHTML = `
       <label style="display:flex;align-items:center;gap:8px;flex:1;cursor:pointer;">
         <input type="checkbox" ${todo.done ? "checked" : ""} />
-        <span style="${todo.done ? "text-decoration:line-through;opacity:0.6" : ""}">${todo.text}</span>
+        <span style="${todo.done ? "text-decoration:line-through;opacity:0.6" : ""}">${escapeHtml(todo.text)}</span>
       </label>
-      <button class="btn danger" type="button">삭제</button>
+      <button class="btn outline sm" type="button">삭제</button>
     `;
     row.querySelector("input").addEventListener("change", (e) => {
       todo.done = e.target.checked;
@@ -218,24 +299,68 @@ function renderSubTodos() {
   });
 }
 
-function renderChat() {
-  const box = $("chatMessages");
-  box.innerHTML = "";
+function renderChatList(targetEl) {
+  if (!targetEl) return;
+  targetEl.innerHTML = "";
   for (const m of state.chatHistory) {
     const div = document.createElement("div");
     div.className = `bubble ${m.role}`;
-    div.textContent = m.content;
-    box.appendChild(div);
+    const meta = document.createElement("div");
+    meta.className = "bubble-meta";
+    meta.textContent = m.role === "user" ? `ME · ${m.time || "지금"}` : `SONSEO OS · ${m.time || "지금"}`;
+    const body = document.createElement("div");
+    body.textContent = m.content;
+    div.appendChild(meta);
+    div.appendChild(body);
+    targetEl.appendChild(div);
   }
-  box.scrollTop = box.scrollHeight;
+  targetEl.scrollTop = targetEl.scrollHeight;
+}
+
+function renderChat() {
+  renderChatList($("chatMessages"));
+  renderChatList($("dockChatPreview"));
+}
+
+async function submitChatMessage(rawText) {
+  const message = String(rawText || "").trim();
+  if (!message) return;
+  const nowStr = new Date().toTimeString().slice(0, 5);
+  state.chatHistory.push({ role: "user", time: nowStr, content: message });
+  renderChat();
+
+  if (state.liveConnected) {
+    const res = await apiFetch("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ session_id: state.sessionId, message })
+    });
+    if (res.ok) {
+      state.sessionId = res.data.session_id;
+      state.chatHistory.push({ role: "assistant", time: nowStr, content: res.data.reply });
+      renderChat();
+      await syncWithBackend();
+      return;
+    }
+  }
+  state.chatHistory.push({
+    role: "assistant",
+    time: nowStr,
+    content: `[오프라인 ₩0 응답] "${message}" 입력을 기록했습니다. 백엔드와 연결되면 D1에 실시간 저장됩니다.`
+  });
+  renderChat();
 }
 
 function renderRecovery() {
   const r = state.recovery;
-  $("recoveryTitle").textContent = r.title || "중단된 업무가 없습니다";
+  $("recoveryTitle").textContent = r.title || "못 시작해도 괜찮아요. 딱 5분만 열어봐요.";
   $("recoveryCheckpoint").textContent = r.last_checkpoint ? `중단 지점: ${r.last_checkpoint}` : "";
-  $("recoveryFirstStep").textContent = r.first_tiny_step || r.firstTinyStep || "가벼운 5분 첫 행동을 시작해 보세요.";
-  $("recoveryReward").textContent = r.reward_hint || r.rewardHint || "5분만 끝내도 충분합니다!";
+  const firstStep = r.first_tiny_step || r.firstTinyStep || "가벼운 5분 첫 행동을 시작해 보세요.";
+  const reward = r.reward_hint || r.rewardHint || "5분만 끝내도 충분합니다!";
+  $("recoveryFirstStep").textContent = firstStep;
+  $("recoveryReward").textContent = reward;
+  if ($("dockRecoveryHint")) {
+    $("dockRecoveryHint").textContent = firstStep;
+  }
 }
 
 function formatSec(sec) {
@@ -244,13 +369,19 @@ function formatSec(sec) {
   return `${m}:${s}`;
 }
 
+function updateTimerDisplays() {
+  const txt = formatSec(Math.max(0, state.timerRemainingSec));
+  $("timerDisplay").textContent = txt;
+  if ($("dockTimerDisplay")) $("dockTimerDisplay").textContent = txt;
+}
+
 function startTimer(seconds) {
   clearInterval(state.timerHandle);
   state.timerRemainingSec = seconds;
-  $("timerDisplay").textContent = formatSec(state.timerRemainingSec);
+  updateTimerDisplays();
   state.timerHandle = setInterval(() => {
     state.timerRemainingSec -= 1;
-    $("timerDisplay").textContent = formatSec(Math.max(0, state.timerRemainingSec));
+    updateTimerDisplays();
     if (state.timerRemainingSec <= 0) {
       clearInterval(state.timerHandle);
       $("abortReasonBox").classList.add("hidden");
@@ -266,32 +397,38 @@ function renderMemoryTab() {
     resBox.innerHTML = `<div class="item-row">검색어를 입력해 승인된 기억을 조회하세요.</div>`;
   } else {
     for (const m of state.memories) {
-      const row = document.createElement("div");
-      row.className = "item-row";
-      row.innerHTML = `<div><strong>[${m.category}]</strong> ${m.value}<div class="slot-meta">v${m.version} · ${m.sensitivity_level}</div></div>`;
-      resBox.appendChild(row);
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div class="micro-label">${escapeHtml(String(m.category || "MEMORY").toUpperCase())} · CONFIRMED</div>
+        <strong>${escapeHtml(m.value)}</strong>
+        <div class="slot-meta">v${escapeHtml(m.version)} · ${escapeHtml(m.sensitivity_level)}</div>
+      `;
+      resBox.appendChild(card);
     }
   }
 
-  $("candidateCount").textContent = `${state.candidates.length}건`;
+  $("candidateCount").textContent = `PENDING: ${state.candidates.length}`;
   const candBox = $("candidateList");
   candBox.innerHTML = "";
   if (state.candidates.length === 0) {
     candBox.innerHTML = `<div class="item-row">검토 대기 중인 기억 후보가 없습니다.</div>`;
   } else {
     for (const c of state.candidates) {
-      const row = document.createElement("div");
-      row.className = "item-row";
-      row.innerHTML = `
-        <div><strong>[${c.category}]</strong> ${c.value}<div class="slot-meta">상태: pending</div></div>
+      const card = document.createElement("div");
+      card.className = "candidate-card";
+      card.innerHTML = `
+        <div class="micro-label accent-rose-text">CANDIDATE · ${escapeHtml(String(c.category || "PREFERENCE").toUpperCase())}</div>
+        <strong>${escapeHtml(c.value)}</strong>
+        <div class="slot-meta">소유자 승인 전까지 기억 DB에 반영되지 않음</div>
         <div class="btn-row">
-          <button class="btn primary" data-dec="approve" type="button">승인</button>
-          <button class="btn danger" data-dec="reject" type="button">거절</button>
+          <button class="btn primary" data-dec="approve" type="button">승인 확정</button>
+          <button class="btn outline" data-dec="reject" type="button">거절</button>
         </div>
       `;
-      row.querySelector('[data-dec="approve"]').addEventListener("click", () => reviewCandidate(c.candidate_id, "approve"));
-      row.querySelector('[data-dec="reject"]').addEventListener("click", () => reviewCandidate(c.candidate_id, "reject"));
-      candBox.appendChild(row);
+      card.querySelector('[data-dec="approve"]').addEventListener("click", () => reviewCandidate(c.candidate_id, "approve"));
+      card.querySelector('[data-dec="reject"]').addEventListener("click", () => reviewCandidate(c.candidate_id, "reject"));
+      candBox.appendChild(card);
     }
   }
 }
@@ -321,16 +458,19 @@ function renderStatus(healthData = null) {
     externalSendEnabled: false,
     freeGeminiPiiBlocked: true
   };
-  const tiles = [
-    { label: "인증 경계 (Cloudflare Access)", val: g.authEnforced ? "ENFORCED" : "OFF" },
-    { label: "외부 전송 스위치", val: g.externalSendEnabled ? "ON" : "OFF (안전 차단)" },
-    { label: "무료 Gemini PII 전송", val: g.freeGeminiPiiBlocked ? "영구 차단" : "경고" },
-    { label: "OpenAI 월 예산 상한", val: "₩0 / ₩3,000 Hard Cap" },
-    { label: "실시간 날씨 API", val: "Open-Meteo (₩0)" },
-    { label: "음성 입력", val: "Web Speech API (₩0)" }
+  const rows = [
+    { label: "Cloudflare Access", val: g.authEnforced ? "OWNER ONLY" : "OFF", cls: "ok" },
+    { label: "Telegram ↔ Web 동기화", val: state.liveConnected ? "LIVE · D1" : "DEMO", cls: state.liveConnected ? "ok" : "" },
+    { label: "Google Memory Core", val: healthData?.memoryBackend === "google_live_sheets" ? "LIVE · SHEETS" : "SYNTHETIC", cls: healthData?.memoryBackend === "google_live_sheets" ? "ok" : "" },
+    { label: "Open-Meteo 날씨 API", val: "₩0 · FREE", cls: "ok" },
+    { label: "OpenAI 선불 월 한도", val: g.externalSendEnabled ? "ACTIVE / $2 CAP" : "₩0 / ₩3,000", cls: "" },
+    { label: "무료 Gemini PII 전송", val: g.freeGeminiPiiBlocked ? "LOCKED 🔒" : "WARN", cls: "locked" }
   ];
-  $("statusGrid").innerHTML = tiles
-    .map((t) => `<div class="status-tile"><div class="label">${t.label}</div><div class="val">${t.val}</div></div>`)
+  $("statusGrid").innerHTML = rows
+    .map(
+      (r) =>
+        `<div class="guardrail-row"><span>${escapeHtml(r.label)}</span><span class="guardrail-badge ${r.cls}">${escapeHtml(r.val)}</span></div>`
+    )
     .join("");
 }
 
@@ -345,38 +485,38 @@ async function loadWeather() {
     const code = Number(data.current?.weather_code ?? 0);
     const isRain = code >= 51;
     const isCloudy = code >= 2 && code < 51;
-    $("weatherIcon").textContent = isRain ? "🌧️" : isCloudy ? "☁️" : "☀️";
-    $("weatherTemp").textContent = `${temp}°`;
-    $("heroBanner").className = `hero-banner ${isRain ? "weather-rain" : isCloudy ? "weather-cloudy" : "weather-clear"}`;
+    $("weatherIcon").textContent = isRain ? "비" : isCloudy ? "흐림" : "맑음";
+    $("weatherTemp").textContent = `${temp}°C`;
     const days = (data.daily?.time || []).map(
       (d, i) => `<div class="item-row"><span>${d}</span><strong>${Math.round(data.daily.temperature_2m_min[i])}° / ${Math.round(data.daily.temperature_2m_max[i])}°</strong></div>`
     );
     $("weatherDetailBody").innerHTML =
       `<div class="item-row"><span>서울 현재 기온</span><strong>${temp}°C</strong></div>` + days.join("");
   } catch {
-    $("weatherIcon").textContent = "☀️";
-    $("weatherTemp").textContent = "12°";
+    $("weatherIcon").textContent = "맑음";
+    $("weatherTemp").textContent = "12°C";
     $("weatherDetailBody").innerHTML = `<div class="item-row">오프라인/합성 폴백: 서울 맑음 12°C (Open-Meteo 무료 API)</div>`;
   }
 }
 
 async function syncWithBackend() {
   try {
-    const health = await apiFetch("/health");
+    const health = await apiFetch("/api/health");
     if (!health.ok) throw new Error("health_failed");
-    renderStatus(health.data);
 
     const brief = await apiFetch("/api/briefing");
     if (brief.ok) {
       state.liveConnected = true;
-      $("connectionBadge").textContent = "Worker 실시간 연결";
+      $("connectionBadge").textContent = "LIVE";
       $("connectionBadge").className = "conn-badge live";
-      $("headerDate").textContent = `${brief.data.date_kst} · ${health.data.storage}`;
+      $("headerDate").textContent = `${brief.data.date_kst} · DAY ESSENCE`;
       $("heroHeadline").textContent = brief.data.headline;
       if (brief.data.goals?.[0]) {
         $("heroGoal").textContent = `본질 목표: ${brief.data.goals[0].title}`;
       }
-      state.events = brief.data.events || state.events;
+      if (Array.isArray(brief.data.events)) {
+        state.events = brief.data.events;
+      }
       if (brief.data.paused_recovery) {
         state.recovery = brief.data.paused_recovery;
       }
@@ -384,25 +524,62 @@ async function syncWithBackend() {
       if (appr.ok) state.approvals = appr.data.items || [];
       const cands = await apiFetch("/api/memory/candidates");
       if (cands.ok) state.candidates = cands.data.candidates || [];
+      renderStatus(health.data);
       renderTimetable();
       renderApprovals();
       renderRecovery();
       renderMemoryTab();
       return true;
     }
+    renderStatus(health.data);
   } catch {
     // Keep clean offline synthetic mode
   }
   state.liveConnected = false;
-  $("connectionBadge").textContent = "합성 데모";
+  $("connectionBadge").textContent = "합성";
   $("connectionBadge").className = "conn-badge demo";
   renderStatus(null);
   return false;
 }
 
+function triggerVoiceInput(targetInputId) {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    showToast("이 브라우저는 Web Speech API 음성인식을 지원하지 않습니다.");
+    return;
+  }
+  const rec = new SpeechRec();
+  rec.lang = "ko-KR";
+  rec.onresult = (ev) => {
+    const transcript = ev.results?.[0]?.[0]?.transcript || "";
+    if (transcript && $(targetInputId)) $(targetInputId).value = transcript;
+  };
+  rec.onerror = () => showToast("음성인식을 시작할 수 없습니다.");
+  rec.start();
+  showToast("🎤 듣고 있습니다...");
+}
+
 function wireEvents() {
-  document.querySelectorAll(".nav-btn").forEach((btn) => {
+  document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  document.querySelectorAll("[data-theme-choice]").forEach((tile) => {
+    tile.addEventListener("click", () => {
+      applyTheme(tile.dataset.themeChoice);
+      showToast(tile.dataset.themeChoice === "dark" ? "Purple Dark 테마 적용" : "Dust Mist Light 테마 적용");
+    });
+  });
+
+  $("topThemeBtn")?.addEventListener("click", () => {
+    applyTheme(state.theme === "dark" ? "light" : "dark");
+  });
+  $("sidebarThemeToggle")?.addEventListener("click", () => {
+    applyTheme(state.theme === "dark" ? "light" : "dark");
+  });
+
+  document.querySelectorAll(".energy-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applyEnergyMode(btn.dataset.energy));
   });
 
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
@@ -452,65 +629,47 @@ function wireEvents() {
 
   $("chatForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const message = $("chatInput").value.trim();
-    if (!message) return;
+    const msg = $("chatInput").value.trim();
+    if (!msg) return;
     $("chatInput").value = "";
-    state.chatHistory.push({ role: "user", content: message });
-    renderChat();
-
-    if (state.liveConnected) {
-      const res = await apiFetch("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({ session_id: state.sessionId, message })
-      });
-      if (res.ok) {
-        state.sessionId = res.data.session_id;
-        state.chatHistory.push({ role: "assistant", content: res.data.reply });
-        renderChat();
-        await syncWithBackend();
-        return;
-      }
-    }
-    state.chatHistory.push({
-      role: "assistant",
-      content: `[합성 오프라인 응답 · ₩0] "${message}" 입력을 기록했습니다. 상태 탭에서 Worker를 연결하면 D1에 실시간 저장됩니다.`
-    });
-    renderChat();
+    await submitChatMessage(msg);
   });
 
-  $("btnVoice").addEventListener("click", () => {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      showToast("이 브라우저는 Web Speech API 음성인식을 지원하지 않습니다.");
-      return;
-    }
-    const rec = new SpeechRec();
-    rec.lang = "ko-KR";
-    rec.onresult = (ev) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript || "";
-      if (transcript) $("chatInput").value = transcript;
-    };
-    rec.onerror = () => showToast("음성인식을 시작할 수 없습니다.");
-    rec.start();
-    showToast("🎤 듣고 있습니다...");
+  $("dockChatForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("dockChatInput").value.trim();
+    if (!msg) return;
+    $("dockChatInput").value = "";
+    await submitChatMessage(msg);
   });
+
+  $("btnVoice").addEventListener("click", () => triggerVoiceInput("chatInput"));
+  $("dockBtnVoice")?.addEventListener("click", () => triggerVoiceInput("dockChatInput"));
 
   $("btnStartTimer").addEventListener("click", () => startTimer(300));
+  $("dockBtnStartTimer")?.addEventListener("click", () => startTimer(300));
   $("btnQuickTestTimer").addEventListener("click", () => startTimer(3));
 
-  $("btnRecoveryDone").addEventListener("click", async () => {
+  async function completeRecovery() {
     if (state.liveConnected && state.recovery?.id) {
       await apiFetch(`/api/recovery/${state.recovery.id}/outcome`, {
         method: "POST",
         body: JSON.stringify({ outcome: "completed" })
       });
     }
-    $("recoveryModal").close();
+    if ($("recoveryModal").open) $("recoveryModal").close();
     showToast("🎉 해냈어요! 작은 첫 행동을 완료했습니다.");
-  });
+  }
+
+  $("btnRecoveryDone").addEventListener("click", completeRecovery);
+  $("btnInlineDone")?.addEventListener("click", completeRecovery);
 
   $("btnRecoverySkip").addEventListener("click", () => {
     $("abortReasonBox").classList.remove("hidden");
+  });
+  $("btnInlineSkip")?.addEventListener("click", () => {
+    $("abortReasonBox").classList.remove("hidden");
+    $("recoveryModal").showModal();
   });
 
   document.querySelectorAll(".chip-btn").forEach((chip) => {
@@ -563,6 +722,7 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
+applyTheme("light");
 wireEvents();
 renderTimetable();
 renderApprovals();

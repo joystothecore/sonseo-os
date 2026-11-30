@@ -1,9 +1,21 @@
 /**
- * SONSEO OS PWA Service Worker (App Shell Only)
+ * SONSEO OS PWA Service Worker (App Shell Only — Dust Mist v2)
  * Security invariant: NEVER caches /api/*, /chat, /briefing, /memory/*, or personal data.
  */
-const SHELL_CACHE = "sonseo-os-shell-v1";
-const SHELL_ASSETS = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest"];
+const SHELL_CACHE = "sonseo-os-shell-v2";
+const SHELL_ASSETS = [
+  "/",
+  "/index.html",
+  "/styles.css",
+  "/app.js",
+  "/manifest.webmanifest",
+  "/assets/icons/px-today.svg",
+  "/assets/icons/px-chat.svg",
+  "/assets/icons/px-restart.svg",
+  "/assets/icons/px-memory.svg",
+  "/assets/icons/px-status.svg",
+  "/assets/icons/px-mic.svg"
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -26,6 +38,14 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/webhook/")) return;
 
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

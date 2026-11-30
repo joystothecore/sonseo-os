@@ -285,7 +285,7 @@ export function createWorkerApp(deps = {}) {
       const { memoryCore, usageLimiter, aiRouter, core, externalSendEnabled, emergencyKillSwitch } = runtime;
 
       // 1. Minimal non-sensitive health endpoint
-      if (pathname === "/health") {
+      if (pathname === "/health" || pathname === "/api/health") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }

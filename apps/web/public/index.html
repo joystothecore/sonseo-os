@@ -1,156 +1,297 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f172a" />
-  <title>SONSEO OS — 개인 생활지원 비서</title>
+  <meta name="theme-color" content="#e2e3e9" id="metaThemeColor" />
+  <title>SONSEO OS — Dust Mist</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Top Header -->
-    <header class="top-bar">
-      <div class="brand">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <div>
-          <h1 class="brand-title">SONSEO OS</h1>
-          <p id="headerDate" class="brand-sub">오늘 · AI 독립 ₩0 모드</p>
+    <!-- PC Left Sidebar (visible >= 1024px, mirrors Figma 01-PC Web Dashboard) -->
+    <aside class="pc-sidebar" aria-label="워크스페이스 메뉴">
+      <div class="sidebar-brand">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="brand-wordmark">SONSEO OS</span>
+      </div>
+
+      <div class="sidebar-block">
+        <div class="micro-label">ENERGY MODE</div>
+        <div class="energy-pill" role="group" aria-label="에너지 모드">
+          <button type="button" class="energy-btn active" data-energy="normal">일반</button>
+          <button type="button" class="energy-btn" data-energy="low">저에너지</button>
+          <button type="button" class="energy-btn" data-energy="rest">휴식</button>
         </div>
       </div>
-      <div class="header-actions">
-        <button id="weatherChip" class="weather-chip" type="button" aria-label="날씨 상세 보기">
-          <span id="weatherIcon">☀️</span>
-          <span id="weatherTemp">--°</span>
-        </button>
-        <span id="connectionBadge" class="conn-badge demo">합성 데모</span>
+
+      <div class="sidebar-block sidebar-nav-block">
+        <div class="micro-label">WORKSPACE</div>
+        <nav class="sidebar-nav" aria-label="데스크톱 메뉴">
+          <button class="side-nav-btn active" data-tab="today" type="button">
+            <img src="/assets/icons/px-today.svg" width="18" height="18" alt="" class="px-icon" />
+            <span>오늘 · 브리핑 &amp; 일정</span>
+          </button>
+          <button class="side-nav-btn" data-tab="chat" type="button">
+            <img src="/assets/icons/px-chat.svg" width="18" height="18" alt="" class="px-icon" />
+            <span>대화 · 음성 &amp; 파서</span>
+          </button>
+          <button class="side-nav-btn" data-tab="recovery" type="button">
+            <img src="/assets/icons/px-restart.svg" width="18" height="18" alt="" class="px-icon" />
+            <span>재시작 · 5분 회복</span>
+          </button>
+          <button class="side-nav-btn" data-tab="memory" type="button">
+            <img src="/assets/icons/px-memory.svg" width="18" height="18" alt="" class="px-icon" />
+            <span>기억 · Memory Core</span>
+          </button>
+          <button class="side-nav-btn" data-tab="status" type="button">
+            <img src="/assets/icons/px-status.svg" width="18" height="18" alt="" class="px-icon" />
+            <span>상태 · 보안 &amp; 테마</span>
+          </button>
+        </nav>
       </div>
-    </header>
 
-    <!-- Main Scrollable Viewport -->
-    <main class="main-view" id="mainView">
-      <!-- TAB 1: 오늘 -->
-      <section id="tab-today" class="tab-panel active" aria-label="오늘">
-        <article id="heroBanner" class="hero-banner weather-clear">
-          <div class="weather-fx" aria-hidden="true"></div>
-          <div class="hero-content">
-            <div class="hero-kicker">오늘의 본질 · 하루 격려</div>
-            <h2 id="heroHeadline" class="hero-headline">지금 가장 집중할 1가지부터 차분히 시작해요.</h2>
-            <p id="heroGoal" class="hero-goal">본질 목표: AI 의존 없이 안정적으로 작동하는 나만의 일상 비서</p>
-          </div>
-        </article>
+      <button id="sidebarThemeToggle" class="theme-engine-box" type="button" title="클릭하여 Light / Purple Dark 전환">
+        <div class="micro-label">THEME ENGINE</div>
+        <div id="sidebarThemeName" class="theme-engine-active">☀️ Dust Mist Light (Active)</div>
+        <div class="theme-engine-meta">₩0 · PII LOCKED 🔒</div>
+      </button>
+    </aside>
 
-        <section class="card">
-          <div class="card-head">
-            <h3>30분 타임테이블</h3>
-            <span class="card-hint">일정을 누르면 세부 투두·30분 전 체크인이 열립니다</span>
+    <!-- Main App Column -->
+    <div class="workspace-column">
+      <!-- Mobile / Tablet Top Header (mirrors Figma Comp / TopBar) -->
+      <header class="top-bar">
+        <div class="brand">
+          <span class="status-dot" aria-hidden="true"></span>
+          <h1 class="brand-wordmark">SONSEO OS</h1>
+          <span id="connectionBadge" class="conn-badge demo">합성</span>
+        </div>
+        <div class="header-actions">
+          <div class="energy-pill" role="group" aria-label="에너지 모드">
+            <button type="button" class="energy-btn active" data-energy="normal">일반</button>
+            <button type="button" class="energy-btn" data-energy="low">저에너지</button>
+            <button type="button" class="energy-btn" data-energy="rest">휴식</button>
           </div>
-          <div id="timetableList" class="timetable-list"></div>
+          <button id="topThemeBtn" class="icon-pill-btn" type="button" aria-label="테마 전환" title="Light / Purple Dark 전환">◐</button>
+        </div>
+      </header>
+
+      <!-- Main Scrollable Viewport -->
+      <main class="main-view" id="mainView">
+        <!-- TAB 1: 오늘 -->
+        <section id="tab-today" class="tab-panel active" aria-label="오늘">
+          <article id="heroBanner" class="hero-card weather-clear">
+            <div class="hero-top">
+              <div class="hero-title-wrap">
+                <div id="headerDate" class="micro-label">TODAY · DAY ESSENCE</div>
+                <h2 id="heroHeadline" class="hero-headline">오늘은 핵심 1개만 끝내도 충분해요</h2>
+              </div>
+              <button id="weatherChip" class="weather-btn" type="button" aria-label="날씨 상세 보기">
+                <img src="/assets/icons/px-today.svg" width="18" height="18" alt="" class="px-icon weather-px" />
+                <span class="weather-btn-text">
+                  <strong id="weatherTemp">--°C</strong>
+                  <small id="weatherIcon">맑음</small>
+                </span>
+              </button>
+            </div>
+            <p id="heroGoal" class="hero-desc">오전엔 가볍게 점검하고, 집중 블록에 에너지를 모아보세요. 30분 전에 먼저 체크인해 드릴게요.</p>
+          </article>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h3>오늘의 30분 타임테이블</h3>
+              <span class="micro-label">09:00 - 21:30 · CLICK TO INSPECT</span>
+            </div>
+            <div id="timetableList" class="timetable-list"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h3>승인 대기 카드</h3>
+              <span id="approvalCount" class="pill">0건</span>
+            </div>
+            <div id="approvalList" class="stack-list"></div>
+          </section>
         </section>
 
-        <section class="card">
-          <div class="card-head">
-            <h3>승인 대기 카드</h3>
-            <span id="approvalCount" class="pill">0건</span>
-          </div>
-          <div id="approvalList" class="stack-list"></div>
+        <!-- TAB 2: 대화 -->
+        <section id="tab-chat" class="tab-panel" aria-label="대화">
+          <div class="sync-strip">TELEGRAM ↔ WEB SYNC · ₩0 DETERMINISTIC PARSER</div>
+          <div id="chatMessages" class="chat-messages"></div>
         </section>
-      </section>
 
-      <!-- TAB 2: 대화 -->
-      <section id="tab-chat" class="tab-panel" aria-label="대화">
-        <div id="chatMessages" class="chat-messages"></div>
-      </section>
+        <!-- TAB 3: 재시작 -->
+        <section id="tab-recovery" class="tab-panel" aria-label="재시작">
+          <article class="card">
+            <div class="micro-label">LOW-FRICTION RECOVERY</div>
+            <h2 id="recoveryTitle" class="section-title-lg">못 시작해도 괜찮아요. 딱 5분만 열어봐요.</h2>
+            <p id="recoveryCheckpoint" class="body-muted">완벽하게 끝낼 필요 없이, 화면만 켜고 첫 줄만 보는 게 오늘 목표예요.</p>
+          </article>
 
-      <!-- TAB 3: 재시작 -->
-      <section id="tab-recovery" class="tab-panel" aria-label="재시작">
-        <article class="card recovery-card">
-          <div class="recovery-badge">비난 0% · 작은 첫 행동</div>
-          <h2 id="recoveryTitle" class="recovery-title">중단된 업무를 불러오는 중...</h2>
-          <p id="recoveryCheckpoint" class="recovery-sub"></p>
-          <div class="tiny-step-box">
-            <div class="tiny-step-label">지금 5분 첫 행동 1가지</div>
-            <p id="recoveryFirstStep" class="tiny-step-text"></p>
-          </div>
-          <div class="reward-box">
-            <span>🎁</span>
-            <p id="recoveryReward"></p>
-          </div>
-          <div class="timer-display" id="timerDisplay">05:00</div>
-          <div class="btn-row">
-            <button id="btnStartTimer" class="btn primary" type="button">5분 시작하기</button>
-            <button id="btnQuickTestTimer" class="btn ghost" type="button">3초 빠른 테스트</button>
-          </div>
-        </article>
-      </section>
+          <article class="card reward-card">
+            <div class="micro-label accent-rose-text">REWARD MOTIVATION</div>
+            <p id="recoveryFirstStep" class="reward-headline"></p>
+            <p id="recoveryReward" class="body-muted"></p>
+          </article>
 
-      <!-- TAB 4: 기억 -->
-      <section id="tab-memory" class="tab-panel" aria-label="기억">
-        <section class="card">
-          <div class="card-head">
-            <h3>승인 기억 검색 (₩0)</h3>
-            <span class="pill ok">미승인·철회 자동 제외</span>
-          </div>
-          <form id="memorySearchForm" class="inline-form">
-            <input id="memorySearchInput" type="search" placeholder="예: 보리차, 목표, 아키텍처" autocomplete="off" />
-            <button class="btn primary" type="submit">검색</button>
+          <article class="card timer-card">
+            <div class="micro-label">MICRO-START TIMER</div>
+            <div class="timer-display" id="timerDisplay">05:00</div>
+            <button id="btnStartTimer" class="btn primary full-width" type="button">▶ 05:00 가볍게 시작하기</button>
+            <button id="btnQuickTestTimer" class="btn ghost full-width" type="button">3초 빠른 테스트</button>
+          </article>
+
+          <article class="card checkin-card">
+            <div class="micro-label">CHECK-IN POPUP (종료 시 표시)</div>
+            <p class="checkin-q">방금 정한 첫 단계, 해보셨나요?</p>
+            <div class="btn-row">
+              <button id="btnInlineDone" class="btn secondary" type="button">했어요! ✓</button>
+              <button id="btnInlineSkip" class="btn outline" type="button">안 했어요 (이유 기록)</button>
+            </div>
+          </article>
+        </section>
+
+        <!-- TAB 4: 기억 -->
+        <section id="tab-memory" class="tab-panel" aria-label="기억">
+          <form id="memorySearchForm" class="search-bar-form">
+            <span class="search-glyph" aria-hidden="true">🔍</span>
+            <input id="memorySearchInput" type="search" placeholder="확정 기억 키워드 검색 (₩0 결정론 검색)" autocomplete="off" />
+            <button class="btn primary sm" type="submit">검색</button>
           </form>
-          <div id="memoryResults" class="stack-list"></div>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h3>승인 대기 후보</h3>
+              <span id="candidateCount" class="micro-label accent-rose-text">PENDING: 0</span>
+            </div>
+            <div id="candidateList" class="stack-list"></div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h3>확정된 기억 (Memory Core)</h3>
+              <span class="pill ok">미승인·철회 자동 제외</span>
+            </div>
+            <div id="memoryResults" class="stack-list"></div>
+          </section>
         </section>
 
-        <section class="card">
-          <div class="card-head">
-            <h3>기억 후보 검토함 (pending)</h3>
-            <span id="candidateCount" class="pill">0건</span>
-          </div>
-          <div id="candidateList" class="stack-list"></div>
+        <!-- TAB 5: 상태 -->
+        <section id="tab-status" class="tab-panel" aria-label="상태">
+          <section class="section-block">
+            <div class="section-head">
+              <h3>테마 선택 (Multi-Theme)</h3>
+            </div>
+            <div class="theme-picker-grid">
+              <button type="button" class="theme-tile active" data-theme-choice="light">
+                <div class="swatch-row">
+                  <span style="background:#fafafc"></span>
+                  <span style="background:#b85a70"></span>
+                  <span style="background:#5c4e77"></span>
+                </div>
+                <strong class="theme-tile-name">Dust Mist</strong>
+                <span class="micro-label">ACTIVE · LIGHT</span>
+              </button>
+              <button type="button" class="theme-tile dark-preview" data-theme-choice="dark">
+                <div class="swatch-row">
+                  <span style="background:#2d263e"></span>
+                  <span style="background:#d47a8f"></span>
+                  <span style="background:#695b84"></span>
+                </div>
+                <strong class="theme-tile-name">Purple Dark</strong>
+                <span class="micro-label">DARK MODE</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h3>보안 · 비용 가드레일</h3>
+            </div>
+            <div class="card guardrail-card">
+              <div id="statusGrid" class="guardrail-list"></div>
+            </div>
+          </section>
+
+          <details class="card dev-config-details">
+            <summary class="micro-label">로컬 개발 / 수동 연결 설정 (운영 시 자동)</summary>
+            <form id="backendConfigForm" class="config-form">
+              <label>
+                Worker API 주소
+                <input id="apiBaseInput" type="url" value="http://127.0.0.1:8787" />
+              </label>
+              <label>
+                개발용 JWT (메모리 전용 · 저장 안 함)
+                <input id="devJwtInput" type="password" placeholder="선택 입력 (Cloudflare Access 운영 시 자동)" />
+              </label>
+              <button class="btn primary" type="submit">연결 확인 및 동기화</button>
+            </form>
+          </details>
         </section>
-      </section>
+      </main>
 
-      <!-- TAB 5: 상태 -->
-      <section id="tab-status" class="tab-panel" aria-label="상태">
-        <section class="card">
-          <div class="card-head">
-            <h3>시스템 · 보안 가드레일 상태</h3>
-          </div>
-          <div id="statusGrid" class="status-grid"></div>
-        </section>
+      <!-- Fixed Chat Input Bar (Visible on Chat tab) -->
+      <form id="chatForm" class="chat-composer hidden" autocomplete="off">
+        <input id="chatInput" type="text" placeholder="메시지 입력 또는 일정 말하기..." />
+        <button id="btnVoice" class="mic-btn" type="button" title="음성 입력 (Web Speech API)" aria-label="음성 입력">
+          <img src="/assets/icons/px-mic.svg" width="18" height="18" alt="" class="px-icon" />
+        </button>
+        <button class="btn primary send-btn" type="submit">전송</button>
+      </form>
 
-        <section class="card">
-          <div class="card-head">
-            <h3>백엔드 연결 설정 (로컬 개발/테스트용)</h3>
-          </div>
-          <form id="backendConfigForm" class="config-form">
-            <label>
-              Worker API 주소
-              <input id="apiBaseInput" type="url" value="http://127.0.0.1:8787" />
-            </label>
-            <label>
-              개발용 JWT (메모리 전용 · 저장 안 함)
-              <input id="devJwtInput" type="password" placeholder="선택 입력 (Cloudflare Access 운영 시 자동)" />
-            </label>
-            <button class="btn primary" type="submit">연결 확인 및 동기화</button>
-          </form>
-        </section>
-      </section>
-    </main>
+      <!-- Bottom 5-Tab Navigation (Mobile / Tablet, mirrors Figma Comp / BottomNav) -->
+      <nav class="bottom-nav" aria-label="주요 메뉴">
+        <button class="nav-btn active" data-tab="today" type="button">
+          <img src="/assets/icons/px-today.svg" width="20" height="20" alt="" class="px-icon" />
+          <small>오늘</small>
+        </button>
+        <button class="nav-btn" data-tab="chat" type="button">
+          <img src="/assets/icons/px-chat.svg" width="20" height="20" alt="" class="px-icon" />
+          <small>대화</small>
+        </button>
+        <button class="nav-btn" data-tab="recovery" type="button">
+          <img src="/assets/icons/px-restart.svg" width="20" height="20" alt="" class="px-icon" />
+          <small>재시작</small>
+        </button>
+        <button class="nav-btn" data-tab="memory" type="button">
+          <img src="/assets/icons/px-memory.svg" width="20" height="20" alt="" class="px-icon" />
+          <small>기억</small>
+        </button>
+        <button class="nav-btn" data-tab="status" type="button">
+          <img src="/assets/icons/px-status.svg" width="20" height="20" alt="" class="px-icon" />
+          <small>상태</small>
+        </button>
+      </nav>
+    </div>
 
-    <!-- Fixed Chat Input Bar (Visible only on Chat tab) -->
-    <form id="chatForm" class="chat-composer hidden" autocomplete="off">
-      <button id="btnVoice" class="icon-btn" type="button" title="음성 입력 (Web Speech API)" aria-label="음성 입력">🎤</button>
-      <input id="chatInput" type="text" placeholder="한 줄 입력: 내일 오후 3시 치과 예약, /메모, /브리핑..." />
-      <button class="btn primary send-btn" type="submit">전송</button>
-    </form>
+    <!-- PC Right Companion Dock (visible >= 1180px, mirrors Figma 01-PC Right Panel) -->
+    <aside class="pc-right-dock" aria-label="실시간 대화 및 재시작 요약">
+      <div class="card dock-chat-card">
+        <div class="card-head">
+          <h3>실시간 대화</h3>
+          <span class="micro-label ok-text">TELEGRAM ↔ WEB</span>
+        </div>
+        <div id="dockChatPreview" class="dock-chat-list"></div>
+        <form id="dockChatForm" class="dock-composer" autocomplete="off">
+          <input id="dockChatInput" type="text" placeholder="메시지 입력 또는 말하기..." />
+          <button id="dockBtnVoice" class="icon-btn" type="button" aria-label="음성 입력">
+            <img src="/assets/icons/px-mic.svg" width="16" height="16" alt="" class="px-icon" />
+          </button>
+          <button class="btn primary sm" type="submit">전송</button>
+        </form>
+      </div>
 
-    <!-- Bottom 5-Tab Navigation -->
-    <nav class="bottom-nav" aria-label="주요 메뉴">
-      <button class="nav-btn active" data-tab="today" type="button"><span>☀️</span><small>오늘</small></button>
-      <button class="nav-btn" data-tab="chat" type="button"><span>💬</span><small>대화</small></button>
-      <button class="nav-btn" data-tab="recovery" type="button"><span>🔄</span><small>재시작</small></button>
-      <button class="nav-btn" data-tab="memory" type="button"><span>🧠</span><small>기억</small></button>
-      <button class="nav-btn" data-tab="status" type="button"><span>⚙️</span><small>상태</small></button>
-    </nav>
+      <div class="card reward-card dock-recovery-card">
+        <div class="micro-label accent-rose-text">RECOVERY · REWARD MOTIVATION</div>
+        <p id="dockRecoveryHint" class="dock-reward-text">5분 첫 행동만 시작하면 가벼운 보상!</p>
+        <div class="dock-timer-row">
+          <span id="dockTimerDisplay" class="dock-timer-num">05:00</span>
+          <button id="dockBtnStartTimer" class="btn primary sm" type="button">▶ 05:00 시작하기</button>
+        </div>
+      </div>
+    </aside>
   </div>
 
   <!-- Modal: Event Detail + Sub-Todos (0~5) + 30-min Check-in -->
@@ -176,7 +317,7 @@
       </div>
 
       <div class="modal-section">
-        <h4>⏰ 30분 전 상황 체크 & 일정 자동 조정</h4>
+        <h4>⏰ 30분 전 상황 체크 &amp; 일정 자동 조정</h4>
         <textarea id="checkinSituation" rows="2" placeholder="예: 앞 일정이 20분 지연되어 조금 늦을 것 같아요"></textarea>
         <div class="btn-row">
           <button id="btnPreviewReschedule" class="btn ghost" type="button">재조정안 미리보기</button>
@@ -209,8 +350,8 @@
       </div>
       <p class="modal-sub">어떤 결과든 괜찮아요. 솔직하게 눌러주시면 다음 첫 행동을 더 편하게 맞춰드려요.</p>
       <div class="btn-row">
-        <button id="btnRecoveryDone" class="btn primary" type="button">🎉 했어요!</button>
-        <button id="btnRecoverySkip" class="btn ghost" type="button">😅 안 했어요</button>
+        <button id="btnRecoveryDone" class="btn secondary" type="button">했어요! ✓</button>
+        <button id="btnRecoverySkip" class="btn outline" type="button">안 했어요 (이유 기록)</button>
       </div>
       <div id="abortReasonBox" class="modal-section hidden">
         <p class="modal-sub">어려웠던 이유를 가볍게 알려주실래요? (비난 0%)</p>
