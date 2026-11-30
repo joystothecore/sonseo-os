@@ -35,11 +35,31 @@ sonseo-os/
 ## Quick Commands
 
 ```bash
+# Install workspace dependencies (including local Wrangler CLI)
+npm install
+
+# Run all unit, integration, and P0 security tests (synthetic data only)
+npm test
+
+# Run P0 security guardrail tests only
+npm run test:p0
+
+# Apply local Cloudflare D1 schema migrations (isolated dev DB)
+npm run db:migrate:local
+
+# Start isolated local Worker dev server (http://localhost:8787)
+npm run dev:worker
+
 # Scan workspace for accidentally staged secrets or forbidden files
 npm run scan:secrets
 ```
 
 ## Current Status
 
-- **Stage**: `STAGE 1 · M0` (Repository foundation initialized)
-- **Progress**: Product implementation starting cleanly from M0 after architecture decisions (`DEC-01`, `DEC-02`).
+- **Stage**: `STAGE 1 · M1` (Minimum Viable Execution Environment implemented & verified with synthetic data)
+- **Completed in M1**:
+  - `M1-01`: Isolated Cloudflare Worker + local D1 operational schema & `/health`, `/chat`, `/sessions/:id`, `/briefing`, `/memos`, `/usage` APIs
+  - `M1-02`: Pluggable AI adapters (`deterministic`, loopback-only `local_ollama`, controlled `siwc_bridge`) + SIWC-compatible KST daily & monthly USD hard-cap usage limiter
+  - `M1-03`: 12-sheet `SONSEO_MEMORY_DB` v4 contract-compatible synthetic Memory Core retrieval & pending candidate capture (`V10.4.2-B` / `V10.4.2-E`)
+  - `M1-04`: AI-independent deterministic life-support core (`packages/core`, verified with AI hard-blocked)
+  - `M1-05` (**P0**): Cryptographic JWT auth (RS256 JWKS / dev-only HS256), Telegram webhook secret/owner gate, default-OFF external send switch, permanent Free Gemini PII block, and fail-closed error handling

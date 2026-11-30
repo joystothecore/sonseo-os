@@ -1,13 +1,24 @@
 {
   "name": "sonseo-os",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "SONSEO OS — Owner-controlled Personal Assistant & Unified Memory OS",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "scan:secrets": "node scripts/scan-secrets.mjs"
+    "scan:secrets": "node scripts/scan-secrets.mjs",
+    "test": "node --test packages/ai-adapters/test/*.test.mjs packages/google-bridge/test/*.test.mjs packages/core/test/*.test.mjs apps/worker/test/*.test.mjs",
+    "test:p0": "node --test apps/worker/test/p0-security.test.mjs",
+    "dev:worker": "npm --workspace @sonseo/worker run dev",
+    "db:migrate:local": "npm --workspace @sonseo/worker run db:migrate:local"
   },
   "engines": {
     "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
   }
 }

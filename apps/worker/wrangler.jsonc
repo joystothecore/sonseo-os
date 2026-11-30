@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sonseo-os-dev",
+  "main": "src/index.js",
+  "compatibility_date": "2026-01-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sonseo-os-dev",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_ENV": "development",
+    "AUTH_MODE": "strict",
+    "OWNER_ALLOWED_EMAIL": "owner@example.invalid",
+    "AI_PROVIDER": "deterministic",
+    "AI_DAILY_LIMIT": "30",
+    "AI_MONTHLY_BUDGET_USD": "2",
+    "EXTERNAL_SEND_ENABLED": "false",
+    "EMERGENCY_KILL_SWITCH": "false"
+  }
+}
