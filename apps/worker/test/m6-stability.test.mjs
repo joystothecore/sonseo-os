@@ -215,3 +215,49 @@ test("M6-04: Storage failure fails closed without leaking internals; backup expo
   assert.equal(errText.includes("SQLITE_BUSY"), false, "Must never leak raw DB errors");
   assert.match(errText, /INTERNAL_FAIL_CLOSED/);
 });
+
+test("M4-04: Telegram push test, briefing send, and Cloudflare Cron scheduled() once-only dispatch", async () => {
+  const sentMessages = [];
+  const app = createWorkerApp({
+    telegramSender: async (msg) => {
+      sentMessages.push(msg.text || msg.title || "");
+    }
+  });
+  const headers = await makeHeaders();
+
+  const t1 = await app.fetch(
+    new Request("https://worker.test/api/notifications/telegram/test", { method: "POST", headers }),
+    BASE_ENV
+  );
+  assert.equal(t1.status, 200);
+
+  const b1 = await app.fetch(
+    new Request("https://worker.test/api/notifications/telegram/briefing", { method: "POST", headers }),
+    BASE_ENV
+  );
+  assert.equal(b1.status, 200);
+
+  // Schedule due notification and trigger Cron scheduled()
+  await app.fetch(
+    new Request("https://worker.test/api/notifications", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: "크론 발송 테스트",
+        body: "텔레그램으로 1회만 도착해야 함",
+        scheduled_at: new Date(Date.now() - 60_000).toISOString(),
+        channel: "telegram"
+      })
+    }),
+    BASE_ENV
+  );
+
+  const cron1 = await app.scheduled({}, BASE_ENV);
+  assert.equal(cron1.ok, true);
+  assert.equal(cron1.dispatchedCount, 1);
+
+  // Second Cron tick must NOT resend the same notification
+  const cron2 = await app.scheduled({}, BASE_ENV);
+  assert.equal(cron2.dispatchedCount, 0);
+  assert.equal(sentMessages.length, 3);
+});

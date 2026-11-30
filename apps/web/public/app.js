@@ -690,52 +690,15 @@ function renderMemoryTab() {
   }
 }
 
-function updateNotifPermissionBadge() {
-  const badge = $("notifPermBadge");
+function updateTelegramNotifBadge(configured = false) {
+  const badge = $("tgNotifBadge");
   if (!badge) return;
-  if (typeof Notification === "undefined") {
-    badge.textContent = "미지원 브라우저";
-    badge.className = "pill";
-    return;
-  }
-  const perm = Notification.permission;
-  if (perm === "granted") {
-    badge.textContent = "알림 허용됨";
+  if (configured) {
+    badge.textContent = "텔레그램 연결됨";
     badge.className = "pill ok";
-  } else if (perm === "denied") {
-    badge.textContent = "차단됨 (브라우저 설정 확인)";
-    badge.className = "pill";
   } else {
-    badge.textContent = "권한 대기";
+    badge.textContent = "시크릿 설정 대기";
     badge.className = "pill";
-  }
-}
-
-async function fireWebNotification(title, body) {
-  updateNotifPermissionBadge();
-  if (typeof Notification === "undefined") {
-    showToast(`${title}: ${body}`);
-    return false;
-  }
-  if (Notification.permission !== "granted") {
-    showToast("먼저 [알림 권한 허용]을 눌러주세요.");
-    return false;
-  }
-  try {
-    const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : null;
-    if (reg && typeof reg.showNotification === "function") {
-      await reg.showNotification(title, { body, tag: `sonseo_${Date.now()}` });
-      return true;
-    }
-  } catch {
-    // Fallback to direct Notification constructor
-  }
-  try {
-    new Notification(title, { body });
-    return true;
-  } catch {
-    showToast(`${title}: ${body}`);
-    return false;
   }
 }
 
@@ -747,7 +710,7 @@ function renderNotifications() {
   if (countEl) countEl.textContent = `${active.length}건`;
   listEl.innerHTML = "";
   if (active.length === 0) {
-    listEl.innerHTML = `<div class="item-row">예약된 알림이 없습니다. 위에서 1분 뒤 알림을 예약해 테스트해 보세요.</div>`;
+    listEl.innerHTML = `<div class="item-row">예약된 텔레그램 알림이 없습니다. 위에서 알림을 예약하면 Cloudflare Cron이 자동 발송합니다.</div>`;
     return;
   }
   for (const n of active) {
@@ -796,31 +759,6 @@ function renderNotifications() {
     });
     listEl.appendChild(row);
   }
-}
-
-async function pollDueWebNotifications() {
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  if (state.liveConnected) {
-    const res = await apiFetch("/api/notifications/dispatch", { method: "POST" });
-    if (res.ok && Array.isArray(res.data?.dispatched) && res.data.dispatched.length > 0) {
-      for (const n of res.data.dispatched) {
-        await fireWebNotification(`SONSEO OS · ${n.title}`, n.body || "예약된 알림 시각입니다.");
-      }
-      await syncWithBackend();
-    }
-    return;
-  }
-  // Offline/demo local due check
-  const nowMs = Date.now();
-  let changed = false;
-  for (const n of state.notifications) {
-    if ((n.status === "scheduled" || n.status === "snoozed") && Date.parse(n.scheduled_at) <= nowMs) {
-      n.status = "sent";
-      changed = true;
-      await fireWebNotification(`SONSEO OS · ${n.title}`, n.body || "예약된 알림 시각입니다.");
-    }
-  }
-  if (changed) renderNotifications();
 }
 
 function renderM5PkgHistory() {
@@ -963,6 +901,10 @@ async function syncWithBackend() {
       const nList = await apiFetch("/api/notifications");
       if (nList.ok) {
         state.notifications = nList.data.notifications || nList.data.items || [];
+      }
+      const readiness = await apiFetch("/api/m4/readiness");
+      if (readiness.ok) {
+        updateTelegramNotifBadge(Boolean(readiness.data?.checks?.live_telegram_configured));
       }
       // M6-01: Automatically restore latest D1 web chat session after reload/reconnect
       if (!state.sessionId) {
@@ -1364,8 +1306,8 @@ function wireEvents() {
     showToast(ok ? "백엔드에 다시 연결되었습니다!" : "아직 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.");
   });
 
-  function setNotifStatusMsg(msg) {
-    const el = $("notifStatusMsg");
+  function setTgNotifStatusMsg(msg) {
+    const el = $("tgNotifStatusMsg");
     if (el) {
       el.textContent = msg;
       el.classList.remove("hidden");
@@ -1373,58 +1315,39 @@ function wireEvents() {
     showToast(msg);
   }
 
-  // M4-04: Web Notification permission, test, briefing & D1 schedule handlers
-  $("btnRequestNotifPerm")?.addEventListener("click", async () => {
-    try {
-      if (typeof Notification === "undefined") {
-        setNotifStatusMsg("이 브라우저/환경에서는 웹 알림이 미지원입니다. (iOS는 공유 → '홈 화면에 추가' 후 PWA에서 실행해 주세요.)");
-        return;
-      }
-      if (Notification.permission === "granted") {
-        updateNotifPermissionBadge();
-        setNotifStatusMsg("이미 알림 권한이 허용되어 있습니다! 옆의 [테스트 알림 발송]을 눌러 확인해 보세요.");
-        return;
-      }
-      if (Notification.permission === "denied") {
-        updateNotifPermissionBadge();
-        setNotifStatusMsg("브라우저에서 알림이 차단되어 있습니다. 주소창 왼쪽 사이트 설정(자물쇠/튜닝 아이콘) → 알림 → '허용'으로 변경 후 새로고침해 주세요.");
-        return;
-      }
-      const perm = await new Promise((resolve) => {
-        const res = Notification.requestPermission((cbPerm) => resolve(cbPerm));
-        if (res && typeof res.then === "function") {
-          res.then(resolve).catch(() => resolve(Notification.permission));
-        }
-      });
-      updateNotifPermissionBadge();
-      if (perm === "granted") {
-        setNotifStatusMsg("✅ 웹 알림 권한이 허용되었습니다! [테스트 알림 발송]을 눌러보세요.");
-      } else if (perm === "denied") {
-        setNotifStatusMsg("알림 권한이 거부되었습니다. 주소창 왼쪽 사이트 설정에서 알림을 '허용'으로 바꿀 수 있습니다.");
-      } else {
-        setNotifStatusMsg("권한 팝업이 닫혔습니다(브라우저 설정에서 알림 요청이 조용히 차단되어 있을 수 있습니다). 주소창 왼쪽 설정에서 알림을 허용해 주세요.");
-      }
-    } catch {
-      setNotifStatusMsg("알림 권한 요청 중 브라우저 제한이 발생했습니다. 주소창 왼쪽 사이트 설정에서 알림을 직접 허용해 주세요.");
+  // M4-04: Telegram Push Notification test, briefing & D1 schedule handlers
+  $("btnTgTestNotif")?.addEventListener("click", async () => {
+    if (!state.liveConnected) {
+      setTgNotifStatusMsg("오프라인 데모 모드입니다. 운영 연결 상태에서 텔레그램 발송이 작동합니다.");
+      return;
+    }
+    const res = await apiFetch("/api/notifications/telegram/test", { method: "POST" });
+    if (res.ok) {
+      setTgNotifStatusMsg("✅ 텔레그램으로 테스트 알림을 발송했습니다! 스마트폰/PC 텔레그램을 확인해 보세요.");
+    } else if (res.data?.code === "TELEGRAM_NOT_CONFIGURED") {
+      setTgNotifStatusMsg("아직 TELEGRAM_BOT_TOKEN / TELEGRAM_OWNER_CHAT_ID 시크릿이 등록되지 않았습니다.");
+    } else {
+      setTgNotifStatusMsg(`텔레그램 발송 실패 (${res.data?.code || res.status}). 봇 토큰과 채팅 ID를 확인해 주세요.`);
     }
   });
 
-  $("btnTestWebNotif")?.addEventListener("click", async () => {
-    const ok = await fireWebNotification("SONSEO OS · 테스트 알림", "실제 기기 웹 알림이 정상 작동합니다! (₩0)");
-    if (ok) showToast("테스트 알림을 발송했습니다!");
-  });
-
-  $("btnBriefingNotif")?.addEventListener("click", async () => {
-    const headline = $("heroHeadline")?.textContent || "오늘의 브리핑을 확인해 보세요.";
-    const evtCount = state.events.length;
-    const ok = await fireWebNotification("SONSEO OS · 오늘 일일 브리핑", `${headline} (일정 ${evtCount}건)`);
-    if (ok) showToast("일일 브리핑 알림을 발송했습니다!");
+  $("btnTgBriefingNotif")?.addEventListener("click", async () => {
+    if (!state.liveConnected) {
+      setTgNotifStatusMsg("오프라인 데모 모드입니다. 운영 연결 상태에서 일일 브리핑이 발송됩니다.");
+      return;
+    }
+    const res = await apiFetch("/api/notifications/telegram/briefing", { method: "POST" });
+    if (res.ok) {
+      setTgNotifStatusMsg("☀️ 오늘 일일 브리핑을 텔레그램으로 발송했습니다!");
+    } else {
+      setTgNotifStatusMsg(`브리핑 발송 실패 (${res.data?.code || res.status})`);
+    }
   });
 
   $("scheduleNotifForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const title = $("notifTitleInput").value.trim() || "SONSEO OS 리마인더";
-    const delayMin = Math.max(1, Number($("notifDelaySelect")?.value || 1));
+    const delayMin = Math.max(1, Number($("notifDelaySelect")?.value || 5));
     const scheduledAt = new Date(Date.now() + delayMin * 60 * 1000).toISOString();
 
     if (state.liveConnected) {
@@ -1434,13 +1357,13 @@ function wireEvents() {
           title,
           body: `${delayMin}분 전 예약된 알림입니다.`,
           scheduled_at: scheduledAt,
-          channel: "web"
+          channel: "telegram"
         })
       });
       if (res.ok) {
         $("notifTitleInput").value = "";
         await syncWithBackend();
-        showToast(`${delayMin}분 뒤 알림을 D1에 예약했습니다.`);
+        setTgNotifStatusMsg(`✅ ${delayMin}분 뒤 텔레그램 알림을 예약했습니다. (Cloudflare Cron 자동 발송)`);
         return;
       }
     }
@@ -1640,10 +1563,9 @@ renderRecovery();
 renderTimerHistory();
 renderM5PkgHistory();
 renderNotifications();
-updateNotifPermissionBadge();
+updateTelegramNotifBadge(false);
 renderMemoryTab();
 renderStatus(null);
 loadWeather();
 syncWithBackend();
 setInterval(() => renderTimetable(), 60_000);
-setInterval(() => pollDueWebNotifications(), 30_000);

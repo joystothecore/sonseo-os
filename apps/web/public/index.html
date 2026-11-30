@@ -367,23 +367,22 @@
 
           <section class="section-block">
             <div class="section-head">
-              <h3>실제 웹 알림 · 일일 브리핑 (M4-04)</h3>
-              <span id="notifPermBadge" class="pill">확인 중</span>
+              <h3>텔레그램 실시간 알림 · 일일 브리핑 (M4-04)</h3>
+              <span id="tgNotifBadge" class="pill">확인 중</span>
             </div>
             <div class="card">
-              <p class="body-muted">브라우저 알림 권한을 허용하면 D1에 예약된 알림과 일일 브리핑을 PC·모바일 기기에서 실제 알림으로 수신합니다. (₩0)</p>
+              <p class="body-muted">Cloudflare Cron(5분 주기)이 D1 예약 알림과 매일 아침 08:00 일일 브리핑을 본인 텔레그램으로 자동 발송합니다. (₩0)</p>
               <div class="btn-row">
-                <button id="btnRequestNotifPerm" class="btn primary sm" type="button">알림 권한 허용</button>
-                <button id="btnTestWebNotif" class="btn outline sm" type="button">테스트 알림 발송</button>
+                <button id="btnTgTestNotif" class="btn primary sm" type="button">텔레그램 테스트 알림</button>
+                <button id="btnTgBriefingNotif" class="btn secondary sm" type="button">오늘 브리핑 즉시 발송</button>
               </div>
-              <p id="notifStatusMsg" class="body-muted hidden"></p>
-              <button id="btnBriefingNotif" class="btn secondary sm full-width" type="button">오늘 일일 브리핑 알림 보내기</button>
+              <p id="tgNotifStatusMsg" class="body-muted hidden"></p>
 
               <form id="scheduleNotifForm" class="inline-form" style="margin-top:4px;">
-                <input id="notifTitleInput" type="text" placeholder="예약 알림 제목 (예: 30분 전 준비)" maxlength="100" />
+                <input id="notifTitleInput" type="text" placeholder="텔레그램 예약 알림 제목 (예: 30분 전 준비)" maxlength="100" />
                 <select id="notifDelaySelect" class="select-input" style="width:96px;flex-shrink:0;">
-                  <option value="1">1분 뒤</option>
                   <option value="5">5분 뒤</option>
+                  <option value="15">15분 뒤</option>
                   <option value="30">30분 뒤</option>
                 </select>
                 <button class="btn outline sm" type="submit">예약</button>
@@ -391,7 +390,7 @@
 
               <div class="now-subblock" style="margin-top:4px;">
                 <div class="card-head">
-                  <span class="micro-label">예약된 알림 (연기·해제 제어)</span>
+                  <span class="micro-label">예약된 텔레그램 알림 (연기·해제 제어)</span>
                   <span id="notifCount" class="pill">0건</span>
                 </div>
                 <div id="notifList" class="stack-list"></div>

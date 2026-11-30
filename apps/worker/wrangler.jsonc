@@ -24,6 +24,9 @@
   "env": {
     "production": {
       "name": "sonseo-os-worker",
+      "triggers": {
+        "crons": ["*/5 * * * *"]
+      },
       "d1_databases": [
         {
           "binding": "DB",

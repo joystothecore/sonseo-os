@@ -228,6 +228,85 @@ export function createWorkerApp(deps = {}) {
     return { store, memoryCore, calendarTasks, usageLimiter, aiRouter, core, externalSendEnabled, emergencyKillSwitch };
   }
 
+  async function sendTelegramText(env = {}, text = "") {
+    if (telegramSender) {
+      await telegramSender({ text: String(text) });
+      return { ok: true, code: "TELEGRAM_SENT_MOCK" };
+    }
+    if (!isConfiguredValue(env.TELEGRAM_BOT_TOKEN) || !isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)) {
+      return { ok: false, status: 400, code: "TELEGRAM_NOT_CONFIGURED" };
+    }
+    const botToken = String(env.TELEGRAM_BOT_TOKEN).trim();
+    const chatId = String(env.TELEGRAM_OWNER_CHAT_ID).trim();
+    const cleanText = String(text || "").trim().slice(0, 3800);
+    if (!cleanText) {
+      return { ok: false, status: 400, code: "EMPTY_TELEGRAM_TEXT" };
+    }
+    try {
+      const res = await fetchFn(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text: cleanText }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!res.ok) {
+        return { ok: false, status: 502, code: "TELEGRAM_SEND_FAILED" };
+      }
+      return { ok: true, status: 200, code: "TELEGRAM_SENT" };
+    } catch {
+      return { ok: false, status: 502, code: "TELEGRAM_SEND_FAILED" };
+    }
+  }
+
+  function makeNotificationSender(env = {}) {
+    if (telegramSender) return telegramSender;
+    return async (notif) => {
+      const msg = `🔔 [SONSEO OS] ${notif.title}${notif.body ? `\n${notif.body}` : ""}`;
+      const sent = await sendTelegramText(env, msg);
+      if (!sent.ok) {
+        const err = new Error(sent.code);
+        err.code = sent.code;
+        throw err;
+      }
+    };
+  }
+
+  async function scheduled(_event, env = {}) {
+    if (!isConfiguredValue(env.OWNER_ALLOWED_EMAIL)) return { ok: false, code: "AUTH_OWNER_NOT_CONFIGURED" };
+    const runtime = resolveRuntime(env);
+    const ownerId = String(env.OWNER_ALLOWED_EMAIL).trim().toLowerCase();
+    const senderFn =
+      telegramSender || (isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID))
+        ? makeNotificationSender(env)
+        : null;
+
+    // Auto-schedule 08:00 KST daily morning briefing (once per KST day via idempotencyKey)
+    const nowKst = new Date(nowFn() + 9 * 3600 * 1000);
+    if (nowKst.getUTCHours() === 8 && nowKst.getUTCMinutes() < 5 && senderFn) {
+      const dateKst = nowKst.toISOString().slice(0, 10);
+      const brief = await runtime.core.buildDailyBriefing({ ownerId, dateKst });
+      const lines = [
+        `☀️ [SONSEO OS · ${dateKst} 아침 브리핑]`,
+        brief.headline || "오늘도 핵심 1가지부터 가볍게 시작해요.",
+        `• 오늘 일정: ${(brief.events || []).length}건`,
+        `• 열린 할 일: ${(brief.tasks || []).length}건`
+      ];
+      await runtime.core.scheduleNotification({
+        ownerId,
+        title: `${dateKst} 아침 브리핑`,
+        body: lines.join("\n"),
+        scheduledAtIso: new Date(nowFn()).toISOString(),
+        channel: "telegram",
+        idempotencyKey: `daily_briefing_${dateKst}`
+      });
+    }
+
+    const dispatched = await runtime.core.dispatchDueNotifications({ ownerId, senderFn });
+    const count = Number(dispatched.dispatched_count ?? (dispatched.items || dispatched.dispatched || []).length);
+    return { ok: true, dispatchedCount: count };
+  }
+
   async function safeAudit(store, entry) {
     if (!store || typeof store.recordAudit !== "function") return;
     try {
@@ -870,13 +949,49 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
       }
 
+      if (pathname === "/notifications/telegram/test" || pathname === "/api/notifications/telegram/test") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const sent = await sendTelegramText(
+          env,
+          "🔔 [SONSEO OS] 텔레그램 실시간 알림 테스트 성공!\n예약 알림과 아침 일일 브리핑이 이 채팅으로 도착합니다."
+        );
+        return jsonResponse({ ...sent, request_id: requestId }, { status: sent.ok ? 200 : sent.status || 400, requestId });
+      }
+
+      if (pathname === "/notifications/telegram/briefing" || pathname === "/api/notifications/telegram/briefing") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const brief = await core.buildDailyBriefing({ ownerId });
+        const evtLines = (brief.events || [])
+          .slice(0, 5)
+          .map((e) => `  - ${e.start}~${e.end} ${e.summary}`)
+          .join("\n");
+        const msg = [
+          `☀️ [SONSEO OS · ${brief.date_kst} 일일 브리핑]`,
+          brief.headline || "오늘은 핵심 1개만 끝내도 충분해요.",
+          `• 일정 ${(brief.events || []).length}건 / 할 일 ${(brief.tasks || []).length}건`,
+          evtLines ? `\n[오늘 일정]\n${evtLines}` : ""
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const sent = await sendTelegramText(env, msg);
+        return jsonResponse({ ...sent, request_id: requestId }, { status: sent.ok ? 200 : sent.status || 400, requestId });
+      }
+
       if (pathname === "/notifications/dispatch" || pathname === "/api/notifications/dispatch") {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
+        const senderFn =
+          telegramSender || (isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID))
+            ? makeNotificationSender(env)
+            : null;
         const dispatched = await core.dispatchDueNotifications({
           ownerId,
-          senderFn: telegramSender
+          senderFn
         });
         return jsonResponse({ ...dispatched, request_id: requestId }, { status: 200, requestId });
       }
@@ -1394,7 +1509,7 @@ export function createWorkerApp(deps = {}) {
               live_google_oauth_configured: hasGoogleOAuth,
               live_google_memory_connected: hasGoogleOAuth && isConfiguredValue(env.GOOGLE_MEMORY_SHEET_ID),
               live_telegram_configured:
-                isConfiguredValue(env.TELEGRAM_WEBHOOK_SECRET) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)
+                isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)
             },
             request_id: requestId
           },
@@ -1504,5 +1619,5 @@ export function createWorkerApp(deps = {}) {
     }
   }
 
-  return { fetch, getMemoryCore, store: fallbackStore };
+  return { fetch, scheduled, getMemoryCore, store: fallbackStore };
 }
