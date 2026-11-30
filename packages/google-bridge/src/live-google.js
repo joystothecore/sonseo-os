@@ -106,7 +106,7 @@ export function createGoogleOAuthClient({
   clientId,
   clientSecret,
   refreshToken,
-  fetchFn = globalThis.fetch,
+  fetchFn = (...args) => globalThis.fetch(...args),
   now = () => Date.now(),
   timeoutMs = 10000
 } = {}) {
@@ -226,7 +226,7 @@ export function createLiveGoogleCalendarTasks({
   oauthClient,
   calendarId = "primary",
   taskListId = "@default",
-  fetchFn = globalThis.fetch,
+  fetchFn = (...args) => globalThis.fetch(...args),
   now = () => Date.now()
 } = {}) {
   const safeCalId = encodeURIComponent(String(calendarId || "primary").trim());
@@ -464,7 +464,7 @@ export function createLiveGoogleCalendarTasks({
 export function createLiveGoogleMemoryCore({
   oauthClient,
   spreadsheetId,
-  fetchFn = globalThis.fetch,
+  fetchFn = (...args) => globalThis.fetch(...args),
   now = () => Date.now(),
   cacheTtlMs = 30_000
 } = {}) {

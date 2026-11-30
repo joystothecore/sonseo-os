@@ -78,7 +78,7 @@ export function createWorkerApp(deps = {}) {
   const sharedCalendarTasks = deps.calendarTasks || createSyntheticCalendarTasks();
   const fallbackStore = deps.store || createInMemoryOperationalStore();
   const nowFn = typeof deps.now === "function" ? deps.now : () => Date.now();
-  const fetchFn = deps.fetchFn ?? globalThis.fetch;
+  const fetchFn = deps.fetchFn ?? ((...args) => globalThis.fetch(...args));
   const telegramSender = typeof deps.telegramSender === "function" ? deps.telegramSender : null;
 
   // M1/M2 synthetic isolate-local limiter (no cross-request env.DB closure capture;

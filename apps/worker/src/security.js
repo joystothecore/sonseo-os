@@ -172,7 +172,7 @@ function extractJwtFromRequest(request) {
 
 export async function verifyOwnerRequest(request, env = {}, opts = {}) {
   const nowSec = Math.floor((typeof opts.now === "function" ? opts.now() : Date.now()) / 1000);
-  const fetchFn = opts.fetchFn ?? globalThis.fetch;
+  const fetchFn = opts.fetchFn ?? ((...args) => globalThis.fetch(...args));
 
   if (!isConfiguredValue(env.OWNER_ALLOWED_EMAIL)) {
     return { ok: false, status: 401, code: "AUTH_OWNER_NOT_CONFIGURED" };

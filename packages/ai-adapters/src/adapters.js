@@ -66,7 +66,7 @@ export function createDeterministicAdapter() {
 export function createLocalOllamaAdapter({
   baseUrl = "http://127.0.0.1:11434",
   model = "qwen2.5:7b",
-  fetchFn = globalThis.fetch,
+  fetchFn = (...args) => globalThis.fetch(...args),
   timeoutMs = 15000
 } = {}) {
   return {
@@ -201,7 +201,7 @@ export function createOpenAiAdapter({
   apiKey = "",
   model = "gpt-4o-mini",
   estimatedCostUsd = 0.002,
-  fetchFn = globalThis.fetch,
+  fetchFn = (...args) => globalThis.fetch(...args),
   timeoutMs = 25000
 } = {}) {
   return {
