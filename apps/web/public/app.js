@@ -1364,15 +1364,49 @@ function wireEvents() {
     showToast(ok ? "백엔드에 다시 연결되었습니다!" : "아직 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.");
   });
 
+  function setNotifStatusMsg(msg) {
+    const el = $("notifStatusMsg");
+    if (el) {
+      el.textContent = msg;
+      el.classList.remove("hidden");
+    }
+    showToast(msg);
+  }
+
   // M4-04: Web Notification permission, test, briefing & D1 schedule handlers
   $("btnRequestNotifPerm")?.addEventListener("click", async () => {
-    if (typeof Notification === "undefined") {
-      showToast("이 브라우저는 웹 알림을 지원하지 않습니다.");
-      return;
+    try {
+      if (typeof Notification === "undefined") {
+        setNotifStatusMsg("이 브라우저/환경에서는 웹 알림이 미지원입니다. (iOS는 공유 → '홈 화면에 추가' 후 PWA에서 실행해 주세요.)");
+        return;
+      }
+      if (Notification.permission === "granted") {
+        updateNotifPermissionBadge();
+        setNotifStatusMsg("이미 알림 권한이 허용되어 있습니다! 옆의 [테스트 알림 발송]을 눌러 확인해 보세요.");
+        return;
+      }
+      if (Notification.permission === "denied") {
+        updateNotifPermissionBadge();
+        setNotifStatusMsg("브라우저에서 알림이 차단되어 있습니다. 주소창 왼쪽 사이트 설정(자물쇠/튜닝 아이콘) → 알림 → '허용'으로 변경 후 새로고침해 주세요.");
+        return;
+      }
+      const perm = await new Promise((resolve) => {
+        const res = Notification.requestPermission((cbPerm) => resolve(cbPerm));
+        if (res && typeof res.then === "function") {
+          res.then(resolve).catch(() => resolve(Notification.permission));
+        }
+      });
+      updateNotifPermissionBadge();
+      if (perm === "granted") {
+        setNotifStatusMsg("✅ 웹 알림 권한이 허용되었습니다! [테스트 알림 발송]을 눌러보세요.");
+      } else if (perm === "denied") {
+        setNotifStatusMsg("알림 권한이 거부되었습니다. 주소창 왼쪽 사이트 설정에서 알림을 '허용'으로 바꿀 수 있습니다.");
+      } else {
+        setNotifStatusMsg("권한 팝업이 닫혔습니다(브라우저 설정에서 알림 요청이 조용히 차단되어 있을 수 있습니다). 주소창 왼쪽 설정에서 알림을 허용해 주세요.");
+      }
+    } catch {
+      setNotifStatusMsg("알림 권한 요청 중 브라우저 제한이 발생했습니다. 주소창 왼쪽 사이트 설정에서 알림을 직접 허용해 주세요.");
     }
-    const perm = await Notification.requestPermission();
-    updateNotifPermissionBadge();
-    showToast(perm === "granted" ? "웹 알림이 허용되었습니다!" : "알림 권한이 허용되지 않았습니다.");
   });
 
   $("btnTestWebNotif")?.addEventListener("click", async () => {
