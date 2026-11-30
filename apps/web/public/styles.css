@@ -36,6 +36,8 @@
   --warn: #b7791f;
   --warn-bg: #fef6e4;
   --focus-glow: 0 0 22px rgba(184, 90, 112, 0.28);
+  --now-accent: #8b5cf6;
+  --now-glow: 0 0 24px rgba(139, 92, 246, 0.38);
   --card-shadow: 0 2px 8px rgba(43, 29, 32, 0.04);
   --radius-xs: 4px;
   --radius-sm: 8px;
@@ -62,6 +64,8 @@
   --warn: #f6ad55;
   --warn-bg: rgba(246, 173, 85, 0.16);
   --focus-glow: 0 0 24px rgba(212, 122, 143, 0.34);
+  --now-accent: #c4b5fd;
+  --now-glow: 0 0 26px rgba(196, 181, 253, 0.45);
   --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
 }
 
@@ -100,9 +104,18 @@ body {
   image-rendering: pixelated;
   flex-shrink: 0;
   display: block;
+  transition: filter 0.15s ease;
 }
 [data-theme="dark"] .px-icon {
-  filter: brightness(1.35) contrast(1.05);
+  filter: brightness(0) saturate(100%) invert(91%) sepia(14%) saturate(380%) hue-rotate(218deg) brightness(102%) contrast(96%);
+}
+.nav-btn.active .px-icon,
+.side-nav-btn.active .px-icon {
+  filter: brightness(0) saturate(100%) invert(48%) sepia(32%) saturate(1050%) hue-rotate(298deg) brightness(86%) contrast(92%);
+}
+[data-theme="dark"] .nav-btn.active .px-icon,
+[data-theme="dark"] .side-nav-btn.active .px-icon {
+  filter: brightness(0) saturate(100%) invert(65%) sepia(28%) saturate(900%) hue-rotate(298deg) brightness(98%) contrast(92%);
 }
 
 .app-shell {
@@ -241,6 +254,20 @@ body {
 }
 .tab-panel.active {
   display: flex;
+}
+.tab-panel.slide-from-right {
+  animation: slideFromRight 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tab-panel.slide-from-left {
+  animation: slideFromLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes slideFromRight {
+  from { opacity: 0.35; transform: translateX(28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes slideFromLeft {
+  from { opacity: 0.35; transform: translateX(-28px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 .micro-label {
@@ -382,6 +409,214 @@ body {
 }
 
 /* 30-Min Timetable (Figma left-time-rail + card with vertical bar + Focus Glow) */
+.section-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 24-Hour Timetable (00:00 ~ 23:59) + Current Time Indicator + Bright Purple NOW Glow */
+.timetable-scroll {
+  max-height: 410px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  padding: 10px 10px 16px 8px;
+  box-shadow: var(--card-shadow);
+  scroll-behavior: smooth;
+}
+
+.timetable-24h {
+  position: relative;
+  height: 1344px; /* 24 hours * 56px */
+  width: 100%;
+}
+
+.hour-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 56px;
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  align-items: start;
+  pointer-events: none;
+}
+
+.hour-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 700;
+  transform: translateY(-6px);
+  padding-right: 6px;
+  text-align: right;
+}
+
+.hour-line {
+  border-top: 1px solid var(--border-default);
+  height: 28px;
+  opacity: 0.65;
+}
+.hour-line::after {
+  content: "";
+  display: block;
+  margin-top: 27px;
+  border-top: 1px dashed var(--border-default);
+  opacity: 0.35;
+}
+
+.now-time-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.now-time-tag {
+  width: 44px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--now-accent);
+  text-align: right;
+  padding-right: 6px;
+}
+
+.now-time-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--now-accent);
+  box-shadow: 0 0 10px var(--now-accent);
+  flex-shrink: 0;
+}
+
+.now-time-bar {
+  flex: 1;
+  height: 2px;
+  background: var(--now-accent);
+  opacity: 0.85;
+}
+
+.tl-event {
+  position: absolute;
+  left: 52px;
+  right: 6px;
+  z-index: 6;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 7px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-sub);
+  color: var(--text-primary);
+  font-family: var(--font-pixel);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.tl-event:hover {
+  z-index: 9;
+  border-color: var(--accent-secondary);
+}
+.tl-event.focus-glow {
+  border: 1.5px solid var(--accent-primary);
+  box-shadow: var(--focus-glow);
+  background: var(--bg-surface);
+  z-index: 8;
+}
+/* Current active event: Bright Purple Glow (distinct from Rose FOCUS GLOW) */
+.tl-event.now-glow {
+  border: 1.5px solid var(--now-accent);
+  box-shadow: var(--now-glow);
+  background: var(--bg-surface);
+  z-index: 10;
+}
+.tl-event.now-glow .slot-bar {
+  background: var(--now-accent);
+}
+
+.tl-event-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+.tl-event-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.tl-event-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-event-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cat-badge.now {
+  background: var(--now-accent);
+  color: #ffffff;
+}
+[data-theme="dark"] .cat-badge.now {
+  color: #211c2d;
+}
+
+/* Bottom NOW Active Event Panel */
+.now-panel {
+  border: 1.5px solid var(--now-accent);
+  box-shadow: var(--now-glow);
+}
+.now-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.now-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--now-accent);
+  color: #ffffff;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+[data-theme="dark"] .now-pill {
+  color: #211c2d;
+}
+.now-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-default);
+}
+.now-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
 .timetable-list {
   display: flex;
   flex-direction: column;

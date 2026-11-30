@@ -101,10 +101,54 @@
 
           <section class="section-block">
             <div class="section-head">
-              <h3>오늘의 30분 타임테이블</h3>
-              <button id="btnAddM5Schedule" class="btn outline sm" type="button">+ M5 테스트 일정 추가</button>
+              <h3>오늘의 24시간 타임테이블</h3>
+              <div class="section-head-actions">
+                <button id="btnScrollNow" class="btn outline sm" type="button">현재 시각</button>
+                <button id="btnAddM5Schedule" class="btn outline sm" type="button">+ M5 일정</button>
+              </div>
             </div>
-            <div id="timetableList" class="timetable-list"></div>
+            <div id="timetableScroll" class="timetable-scroll">
+              <div id="timetableList" class="timetable-24h"></div>
+            </div>
+          </section>
+
+          <!-- NOW Active Event Panel (shown below timetable when current time has an event) -->
+          <section id="nowEventPanel" class="card now-panel" aria-label="현재 진행 중인 일정">
+            <div class="card-head">
+              <div class="now-title-wrap">
+                <span class="now-pill">NOW</span>
+                <h3 id="nowPanelTitle">현재 시각 일정 확인 중...</h3>
+              </div>
+              <button id="btnNowOpenDetail" class="btn outline sm hidden" type="button">30분 체크</button>
+            </div>
+            <p id="nowPanelMeta" class="body-muted"></p>
+
+            <div id="nowPanelBody" class="now-panel-body hidden">
+              <div class="now-subblock">
+                <div class="card-head">
+                  <span class="micro-label">하위 태스크 (0~5)</span>
+                  <span id="nowTodoCount" class="pill">0/5</span>
+                </div>
+                <div id="nowTodoList" class="stack-list"></div>
+                <form id="nowTodoForm" class="inline-form">
+                  <input id="nowTodoInput" type="text" placeholder="하위 태스크 추가..." maxlength="80" />
+                  <button class="btn outline sm" type="submit">추가</button>
+                </form>
+              </div>
+
+              <div class="now-subblock">
+                <span class="micro-label">일정 메모</span>
+                <div id="nowMemoList" class="stack-list"></div>
+                <form id="nowMemoForm" class="inline-form">
+                  <input id="nowMemoInput" type="text" placeholder="진행 중 떠오른 메모를 빠르게 기록..." maxlength="200" />
+                  <button class="btn primary sm" type="submit">저장</button>
+                </form>
+              </div>
+            </div>
+
+            <div id="nowEmptyAction" class="hidden">
+              <button id="btnAddNowTestEvent" class="btn outline sm" type="button">지금 시각에 테스트 일정 넣어보기</button>
+            </div>
           </section>
 
           <section class="card">

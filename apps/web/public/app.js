@@ -24,6 +24,8 @@ const state = {
   sessionId: null,
   activeTab: "today",
   selectedEvent: null,
+  nowActiveEventId: null,
+  memosByEvent: {},
   subTodosByEvent: {
     evt_m5_test: [
       { text: "M5-01 Shared Profile 생성 (비민감 전용 확인)", done: false },
@@ -153,15 +155,46 @@ async function apiFetch(path, opts = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
-function switchTab(tabName) {
+const TAB_ORDER = ["today", "chat", "recovery", "memory", "status"];
+const HOUR_HEIGHT_PX = 56;
+
+function switchTab(tabName, direction = null) {
+  const prevIdx = TAB_ORDER.indexOf(state.activeTab);
+  const nextIdx = TAB_ORDER.indexOf(tabName);
+  const slideDir = direction || (nextIdx > prevIdx ? "right" : nextIdx < prevIdx ? "left" : null);
+
   state.activeTab = tabName;
   document.querySelectorAll(".tab-panel").forEach((p) => {
-    p.classList.toggle("active", p.id === `tab-${tabName}`);
+    const isTarget = p.id === `tab-${tabName}`;
+    p.classList.remove("slide-from-right", "slide-from-left");
+    p.classList.toggle("active", isTarget);
+    if (isTarget && slideDir) {
+      void p.offsetWidth;
+      p.classList.add(slideDir === "right" ? "slide-from-right" : "slide-from-left");
+    }
   });
   document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tabName);
   });
   $("chatForm").classList.toggle("hidden", tabName !== "chat");
+}
+
+function parseHHMMToMinutes(hhmm, fallback = 540) {
+  const m = String(hhmm || "").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallback;
+  return Math.min(1440, Math.max(0, Number(m[1]) * 60 + Number(m[2])));
+}
+
+function getCurrentKstMinutes() {
+  const now = new Date();
+  return now.getHours() * 60 + now.getMinutes();
+}
+
+function formatHHMMFromMinutes(totalMin) {
+  const clamped = Math.max(0, Math.min(1439, Math.floor(totalMin)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
+  const mm = String(clamped % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
 }
 
 function categoryBadgeLabel(cat, isFocus) {
@@ -172,48 +205,152 @@ function categoryBadgeLabel(cat, isFocus) {
   return "PLAN";
 }
 
+function findNowActiveEvent(nowMin) {
+  for (const evt of state.events) {
+    const s = parseHHMMToMinutes(evt.start, 0);
+    const e = Math.max(s + 30, parseHHMMToMinutes(evt.end, s + 60));
+    if (nowMin >= s && nowMin < e) return evt;
+  }
+  return null;
+}
+
+function scrollTimetableToNow(smooth = true) {
+  const scroller = $("timetableScroll");
+  if (!scroller) return;
+  const nowMin = getCurrentKstMinutes();
+  const targetTop = Math.max(0, (nowMin / 60) * HOUR_HEIGHT_PX - 130);
+  scroller.scrollTo({ top: targetTop, behavior: smooth ? "smooth" : "auto" });
+}
+
 function renderTimetable() {
   const container = $("timetableList");
   container.innerHTML = "";
-  if (state.events.length === 0) {
-    container.innerHTML = `<div class="item-row">오늘 등록된 일정이 없습니다.</div>`;
-    return;
-  }
-  for (const evt of state.events) {
-    const row = document.createElement("div");
-    row.className = "slot-row";
 
-    const rail = document.createElement("div");
-    rail.className = `slot-rail-time${evt.isFocus ? " is-focus" : ""}`;
-    rail.textContent = evt.start || "09:00";
+  const nowMin = getCurrentKstMinutes();
+  const activeEvt = findNowActiveEvent(nowMin);
+  state.nowActiveEventId = activeEvt?.id || null;
+
+  // 1. Render all 24 hours (00:00 ~ 23:00)
+  for (let h = 0; h < 24; h += 1) {
+    const row = document.createElement("div");
+    row.className = "hour-row";
+    row.style.top = `${h * HOUR_HEIGHT_PX}px`;
+    const hh = String(h).padStart(2, "0");
+    row.innerHTML = `<span class="hour-label">${hh}:00</span><div class="hour-line"></div>`;
+    container.appendChild(row);
+  }
+
+  // 2. Render current time indicator line
+  const nowLine = document.createElement("div");
+  nowLine.id = "nowTimeLine";
+  nowLine.className = "now-time-line";
+  nowLine.style.top = `${(nowMin / 60) * HOUR_HEIGHT_PX}px`;
+  nowLine.innerHTML = `
+    <span class="now-time-tag">${formatHHMMFromMinutes(nowMin)}</span>
+    <span class="now-time-dot" aria-hidden="true"></span>
+    <span class="now-time-bar" aria-hidden="true"></span>
+  `;
+  container.appendChild(nowLine);
+
+  // 3. Render positioned event blocks
+  for (const evt of state.events) {
+    const startMin = parseHHMMToMinutes(evt.start, 540);
+    const endMin = Math.max(startMin + 30, parseHHMMToMinutes(evt.end, startMin + 60));
+    const topPx = (startMin / 60) * HOUR_HEIGHT_PX;
+    const heightPx = Math.max(42, ((endMin - startMin) / 60) * HOUR_HEIGHT_PX - 4);
+    const isNow = activeEvt && activeEvt.id === evt.id;
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `slot-card cat-${evt.category || "general"}${evt.isFocus ? " focus-glow" : ""}`;
+    btn.className = `tl-event cat-${evt.category || "general"}${isNow ? " now-glow" : evt.isFocus ? " focus-glow" : ""}`;
+    btn.style.top = `${topPx}px`;
+    btn.style.height = `${heightPx}px`;
 
     const todos = state.subTodosByEvent[evt.id] || [];
     const metaParts = [`${evt.start}-${evt.end}`];
     if (evt.location) metaParts.push(`🚌 ${evt.location}`);
-    if (todos.length > 0) metaParts.push(`서브할일 ${todos.filter((t) => t.done).length}/${todos.length}`);
+    if (todos.length > 0) metaParts.push(`태스크 ${todos.filter((t) => t.done).length}/${todos.length}`);
 
     const catText = categoryBadgeLabel(evt.category, evt.isFocus);
     btn.innerHTML = `
       <span class="slot-bar" aria-hidden="true"></span>
-      <div class="slot-body">
-        <div class="slot-badges">
-          <span class="cat-badge">${escapeHtml(catText)}</span>
-          ${evt.isFocus ? `<span class="cat-badge focus">FOCUS GLOW</span>` : ""}
+      <div class="tl-event-body">
+        <div class="tl-event-head">
+          ${isNow ? `<span class="cat-badge now">NOW</span>` : `<span class="cat-badge">${escapeHtml(catText)}</span>`}
+          ${!isNow && evt.isFocus ? `<span class="cat-badge focus">FOCUS GLOW</span>` : ""}
+          <span class="tl-event-title">${escapeHtml(evt.summary)}</span>
         </div>
-        <div class="slot-title">${escapeHtml(evt.summary)}</div>
-        <div class="slot-meta">${escapeHtml(metaParts.join(" · "))}</div>
-        ${evt.isFocus ? `<span class="slot-checkin-chip">⏰ 30분 전 상황 체크 &amp; 일정 자동 조정</span>` : ""}
+        <div class="tl-event-meta">${escapeHtml(metaParts.join(" · "))}</div>
       </div>
     `;
     btn.addEventListener("click", () => openEventModal(evt));
+    container.appendChild(btn);
+  }
 
-    row.appendChild(rail);
-    row.appendChild(btn);
-    container.appendChild(row);
+  renderNowPanel(activeEvt, nowMin);
+}
+
+function renderNowPanel(activeEvt, nowMin) {
+  const titleEl = $("nowPanelTitle");
+  const metaEl = $("nowPanelMeta");
+  const bodyEl = $("nowPanelBody");
+  const emptyEl = $("nowEmptyAction");
+  const detailBtn = $("btnNowOpenDetail");
+
+  if (!activeEvt) {
+    titleEl.textContent = `현재 시각(${formatHHMMFromMinutes(nowMin)}) 진행 중인 일정 없음`;
+    metaEl.textContent = "현재 시간에 일정이 있으면 밝은 보라색 글로우와 함께 이곳에 하위 태스크·메모 칸이 자동으로 열립니다.";
+    bodyEl.classList.add("hidden");
+    detailBtn.classList.add("hidden");
+    emptyEl.classList.remove("hidden");
+    return;
+  }
+
+  titleEl.textContent = activeEvt.summary;
+  metaEl.textContent = `${activeEvt.start} ~ ${activeEvt.end}${activeEvt.location ? ` · 📍 ${activeEvt.location}` : ""} · 진행 중`;
+  bodyEl.classList.remove("hidden");
+  detailBtn.classList.remove("hidden");
+  emptyEl.classList.add("hidden");
+
+  // Sub-tasks for NOW event
+  const todos = (state.subTodosByEvent[activeEvt.id] ||= []);
+  $("nowTodoCount").textContent = `${todos.length}/5`;
+  const todoBox = $("nowTodoList");
+  todoBox.innerHTML = "";
+  if (todos.length === 0) {
+    todoBox.innerHTML = `<div class="item-row">하위 태스크가 없습니다. 아래에서 추가해 보세요.</div>`;
+  } else {
+    todos.forEach((todo, idx) => {
+      const row = document.createElement("div");
+      row.className = "item-row";
+      row.innerHTML = `
+        <label style="display:flex;align-items:center;gap:8px;flex:1;cursor:pointer;">
+          <input type="checkbox" ${todo.done ? "checked" : ""} />
+          <span style="${todo.done ? "text-decoration:line-through;opacity:0.6" : ""}">${escapeHtml(todo.text)}</span>
+        </label>
+        <button class="btn outline sm" type="button">삭제</button>
+      `;
+      row.querySelector("input").addEventListener("change", (e) => {
+        todo.done = e.target.checked;
+        renderTimetable();
+      });
+      row.querySelector("button").addEventListener("click", () => {
+        todos.splice(idx, 1);
+        renderTimetable();
+      });
+      todoBox.appendChild(row);
+    });
+  }
+
+  // Memos for NOW event
+  const memos = (state.memosByEvent[activeEvt.id] ||= []);
+  const memoBox = $("nowMemoList");
+  memoBox.innerHTML = "";
+  for (const m of memos) {
+    const row = document.createElement("div");
+    row.className = "item-row";
+    row.innerHTML = `<span>${escapeHtml(m.text)}</span><span class="micro-label">${escapeHtml(m.at)}</span>`;
+    memoBox.appendChild(row);
   }
 }
 
@@ -875,6 +1012,110 @@ function wireEvents() {
     renderMemoryTab();
     showToast("테스트 환류 완료! 위 '승인 대기 후보'에 추가되었습니다.");
   });
+
+  // 24h Timetable & NOW Active Event Panel handlers
+  $("btnScrollNow")?.addEventListener("click", () => scrollTimetableToNow(true));
+
+  $("btnNowOpenDetail")?.addEventListener("click", () => {
+    const active = state.events.find((e) => e.id === state.nowActiveEventId);
+    if (active) openEventModal(active);
+  });
+
+  $("nowTodoForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const activeId = state.nowActiveEventId;
+    if (!activeId) return;
+    const text = $("nowTodoInput").value.trim();
+    if (!text) return;
+    const list = (state.subTodosByEvent[activeId] ||= []);
+    if (list.length >= 5) {
+      showToast("하위 태스크는 최대 5개까지 추가할 수 있습니다.");
+      return;
+    }
+    list.push({ text, done: false });
+    $("nowTodoInput").value = "";
+    renderTimetable();
+  });
+
+  $("nowMemoForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const active = state.events.find((ev) => ev.id === state.nowActiveEventId);
+    if (!active) return;
+    const text = $("nowMemoInput").value.trim();
+    if (!text) return;
+    const nowStr = new Date().toTimeString().slice(0, 5);
+    (state.memosByEvent[active.id] ||= []).unshift({ text, at: nowStr });
+    $("nowMemoInput").value = "";
+    renderTimetable();
+
+    if (state.liveConnected) {
+      await apiFetch("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({ session_id: state.sessionId, message: `/메모 [${active.summary}] ${text}` })
+      });
+    }
+    showToast("현재 일정 메모를 저장했습니다.");
+  });
+
+  $("btnAddNowTestEvent")?.addEventListener("click", () => {
+    const nowMin = getCurrentKstMinutes();
+    const startMin = Math.floor(nowMin / 30) * 30;
+    const endMin = Math.min(1439, startMin + 60);
+    const id = `evt_now_${Date.now()}`;
+    state.events.push({
+      id,
+      start: formatHHMMFromMinutes(startMin),
+      end: formatHHMMFromMinutes(endMin),
+      summary: "디자인 수정 & SONSEO OS 점검",
+      category: "work",
+      isFocus: false,
+      location: null
+    });
+    state.subTodosByEvent[id] = [
+      { text: "24시간 타임테이블 보라색 NOW 글로우 확인", done: false },
+      { text: "모바일 좌우 스와이프 탭 전환 확인", done: false }
+    ];
+    renderTimetable();
+    scrollTimetableToNow(true);
+    showToast("현재 시각 테스트 일정을 추가했습니다!");
+  });
+
+  // Mobile horizontal swipe between tabs with slide transition
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let swipeTracking = false;
+  const mainView = $("mainView");
+  if (mainView) {
+    mainView.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        const tag = String(e.target?.tagName || "").toUpperCase();
+        if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        swipeTracking = true;
+      },
+      { passive: true }
+    );
+    mainView.addEventListener(
+      "touchend",
+      (e) => {
+        if (!swipeTracking || e.changedTouches.length !== 1) return;
+        swipeTracking = false;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+        const idx = TAB_ORDER.indexOf(state.activeTab);
+        if (dx < 0 && idx < TAB_ORDER.length - 1) {
+          switchTab(TAB_ORDER[idx + 1], "right");
+        } else if (dx > 0 && idx > 0) {
+          switchTab(TAB_ORDER[idx - 1], "left");
+        }
+      },
+      { passive: true }
+    );
+  }
 }
 
 if ("serviceWorker" in navigator) {
@@ -884,6 +1125,7 @@ if ("serviceWorker" in navigator) {
 applyTheme("light");
 wireEvents();
 renderTimetable();
+scrollTimetableToNow(false);
 renderApprovals();
 renderChat();
 renderRecovery();
@@ -891,3 +1133,4 @@ renderMemoryTab();
 renderStatus(null);
 loadWeather();
 syncWithBackend();
+setInterval(() => renderTimetable(), 60_000);
