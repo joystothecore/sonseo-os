@@ -118,9 +118,16 @@ async function verifyHs256Signature(signingInput, signatureBytes, secret) {
 }
 
 async function verifyRs256Signature(signingInput, signatureBytes, jwk) {
+  const cleanJwk = {
+    kty: jwk.kty || "RSA",
+    n: jwk.n,
+    e: jwk.e,
+    alg: "RS256",
+    ext: true
+  };
   const key = await globalThis.crypto.subtle.importKey(
     "jwk",
-    jwk,
+    cleanJwk,
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
     false,
     ["verify"]
@@ -232,8 +239,16 @@ export async function verifyOwnerRequest(request, env = {}, opts = {}) {
   let signatureValid = false;
 
   if (alg === "RS256") {
+    let candidateKeys = [];
     try {
-      const candidateKeys = await resolveRs256Keys(env, header.kid || null, fetchFn);
+      candidateKeys = await resolveRs256Keys(env, header.kid || null, fetchFn);
+    } catch {
+      return { ok: false, status: 401, code: "AUTH_JWKS_FETCH_FAILED" };
+    }
+    if (candidateKeys.length === 0) {
+      return { ok: false, status: 401, code: "AUTH_JWKS_KEY_NOT_FOUND" };
+    }
+    try {
       for (const jwk of candidateKeys) {
         if (await verifyRs256Signature(signingInput, signatureBytes, jwk)) {
           signatureValid = true;
