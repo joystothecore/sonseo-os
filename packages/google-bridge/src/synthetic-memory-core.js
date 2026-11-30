@@ -10,6 +10,9 @@ import {
   MEMORY_CATEGORIES,
   CATEGORY_DEFAULT_SENSITIVITY,
   PROHIBITED_CATEGORIES,
+  SENSITIVITY_RANK,
+  ALLOWED_RETRIEVAL_TIERS,
+  ALLOWED_TARGET_SURFACES,
   RETRIEVAL_LIMITS,
   DEFAULT_SETTINGS
 } from "./constants.js";
@@ -165,6 +168,21 @@ function createSyntheticFixtures(nowMs) {
         entity_id: "ent_syn_self",
         last_verified_at: recentIso,
         source_label: "Synthetic Fixture #6 (Revoked)"
+      },
+      {
+        memory_id: "mem_syn_007_sensitive",
+        category: "health_medication",
+        subject: "self",
+        attribute: "synthetic_checkup_note",
+        key: "self.synthetic_checkup_note",
+        value: "[합성-민감등급] 정기 건강검진 참고 메모 (sensitive_personal 접근 등급 격리 검증용)",
+        confirmation_status: "confirmed",
+        sensitivity_level: "sensitive_personal",
+        is_revoked: false,
+        version: 1,
+        entity_id: "ent_syn_self",
+        last_verified_at: recentIso,
+        source_label: "Synthetic Fixture #7 (Sensitive)"
       }
     ],
     CANDIDATES: [
@@ -364,8 +382,97 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
     categories = null,
     maxItems = RETRIEVAL_LIMITS.DEFAULT_MAX_ITEMS,
     maxContextChars = RETRIEVAL_LIMITS.DEFAULT_MAX_CHARS,
-    includeNeedsConfirmation = true
+    includeNeedsConfirmation = true,
+    maxSensitivity = "personal",
+    targetSurface = "local_owner"
   } = {}) {
+    const requestedTier = String(maxSensitivity ?? "personal").trim();
+    const surface = String(targetSurface ?? "local_owner").trim();
+
+    // H-1: Fail-closed allowlist for targetSurface inside Memory Core itself
+    if (!ALLOWED_TARGET_SURFACES.has(surface)) {
+      await appendAudit({
+        action: "RETRIEVE_CONTEXT",
+        decision: "DENY",
+        code: "INVALID_TARGET_SURFACE",
+        queryText: query
+      });
+      return {
+        ok: false,
+        code: "INVALID_TARGET_SURFACE",
+        verified_items: [],
+        needs_confirmation_items: [],
+        access_control: {
+          max_sensitivity: requestedTier,
+          target_surface: surface,
+          denied_by_access_level_count: 0
+        }
+      };
+    }
+
+    if (requestedTier === "prohibited") {
+      await appendAudit({
+        action: "RETRIEVE_CONTEXT",
+        decision: "DENY",
+        code: "ACCESS_LEVEL_DENIED",
+        queryText: query
+      });
+      return {
+        ok: false,
+        code: "ACCESS_LEVEL_DENIED",
+        verified_items: [],
+        needs_confirmation_items: [],
+        access_control: {
+          max_sensitivity: requestedTier,
+          target_surface: surface,
+          denied_by_access_level_count: 0
+        }
+      };
+    }
+
+    if (!ALLOWED_RETRIEVAL_TIERS.has(requestedTier)) {
+      await appendAudit({
+        action: "RETRIEVE_CONTEXT",
+        decision: "DENY",
+        code: "INVALID_SENSITIVITY_TIER",
+        queryText: query
+      });
+      return {
+        ok: false,
+        code: "INVALID_SENSITIVITY_TIER",
+        verified_items: [],
+        needs_confirmation_items: [],
+        access_control: {
+          max_sensitivity: requestedTier,
+          target_surface: surface,
+          denied_by_access_level_count: 0
+        }
+      };
+    }
+
+    // External AI surface may NEVER retrieve personal or sensitive_personal memories without explicit M5 package gate.
+    if (surface === "external_ai" && requestedTier !== "non_sensitive") {
+      await appendAudit({
+        action: "RETRIEVE_CONTEXT",
+        decision: "DENY",
+        code: "EXTERNAL_SENSITIVE_ACCESS_DENIED",
+        queryText: query
+      });
+      return {
+        ok: false,
+        code: "EXTERNAL_SENSITIVE_ACCESS_DENIED",
+        verified_items: [],
+        needs_confirmation_items: [],
+        access_control: {
+          max_sensitivity: requestedTier,
+          target_surface: surface,
+          denied_by_access_level_count: 0
+        }
+      };
+    }
+
+    const maxRank = SENSITIVITY_RANK[requestedTier];
+
     const clampedItems = Math.min(
       Math.max(1, Math.floor(Number(maxItems) || RETRIEVAL_LIMITS.DEFAULT_MAX_ITEMS)),
       RETRIEVAL_LIMITS.MAX_ALLOWED_ITEMS
@@ -384,8 +491,10 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
     const queryTokens = expandQueryTokens(query);
     const currentMs = now();
 
-    // Strictly scan MEMORIES only; exclude revoked, unconfirmed, prohibited, and credentials.
+    // Strictly scan MEMORIES only; exclude revoked, unconfirmed, prohibited, credentials, and higher sensitivity tiers.
     const scored = [];
+    let deniedByAccessLevel = 0;
+
     for (const mem of sheets.MEMORIES) {
       if (mem.confirmation_status !== "confirmed") continue;
       if (mem.is_revoked === true) continue;
@@ -404,9 +513,17 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
           }
         }
       }
-      if (score > 0) {
-        scored.push({ mem, score });
+      if (score <= 0) continue;
+
+      const memRank = Object.hasOwn(SENSITIVITY_RANK, mem.sensitivity_level)
+        ? SENSITIVITY_RANK[mem.sensitivity_level]
+        : 99;
+      if (memRank > maxRank) {
+        deniedByAccessLevel += 1;
+        continue;
       }
+
+      scored.push({ mem, score });
     }
 
     scored.sort((a, b) => b.score - a.score);
@@ -458,16 +575,23 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
     await appendAudit({
       action: "RETRIEVE_CONTEXT",
       decision: "ALLOW",
-      code: "OK",
+      code: deniedByAccessLevel > 0 ? "OK_ACCESS_LEVEL_FILTERED" : "OK",
       queryText: query,
       itemCount: verifiedItems.length + needsConfirmationItems.length
     });
 
     return {
       ok: true,
+      code: "OK",
       mode: "rule_based_zero_cost",
       verified_items: verifiedItems,
       needs_confirmation_items: needsConfirmationItems,
+      access_control: {
+        max_sensitivity: requestedTier,
+        target_surface: surface,
+        // M-1: Suppress per-query denied count on external_ai surface to prevent keyword-existence oracle
+        denied_by_access_level_count: surface === "external_ai" ? 0 : deniedByAccessLevel
+      },
       budget: {
         max_items: clampedItems,
         max_context_chars: clampedChars,

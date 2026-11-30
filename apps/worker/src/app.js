@@ -1,8 +1,9 @@
 /**
- * SONSEO OS — Cloudflare Worker API & Guardrail Hub (M1-01 + M1-05)
+ * SONSEO OS — Cloudflare Worker API & Guardrail Hub (M1 + M2)
  *
  * Shared real-time backend for PWA Web App & Telegram Webhook.
- * All owner routes are strictly protected by P0 fail-closed authentication.
+ * All owner routes are strictly protected by P0 fail-closed authentication,
+ * access-level filtering, and external-send guardrails.
  */
 
 import {
@@ -12,7 +13,11 @@ import {
   createUsageLimiter
 } from "@sonseo/ai-adapters";
 import { createCoreEngine } from "@sonseo/core";
-import { createSyntheticCalendarTasks, createSyntheticMemoryCore } from "@sonseo/google-bridge";
+import {
+  ALLOWED_RETRIEVAL_TIERS,
+  createSyntheticCalendarTasks,
+  createSyntheticMemoryCore
+} from "@sonseo/google-bridge";
 import { createD1OperationalStore, createInMemoryOperationalStore } from "./d1-store.js";
 import {
   evaluateExternalSendPolicy,
@@ -25,6 +30,9 @@ import {
 } from "./security.js";
 
 const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{3,80}$/;
+const SAFE_APPROVAL_ID_REGEX = /^appr_[A-Za-z0-9_-]{3,80}$/;
+const SAFE_NOTIFICATION_ID_REGEX = /^ntf_[A-Za-z0-9_-]{3,80}$/;
+const ALLOWED_SURFACES = new Set(["local_owner", "external_ai"]);
 
 function generateRequestId() {
   if (typeof globalThis.crypto?.randomUUID === "function") {
@@ -33,14 +41,34 @@ function generateRequestId() {
   return `req_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
 }
 
+function validateSensitivityAndSurface(maxSensitivityRaw, surfaceRaw = "local_owner") {
+  const maxSensitivity = String(maxSensitivityRaw ?? "personal").trim();
+  const surface = String(surfaceRaw ?? "local_owner").trim();
+
+  if (!ALLOWED_SURFACES.has(surface)) {
+    return { ok: false, status: 400, code: "INVALID_TARGET_SURFACE" };
+  }
+  if (maxSensitivity === "prohibited") {
+    return { ok: false, status: 403, code: "ACCESS_LEVEL_DENIED" };
+  }
+  if (!ALLOWED_RETRIEVAL_TIERS.has(maxSensitivity)) {
+    return { ok: false, status: 400, code: "INVALID_SENSITIVITY_TIER" };
+  }
+  if (surface === "external_ai" && maxSensitivity !== "non_sensitive") {
+    return { ok: false, status: 403, code: "EXTERNAL_SENSITIVE_ACCESS_DENIED" };
+  }
+  return { ok: true, maxSensitivity, surface };
+}
+
 export function createWorkerApp(deps = {}) {
   let cachedMemoryCore = deps.memoryCore || null;
   const sharedCalendarTasks = deps.calendarTasks || createSyntheticCalendarTasks();
   const fallbackStore = deps.store || createInMemoryOperationalStore();
   const nowFn = typeof deps.now === "function" ? deps.now : () => Date.now();
   const fetchFn = deps.fetchFn ?? globalThis.fetch;
+  const telegramSender = typeof deps.telegramSender === "function" ? deps.telegramSender : null;
 
-  // M1 synthetic isolate-local limiter (no cross-request env.DB closure capture;
+  // M1/M2 synthetic isolate-local limiter (no cross-request env.DB closure capture;
   // M4 live external AI enablement will migrate quota reservation to atomic D1/Durable Object).
   let cachedLimiter = deps.usageLimiter || null;
 
@@ -55,7 +83,6 @@ export function createWorkerApp(deps = {}) {
     const store = env.DB ? createD1OperationalStore(env.DB) : fallbackStore;
     const memoryCore = getMemoryCore();
 
-    // Never capture a per-request D1 `store` in a module-level callback (prevents cross-request I/O errors).
     const usageLimiter =
       cachedLimiter ||
       (cachedLimiter = createUsageLimiter({
@@ -95,6 +122,8 @@ export function createWorkerApp(deps = {}) {
 
     const core = createCoreEngine({
       memoStore: store,
+      approvalStore: store,
+      notificationStore: store,
       memoryCore,
       calendarTasks: sharedCalendarTasks,
       aiRouter,
@@ -150,7 +179,7 @@ export function createWorkerApp(deps = {}) {
           {
             ok: true,
             service: "sonseo-os-worker",
-            stage: "STAGE_1_M1",
+            stage: "STAGE_1_M2",
             env: String(env.APP_ENV || "development"),
             storage: store.backend,
             guardrails: {
@@ -166,7 +195,7 @@ export function createWorkerApp(deps = {}) {
         );
       }
 
-      // 2. Telegram Webhook (M-3: verify secret header BEFORE reading/parsing body)
+      // 2. Telegram Webhook (P0: pre-body secret check + owner chat_id + update_id deduplication)
       if (pathname === "/webhook/telegram") {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -225,12 +254,37 @@ export function createWorkerApp(deps = {}) {
           return jsonResponse({ ok: false, code: chatCheck.code, request_id: requestId }, { status: chatCheck.status, requestId });
         }
 
-        const text = String(parsed.data?.message?.text ?? parsed.data?.callback_query?.data ?? "").trim();
+        // M2-02/M2-04: Deduplicate Telegram webhook retries by update_id
+        const nowIso = new Date(nowFn()).toISOString();
+        if (parsed.data.update_id !== undefined && parsed.data.update_id !== null) {
+          const updateIdStr = String(parsed.data.update_id).trim();
+          if (updateIdStr && typeof store.recordTelegramUpdateOnce === "function") {
+            const dedup = await store.recordTelegramUpdateOnce({
+              updateId: updateIdStr,
+              chatId: chatCheck.ownerChatId,
+              nowIso
+            });
+            if (dedup.duplicate) {
+              await safeAudit(store, {
+                layer: "WORKER_API",
+                requestId,
+                action: "TELEGRAM_WEBHOOK",
+                decision: "ALLOW",
+                code: "TELEGRAM_UPDATE_DUPLICATE"
+              });
+              return jsonResponse(
+                { ok: true, deduplicated: true, code: "TELEGRAM_UPDATE_DUPLICATE", request_id: requestId },
+                { status: 200, requestId }
+              );
+            }
+          }
+        }
+
+        const text = chatCheck.text;
         if (!text) {
           return jsonResponse({ ok: false, code: "EMPTY_MESSAGE", request_id: requestId }, { status: 400, requestId });
         }
 
-        const nowIso = new Date(nowFn()).toISOString();
         const ownerId = String(env.OWNER_ALLOWED_EMAIL).trim().toLowerCase();
         const session = await store.ensureSession({
           sessionId: `tg_${chatCheck.ownerChatId}`,
@@ -239,12 +293,18 @@ export function createWorkerApp(deps = {}) {
           title: "Telegram Quick Capture",
           nowIso
         });
+        const recentMessages =
+          typeof store.getRecentMessages === "function"
+            ? await store.getRecentMessages({ sessionId: session.id, ownerId, limit: 8 })
+            : [];
+
         await store.appendMessage({ sessionId: session.id, role: "user", content: text, nowIso });
         const turn = await core.handleChatTurn({
           ownerId,
           message: text,
           channel: "telegram",
-          allowAi: false
+          allowAi: false,
+          recentMessages
         });
         await store.appendMessage({
           sessionId: session.id,
@@ -280,7 +340,7 @@ export function createWorkerApp(deps = {}) {
 
       const ownerId = auth.ownerId;
 
-      // 4. Chat endpoint: POST /chat or /api/chat
+      // 4. Chat endpoint: POST /chat or /api/chat (M2-01 multi-turn context + M2-05/06/07)
       if (pathname === "/chat" || pathname === "/api/chat") {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -309,6 +369,23 @@ export function createWorkerApp(deps = {}) {
           ? String(parsed.data.ai_provider).trim().toLowerCase()
           : String(env.AI_PROVIDER || "deterministic").trim().toLowerCase();
 
+        const isExternalProvider =
+          allowAi && requestedProvider !== "deterministic" && requestedProvider !== "local_ollama";
+        const effectiveSurface =
+          isExternalProvider && parsed.data.max_sensitivity !== undefined ? "external_ai" : "local_owner";
+
+        const sensCheck = validateSensitivityAndSurface(parsed.data.max_sensitivity ?? "personal", effectiveSurface);
+        if (!sensCheck.ok) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "POST_CHAT_ACCESS_LEVEL",
+            decision: "DENY",
+            code: sensCheck.code
+          });
+          return jsonResponse({ ok: false, code: sensCheck.code, request_id: requestId }, { status: sensCheck.status, requestId });
+        }
+
         const nowIso = new Date(nowFn()).toISOString();
         let session;
         try {
@@ -333,6 +410,12 @@ export function createWorkerApp(deps = {}) {
           throw err;
         }
 
+        // Load recent conversation context BEFORE appending current message
+        const recentMessages =
+          typeof store.getRecentMessages === "function"
+            ? await store.getRecentMessages({ sessionId: session.id, ownerId, limit: 8 })
+            : [];
+
         await store.appendMessage({ sessionId: session.id, role: "user", content: message, nowIso });
 
         const turn = await core.handleChatTurn({
@@ -340,7 +423,9 @@ export function createWorkerApp(deps = {}) {
           message,
           channel: "web",
           allowAi,
-          aiProvider: requestedProvider
+          aiProvider: requestedProvider,
+          recentMessages,
+          maxSensitivity: sensCheck.maxSensitivity
         });
 
         if (allowAi) {
@@ -402,7 +487,7 @@ export function createWorkerApp(deps = {}) {
         );
       }
 
-      // 6. Deterministic Morning Briefing: GET /briefing or /api/briefing
+      // 6. Deterministic Morning Briefing, Schedule, Tasks
       if (pathname === "/briefing" || pathname === "/api/briefing") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -411,7 +496,139 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ...briefing, request_id: requestId }, { status: 200, requestId });
       }
 
-      // 7. Deterministic Memos: GET/POST /memos or /api/memos
+      if (pathname === "/schedule" || pathname === "/api/schedule") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const events = await sharedCalendarTasks.listTodayEvents();
+        return jsonResponse({ ok: true, count: events.length, events, request_id: requestId }, { status: 200, requestId });
+      }
+
+      if (pathname === "/tasks" || pathname === "/api/tasks") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const tasks = await sharedCalendarTasks.listOpenTasks();
+        return jsonResponse({ ok: true, count: tasks.length, tasks, request_id: requestId }, { status: 200, requestId });
+      }
+
+      // 7. M2-02 Approval Cards: GET/POST /approvals, POST /approvals/:id/approve|reject
+      if (pathname === "/approvals" || pathname === "/api/approvals") {
+        if (method === "GET") {
+          const statusFilter = url.searchParams.get("status") || null;
+          const result = await core.listApprovalCards({ ownerId, status: statusFilter });
+          return jsonResponse({ ...result, request_id: requestId }, { status: 200, requestId });
+        }
+        if (method === "POST") {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok) {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          const idempotencyKey = request.headers.get("idempotency-key") || parsed.data.idempotency_key || null;
+          const card = await core.createApprovalCard({
+            ownerId,
+            actionType: String(parsed.data.action_type ?? "").trim(),
+            payload: parsed.data.payload || {},
+            idempotencyKey
+          });
+          return jsonResponse({ ...card, request_id: requestId }, { status: card.status, requestId });
+        }
+        return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      const approvalActionMatch = pathname.match(/^\/(?:api\/)?approvals\/([^/]+)\/(approve|reject|cancel)$/);
+      if (approvalActionMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const approvalId = approvalActionMatch[1];
+        const verb = approvalActionMatch[2];
+        if (!SAFE_APPROVAL_ID_REGEX.test(approvalId)) {
+          return jsonResponse({ ok: false, code: "INVALID_APPROVAL_ID", request_id: requestId }, { status: 400, requestId });
+        }
+
+        const res =
+          verb === "approve"
+            ? await core.approveCard({ ownerId, approvalId })
+            : await core.rejectCard({ ownerId, approvalId });
+
+        await safeAudit(store, {
+          layer: "WORKER_API",
+          requestId,
+          action: verb === "approve" ? "APPROVAL_APPROVE" : "APPROVAL_REJECT",
+          decision: res.ok ? "ALLOW" : "DENY",
+          code: res.code
+        });
+        return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
+      }
+
+      // 8. M2-04 Notifications: GET/POST /notifications, dispatch, snooze, cancel
+      if (pathname === "/notifications" || pathname === "/api/notifications") {
+        if (method === "GET") {
+          const statusFilter = url.searchParams.get("status") || null;
+          const result = await core.listNotifications({ ownerId, status: statusFilter });
+          return jsonResponse({ ...result, request_id: requestId }, { status: 200, requestId });
+        }
+        if (method === "POST") {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok) {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          const idempotencyKey = request.headers.get("idempotency-key") || parsed.data.idempotency_key || null;
+          const scheduled = await core.scheduleNotification({
+            ownerId,
+            title: parsed.data.title,
+            body: parsed.data.body,
+            scheduledAtIso: parsed.data.scheduled_at ?? null,
+            delayMinutes: parsed.data.delay_minutes ?? null,
+            channel: parsed.data.channel || "telegram",
+            idempotencyKey
+          });
+          return jsonResponse({ ...scheduled, request_id: requestId }, { status: scheduled.status, requestId });
+        }
+        return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      if (pathname === "/notifications/dispatch" || pathname === "/api/notifications/dispatch") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const dispatched = await core.dispatchDueNotifications({
+          ownerId,
+          senderFn: telegramSender
+        });
+        return jsonResponse({ ...dispatched, request_id: requestId }, { status: 200, requestId });
+      }
+
+      const notifActionMatch = pathname.match(/^\/(?:api\/)?notifications\/([^/]+)\/(snooze|cancel)$/);
+      if (notifActionMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const notificationId = notifActionMatch[1];
+        const verb = notifActionMatch[2];
+        if (!SAFE_NOTIFICATION_ID_REGEX.test(notificationId)) {
+          return jsonResponse({ ok: false, code: "INVALID_NOTIFICATION_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        if (verb === "snooze") {
+          let minutes = 10;
+          if (request.body) {
+            const parsed = await readSafeJsonBody(request);
+            if (!parsed.ok && parsed.code !== "EMPTY_BODY") {
+              return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+            }
+            if (parsed.ok && parsed.data.minutes !== undefined) {
+              minutes = Number(parsed.data.minutes);
+            }
+          }
+          const res = await core.snoozeNotification({ ownerId, notificationId, minutes });
+          return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
+        }
+        const res = await core.cancelNotification({ ownerId, notificationId });
+        return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
+      }
+
+      // 9. Deterministic Memos: GET/POST /memos or /api/memos
       if (pathname === "/memos" || pathname === "/api/memos") {
         if (method === "GET") {
           const query = url.searchParams.get("q") || "";
@@ -438,24 +655,52 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
       }
 
-      // 8. Synthetic Memory Core Search: GET /memory/search or /api/memory/search
+      // 10. Synthetic Memory Core Search (M2-05 + M2-07 P0 access-level enforcement & failure fallback)
       if (pathname === "/memory/search" || pathname === "/api/memory/search") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
         const query = url.searchParams.get("q") || "";
         const maxItems = Number(url.searchParams.get("maxItems") || 5);
-        const result = await core.searchMemory({ query, maxItems });
+        const sensCheck = validateSensitivityAndSurface(
+          url.searchParams.get("maxSensitivity") ?? "personal",
+          url.searchParams.get("surface") ?? "local_owner"
+        );
+        if (!sensCheck.ok) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "MEMORY_SEARCH_ACCESS_LEVEL",
+            decision: "DENY",
+            code: sensCheck.code
+          });
+          return jsonResponse({ ok: false, code: sensCheck.code, request_id: requestId }, { status: sensCheck.status, requestId });
+        }
+
+        const result = await core.searchMemory({
+          query,
+          maxItems,
+          maxSensitivity: sensCheck.maxSensitivity,
+          targetSurface: sensCheck.surface
+        });
         return jsonResponse({ ...result, request_id: requestId }, { status: 200, requestId });
       }
 
-      // 9. Synthetic Memory Core Candidate Create: POST /memory/candidates or /api/memory/candidates
+      // 11. Synthetic Memory Core Candidate Create: GET/POST /memory/candidates
       if (pathname === "/memory/candidates" || pathname === "/api/memory/candidates") {
         if (method === "GET") {
-          return jsonResponse(
-            { ok: true, candidates: memoryCore.listCandidates({ status: "pending" }), request_id: requestId },
-            { status: 200, requestId }
-          );
+          try {
+            const candidates = memoryCore.listCandidates({ status: "pending" });
+            return jsonResponse(
+              { ok: true, candidates: Array.isArray(candidates) ? candidates : [], degraded: false, request_id: requestId },
+              { status: 200, requestId }
+            );
+          } catch {
+            return jsonResponse(
+              { ok: false, code: "MEMORY_CANDIDATE_LIST_FALLBACK", candidates: [], degraded: true, request_id: requestId },
+              { status: 200, requestId }
+            );
+          }
         }
         if (method === "POST") {
           const parsed = await readSafeJsonBody(request);
@@ -471,7 +716,7 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
       }
 
-      // 10. Usage Snapshot: GET /usage or /api/usage
+      // 12. Usage Snapshot: GET /usage or /api/usage
       if (pathname === "/usage" || pathname === "/api/usage") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -482,7 +727,7 @@ export function createWorkerApp(deps = {}) {
         );
       }
 
-      // 11. Explicit External Send Policy Check & Controlled Bridge Endpoint: POST /api/ai/external
+      // 13. Explicit External Send Policy Check & Controlled Bridge Endpoint: POST /api/ai/external
       if (pathname === "/api/ai/external") {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -491,6 +736,25 @@ export function createWorkerApp(deps = {}) {
         if (!parsed.ok) {
           return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
         }
+
+        // M2-07 P0: Reject any request attempting to send personal/sensitive_personal memory externally
+        if (parsed.data.max_sensitivity !== undefined) {
+          const extSensCheck = validateSensitivityAndSurface(parsed.data.max_sensitivity, "external_ai");
+          if (!extSensCheck.ok) {
+            await safeAudit(store, {
+              layer: "WORKER_SECURITY",
+              requestId,
+              action: "EXTERNAL_AI_SENSITIVITY_GATE",
+              decision: "DENY",
+              code: extSensCheck.code
+            });
+            return jsonResponse(
+              { ok: false, code: extSensCheck.code, model_called: false, request_id: requestId },
+              { status: extSensCheck.status, requestId }
+            );
+          }
+        }
+
         const provider = String(parsed.data.provider ?? "siwc_bridge").trim().toLowerCase();
         const policy = evaluateExternalSendPolicy(env, { provider });
         if (!policy.allowed) {

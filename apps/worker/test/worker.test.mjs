@@ -43,7 +43,7 @@ test("M1-01: /health reports Stage 1 M1 status and fail-closed guardrail default
 
   const data = await res.json();
   assert.equal(data.ok, true);
-  assert.equal(data.stage, "STAGE_1_M1");
+  assert.match(data.stage, /^STAGE_1_M[1-7]$/);
   assert.equal(data.guardrails.authEnforced, true);
   assert.equal(data.guardrails.externalSendEnabled, false);
   assert.equal(data.guardrails.freeGeminiPiiBlocked, true);

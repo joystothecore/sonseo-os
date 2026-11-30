@@ -56,10 +56,17 @@ npm run scan:secrets
 
 ## Current Status
 
-- **Stage**: `STAGE 1 · M1` (Minimum Viable Execution Environment implemented & verified with synthetic data)
-- **Completed in M1**:
-  - `M1-01`: Isolated Cloudflare Worker + local D1 operational schema & `/health`, `/chat`, `/sessions/:id`, `/briefing`, `/memos`, `/usage` APIs
+- **Stage**: `STAGE 1 · M2` (Core features & M2-07 P0 access-level/fallback guardrails implemented & verified with synthetic data)
+- **Completed in M1 (`5/5` Gate PASS)**:
+  - `M1-01`: Isolated Cloudflare Worker + local D1 operational schema & core APIs
   - `M1-02`: Pluggable AI adapters (`deterministic`, loopback-only `local_ollama`, controlled `siwc_bridge`) + SIWC-compatible KST daily & monthly USD hard-cap usage limiter
   - `M1-03`: 12-sheet `SONSEO_MEMORY_DB` v4 contract-compatible synthetic Memory Core retrieval & pending candidate capture (`V10.4.2-B` / `V10.4.2-E`)
   - `M1-04`: AI-independent deterministic life-support core (`packages/core`, verified with AI hard-blocked)
   - `M1-05` (**P0**): Cryptographic JWT auth (RS256 JWKS / dev-only HS256), Telegram webhook secret/owner gate, default-OFF external send switch, permanent Free Gemini PII block, and fail-closed error handling
+- **Implemented in M2 (`M2-01` ~ `M2-07`)**:
+  - `M2-01`: Deterministic Korean natural language intent classifier + multi-turn conversation context resolution
+  - `M2-02`: Schedule & task lookup + 1-time 10-minute approval cards with idempotency, cancellation, expiry, and Web↔Telegram sync (`update_id` deduplication)
+  - `M2-03`: Quick-capture memo & idea storage with `#hashtag` tags and keyword/tag search
+  - `M2-04`: Notification scheduling, snooze, cancel, duplicate prevention, and atomic once-only dispatch
+  - `M2-05` & `M2-06`: Approved-only (`confirmed`) memory personalization + automatic conversation candidate extraction into `CANDIDATES(pending)`
+  - `M2-07` (**P0**): Sensitivity access-level enforcement (`non_sensitive` / `personal` / `sensitive_personal` / `prohibited` denial), external personal-data block, and graceful memory search failure fallback

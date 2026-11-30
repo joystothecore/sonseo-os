@@ -37,6 +37,26 @@ export const SENSITIVITY_LEVELS = Object.freeze([
   "prohibited"
 ]);
 
+export const SENSITIVITY_RANK = Object.freeze(
+  Object.assign(Object.create(null), {
+    non_sensitive: 0,
+    personal: 1,
+    sensitive_personal: 2,
+    prohibited: 99
+  })
+);
+
+export const ALLOWED_RETRIEVAL_TIERS = new Set([
+  "non_sensitive",
+  "personal",
+  "sensitive_personal"
+]);
+
+export const ALLOWED_TARGET_SURFACES = new Set([
+  "local_owner",
+  "external_ai"
+]);
+
 export const CATEGORY_DEFAULT_SENSITIVITY = Object.freeze({
   project_dev: "non_sensitive",
   profile_preference: "personal",

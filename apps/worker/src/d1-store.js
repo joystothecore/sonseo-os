@@ -1,8 +1,9 @@
 /**
- * SONSEO OS — Cloudflare D1 Operational State Store (M1-01 / BL-101)
+ * SONSEO OS — Cloudflare D1 Operational State Store (M1-01 + M2-01..M2-04)
  *
  * Uses real Cloudflare D1 SQL queries when `env.DB` is bound (local wrangler dev / production),
  * and provides a contract-identical in-memory store for isolated unit tests.
+ * All D1 queries are 100% parameterized.
  */
 
 function generateId(prefix) {
@@ -12,10 +13,23 @@ function generateId(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
 }
 
+function safeParseJson(raw, fallback) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
 export function createInMemoryOperationalStore() {
   const sessions = new Map();
   const messages = [];
   const memos = [];
+  const approvals = new Map();
+  const approvalByIdem = new Map();
+  const notifications = new Map();
+  const notificationByIdem = new Map();
+  const telegramUpdates = new Set();
   const auditLogs = [];
   const usageEvents = [];
 
@@ -60,6 +74,16 @@ export function createInMemoryOperationalStore() {
       return structuredClone(msg);
     },
 
+    async getRecentMessages({ sessionId, ownerId, limit = 8 }) {
+      const session = sessions.get(sessionId);
+      if (!session || session.owner_id !== ownerId) return [];
+      const clamped = Math.min(Math.max(1, Number(limit) || 8), 30);
+      return messages
+        .filter((m) => m.session_id === sessionId)
+        .slice(-clamped)
+        .map((m) => structuredClone(m));
+    },
+
     async getSessionWithMessages({ sessionId, ownerId }) {
       const session = sessions.get(sessionId);
       if (!session) return null;
@@ -95,6 +119,159 @@ export function createInMemoryOperationalStore() {
         .map((m) => structuredClone(m));
     },
 
+    async createApproval({ ownerId, actionType, payload, idempotencyKey, expiresAtIso, nowIso }) {
+      const existingId = approvalByIdem.get(idempotencyKey);
+      if (existingId && approvals.has(existingId)) {
+        const existing = approvals.get(existingId);
+        if (existing.owner_id !== ownerId) {
+          return { ok: false, code: "APPROVAL_IDEMPOTENCY_CONFLICT", approval: null };
+        }
+        return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", approval: structuredClone(existing) };
+      }
+
+      const approval = {
+        id: generateId("appr"),
+        owner_id: ownerId,
+        action_type: String(actionType),
+        payload: structuredClone(payload),
+        idempotency_key: String(idempotencyKey),
+        status: "pending",
+        expires_at: expiresAtIso,
+        created_at: nowIso,
+        resolved_at: null
+      };
+      approvals.set(approval.id, approval);
+      approvalByIdem.set(approval.idempotency_key, approval.id);
+      return { ok: true, deduplicated: false, code: "APPROVAL_CREATED", approval: structuredClone(approval) };
+    },
+
+    async listApprovals({ ownerId, status = null, nowIso = new Date().toISOString() }) {
+      const list = [];
+      for (const item of approvals.values()) {
+        if (item.owner_id !== ownerId) continue;
+        if (item.status === "pending" && Date.parse(item.expires_at) <= Date.parse(nowIso)) {
+          item.status = "expired";
+          item.resolved_at = nowIso;
+        }
+        if (status && item.status !== status) continue;
+        list.push(structuredClone(item));
+      }
+      list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+      return list;
+    },
+
+    async resolveApproval({ approvalId, ownerId, decision, nowIso }) {
+      const item = approvals.get(approvalId);
+      if (!item) return { ok: false, status: 404, code: "APPROVAL_NOT_FOUND", approval: null };
+      if (item.owner_id !== ownerId) return { ok: false, status: 403, code: "APPROVAL_FORBIDDEN", approval: null };
+
+      if (item.status === "pending" && Date.parse(item.expires_at) <= Date.parse(nowIso)) {
+        item.status = "expired";
+        item.resolved_at = nowIso;
+        return { ok: false, status: 410, code: "APPROVAL_EXPIRED", approval: structuredClone(item) };
+      }
+      if (item.status !== "pending") {
+        return { ok: false, status: 409, code: "APPROVAL_ALREADY_RESOLVED", approval: structuredClone(item) };
+      }
+
+      const nextStatus = decision === "approved" ? "approved" : "rejected";
+      item.status = nextStatus;
+      item.resolved_at = nowIso;
+      return { ok: true, status: 200, code: nextStatus === "approved" ? "APPROVAL_APPROVED" : "APPROVAL_REJECTED", approval: structuredClone(item) };
+    },
+
+    async createNotification({ ownerId, channel = "telegram", title, body, scheduledAtIso, idempotencyKey, nowIso }) {
+      const existingId = notificationByIdem.get(idempotencyKey);
+      if (existingId && notifications.has(existingId)) {
+        const existing = notifications.get(existingId);
+        if (existing.owner_id !== ownerId) {
+          return { ok: false, code: "NOTIFICATION_IDEMPOTENCY_CONFLICT", notification: null };
+        }
+        return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", notification: structuredClone(existing) };
+      }
+
+      const notif = {
+        id: generateId("ntf"),
+        owner_id: ownerId,
+        channel: channel === "web" ? "web" : "telegram",
+        title: String(title).slice(0, 120),
+        body: String(body).slice(0, 500),
+        scheduled_at: scheduledAtIso,
+        status: "scheduled",
+        idempotency_key: String(idempotencyKey),
+        snooze_count: 0,
+        sent_at: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      notifications.set(notif.id, notif);
+      notificationByIdem.set(notif.idempotency_key, notif.id);
+      return { ok: true, deduplicated: false, code: "NOTIFICATION_SCHEDULED", notification: structuredClone(notif) };
+    },
+
+    async listNotifications({ ownerId, status = null }) {
+      const list = [];
+      for (const item of notifications.values()) {
+        if (item.owner_id !== ownerId) continue;
+        if (status && item.status !== status) continue;
+        list.push(structuredClone(item));
+      }
+      list.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
+      return list;
+    },
+
+    async snoozeNotification({ notificationId, ownerId, nextScheduledAtIso, nowIso }) {
+      const item = notifications.get(notificationId);
+      if (!item) return { ok: false, status: 404, code: "NOTIFICATION_NOT_FOUND", notification: null };
+      if (item.owner_id !== ownerId) return { ok: false, status: 403, code: "NOTIFICATION_FORBIDDEN", notification: null };
+      if (item.status === "sent" || item.status === "cancelled") {
+        return { ok: false, status: 409, code: "NOTIFICATION_NOT_MODIFIABLE", notification: structuredClone(item) };
+      }
+      item.status = "snoozed";
+      item.scheduled_at = nextScheduledAtIso;
+      item.snooze_count += 1;
+      item.updated_at = nowIso;
+      return { ok: true, status: 200, code: "NOTIFICATION_SNOOZED", notification: structuredClone(item) };
+    },
+
+    async cancelNotification({ notificationId, ownerId, nowIso }) {
+      const item = notifications.get(notificationId);
+      if (!item) return { ok: false, status: 404, code: "NOTIFICATION_NOT_FOUND", notification: null };
+      if (item.owner_id !== ownerId) return { ok: false, status: 403, code: "NOTIFICATION_FORBIDDEN", notification: null };
+      if (item.status === "sent") {
+        return { ok: false, status: 409, code: "NOTIFICATION_ALREADY_SENT", notification: structuredClone(item) };
+      }
+      if (item.status === "cancelled") {
+        return { ok: true, status: 200, code: "NOTIFICATION_ALREADY_CANCELLED", notification: structuredClone(item) };
+      }
+      item.status = "cancelled";
+      item.updated_at = nowIso;
+      return { ok: true, status: 200, code: "NOTIFICATION_CANCELLED", notification: structuredClone(item) };
+    },
+
+    async claimDueNotifications({ ownerId, nowIso }) {
+      const nowMs = Date.parse(nowIso);
+      const claimed = [];
+      for (const item of notifications.values()) {
+        if (item.owner_id !== ownerId) continue;
+        if (item.status !== "scheduled" && item.status !== "snoozed") continue;
+        if (Date.parse(item.scheduled_at) <= nowMs) {
+          item.status = "sent";
+          item.sent_at = nowIso;
+          item.updated_at = nowIso;
+          claimed.push(structuredClone(item));
+        }
+      }
+      return claimed;
+    },
+
+    async recordTelegramUpdateOnce({ updateId }) {
+      const key = String(updateId);
+      if (telegramUpdates.has(key)) return { duplicate: true };
+      telegramUpdates.add(key);
+      return { duplicate: false };
+    },
+
     async recordUsageEvent(event) {
       usageEvents.push({ ...event });
     },
@@ -119,6 +296,21 @@ export function createInMemoryOperationalStore() {
 }
 
 export function createD1OperationalStore(db) {
+  function mapApprovalRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      owner_id: row.owner_id,
+      action_type: row.action_type,
+      payload: safeParseJson(row.payload_json, {}),
+      idempotency_key: row.idempotency_key,
+      status: row.status,
+      expires_at: row.expires_at,
+      created_at: row.created_at,
+      resolved_at: row.resolved_at
+    };
+  }
+
   return {
     backend: "cloudflare_d1",
     async ensureSession({ sessionId, ownerId, channel = "web", title = "", nowIso }) {
@@ -175,6 +367,17 @@ export function createD1OperationalStore(db) {
         degraded: degInt,
         created_at: nowIso
       };
+    },
+
+    async getRecentMessages({ sessionId, ownerId, limit = 8 }) {
+      const clamped = Math.min(Math.max(1, Number(limit) || 8), 30);
+      const res = await db
+        .prepare(
+          "SELECT m.id, m.session_id, m.role, m.content, m.intent, m.ai_provider, m.degraded, m.created_at FROM messages m INNER JOIN sessions s ON s.id = m.session_id WHERE m.session_id = ? AND s.owner_id = ? ORDER BY m.created_at DESC LIMIT ?"
+        )
+        .bind(sessionId, ownerId, clamped)
+        .all();
+      return (res?.results || []).reverse();
     },
 
     async getSessionWithMessages({ sessionId, ownerId }) {
@@ -241,16 +444,302 @@ export function createD1OperationalStore(db) {
         owner_id: row.owner_id,
         kind: row.kind,
         content: row.content,
-        tags: (() => {
-          try {
-            return JSON.parse(row.tags_json || "[]");
-          } catch {
-            return [];
-          }
-        })(),
+        tags: safeParseJson(row.tags_json || "[]", []),
         source_channel: row.source_channel,
         created_at: row.created_at
       }));
+    },
+
+    async createApproval({ ownerId, actionType, payload, idempotencyKey, expiresAtIso, nowIso }) {
+      const idem = String(idempotencyKey);
+      const id = generateId("appr");
+      const insertRes = await db
+        .prepare(
+          "INSERT OR IGNORE INTO approvals (id, owner_id, action_type, payload_json, idempotency_key, status, expires_at, created_at, resolved_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL)"
+        )
+        .bind(id, ownerId, String(actionType), JSON.stringify(payload), idem, expiresAtIso, nowIso)
+        .run();
+
+      const inserted = Number(insertRes?.meta?.changes ?? 0);
+      if (inserted === 0) {
+        const existing = await db
+          .prepare(
+            "SELECT id, owner_id, action_type, payload_json, idempotency_key, status, expires_at, created_at, resolved_at FROM approvals WHERE idempotency_key = ?"
+          )
+          .bind(idem)
+          .first();
+        if (!existing || existing.owner_id !== ownerId) {
+          return { ok: false, code: "APPROVAL_IDEMPOTENCY_CONFLICT", approval: null };
+        }
+        return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", approval: mapApprovalRow(existing) };
+      }
+
+      return {
+        ok: true,
+        deduplicated: false,
+        code: "APPROVAL_CREATED",
+        approval: {
+          id,
+          owner_id: ownerId,
+          action_type: String(actionType),
+          payload,
+          idempotency_key: idem,
+          status: "pending",
+          expires_at: expiresAtIso,
+          created_at: nowIso,
+          resolved_at: null
+        }
+      };
+    },
+
+    async listApprovals({ ownerId, status = null, nowIso = new Date().toISOString() }) {
+      // Expire overdue pending approvals first
+      await db
+        .prepare(
+          "UPDATE approvals SET status = 'expired', resolved_at = ? WHERE owner_id = ? AND status = 'pending' AND expires_at <= ?"
+        )
+        .bind(nowIso, ownerId, nowIso)
+        .run();
+
+      const res = status
+        ? await db
+            .prepare(
+              "SELECT id, owner_id, action_type, payload_json, idempotency_key, status, expires_at, created_at, resolved_at FROM approvals WHERE owner_id = ? AND status = ? ORDER BY created_at DESC LIMIT 50"
+            )
+            .bind(ownerId, String(status))
+            .all()
+        : await db
+            .prepare(
+              "SELECT id, owner_id, action_type, payload_json, idempotency_key, status, expires_at, created_at, resolved_at FROM approvals WHERE owner_id = ? ORDER BY created_at DESC LIMIT 50"
+            )
+            .bind(ownerId)
+            .all();
+      return (res?.results || []).map(mapApprovalRow);
+    },
+
+    async resolveApproval({ approvalId, ownerId, decision, nowIso }) {
+      const existing = await db
+        .prepare(
+          "SELECT id, owner_id, action_type, payload_json, idempotency_key, status, expires_at, created_at, resolved_at FROM approvals WHERE id = ?"
+        )
+        .bind(approvalId)
+        .first();
+      if (!existing) return { ok: false, status: 404, code: "APPROVAL_NOT_FOUND", approval: null };
+      if (existing.owner_id !== ownerId) return { ok: false, status: 403, code: "APPROVAL_FORBIDDEN", approval: null };
+
+      if (existing.status === "pending" && Date.parse(existing.expires_at) <= Date.parse(nowIso)) {
+        await db
+          .prepare("UPDATE approvals SET status = 'expired', resolved_at = ? WHERE id = ? AND status = 'pending'")
+          .bind(nowIso, approvalId)
+          .run();
+        return {
+          ok: false,
+          status: 410,
+          code: "APPROVAL_EXPIRED",
+          approval: mapApprovalRow({ ...existing, status: "expired", resolved_at: nowIso })
+        };
+      }
+
+      if (existing.status !== "pending") {
+        return { ok: false, status: 409, code: "APPROVAL_ALREADY_RESOLVED", approval: mapApprovalRow(existing) };
+      }
+
+      const nextStatus = decision === "approved" ? "approved" : "rejected";
+      // Conditional atomic update guards against concurrent double-approval
+      const updateRes = await db
+        .prepare(
+          "UPDATE approvals SET status = ?, resolved_at = ? WHERE id = ? AND owner_id = ? AND status = 'pending' AND expires_at > ?"
+        )
+        .bind(nextStatus, nowIso, approvalId, ownerId, nowIso)
+        .run();
+
+      const changes = Number(updateRes?.meta?.changes ?? 0);
+      if (changes === 0) {
+        return { ok: false, status: 409, code: "APPROVAL_ALREADY_RESOLVED", approval: mapApprovalRow(existing) };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        code: nextStatus === "approved" ? "APPROVAL_APPROVED" : "APPROVAL_REJECTED",
+        approval: mapApprovalRow({ ...existing, status: nextStatus, resolved_at: nowIso })
+      };
+    },
+
+    async createNotification({ ownerId, channel = "telegram", title, body, scheduledAtIso, idempotencyKey, nowIso }) {
+      const idem = String(idempotencyKey);
+      const id = generateId("ntf");
+      const cleanChannel = channel === "web" ? "web" : "telegram";
+      const cleanTitle = String(title).slice(0, 120);
+      const cleanBody = String(body).slice(0, 500);
+      const insertRes = await db
+        .prepare(
+          "INSERT OR IGNORE INTO notifications (id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, 0, NULL, ?, ?)"
+        )
+        .bind(id, ownerId, cleanChannel, cleanTitle, cleanBody, scheduledAtIso, idem, nowIso, nowIso)
+        .run();
+
+      const inserted = Number(insertRes?.meta?.changes ?? 0);
+      if (inserted === 0) {
+        const existing = await db
+          .prepare(
+            "SELECT id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at FROM notifications WHERE idempotency_key = ?"
+          )
+          .bind(idem)
+          .first();
+        if (!existing || existing.owner_id !== ownerId) {
+          return { ok: false, code: "NOTIFICATION_IDEMPOTENCY_CONFLICT", notification: null };
+        }
+        return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", notification: existing };
+      }
+
+      return {
+        ok: true,
+        deduplicated: false,
+        code: "NOTIFICATION_SCHEDULED",
+        notification: {
+          id,
+          owner_id: ownerId,
+          channel: cleanChannel,
+          title: cleanTitle,
+          body: cleanBody,
+          scheduled_at: scheduledAtIso,
+          status: "scheduled",
+          idempotency_key: idem,
+          snooze_count: 0,
+          sent_at: null,
+          created_at: nowIso,
+          updated_at: nowIso
+        }
+      };
+    },
+
+    async listNotifications({ ownerId, status = null }) {
+      const res = status
+        ? await db
+            .prepare(
+              "SELECT id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at FROM notifications WHERE owner_id = ? AND status = ? ORDER BY scheduled_at ASC LIMIT 50"
+            )
+            .bind(ownerId, String(status))
+            .all()
+        : await db
+            .prepare(
+              "SELECT id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at FROM notifications WHERE owner_id = ? ORDER BY scheduled_at ASC LIMIT 50"
+            )
+            .bind(ownerId)
+            .all();
+      return res?.results || [];
+    },
+
+    async snoozeNotification({ notificationId, ownerId, nextScheduledAtIso, nowIso }) {
+      const existing = await db
+        .prepare(
+          "SELECT id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at FROM notifications WHERE id = ?"
+        )
+        .bind(notificationId)
+        .first();
+      if (!existing) return { ok: false, status: 404, code: "NOTIFICATION_NOT_FOUND", notification: null };
+      if (existing.owner_id !== ownerId) return { ok: false, status: 403, code: "NOTIFICATION_FORBIDDEN", notification: null };
+      if (existing.status === "sent" || existing.status === "cancelled") {
+        return { ok: false, status: 409, code: "NOTIFICATION_NOT_MODIFIABLE", notification: existing };
+      }
+
+      const upd = await db
+        .prepare(
+          "UPDATE notifications SET status = 'snoozed', scheduled_at = ?, snooze_count = snooze_count + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND status IN ('scheduled', 'snoozed')"
+        )
+        .bind(nextScheduledAtIso, nowIso, notificationId, ownerId)
+        .run();
+
+      if (Number(upd?.meta?.changes ?? 0) === 0) {
+        return { ok: false, status: 409, code: "NOTIFICATION_NOT_MODIFIABLE", notification: existing };
+      }
+
+      const updated = await db
+        .prepare(
+          "SELECT id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at FROM notifications WHERE id = ?"
+        )
+        .bind(notificationId)
+        .first();
+
+      return {
+        ok: true,
+        status: 200,
+        code: "NOTIFICATION_SNOOZED",
+        notification: updated || {
+          ...existing,
+          status: "snoozed",
+          scheduled_at: nextScheduledAtIso,
+          snooze_count: Number(existing.snooze_count || 0) + 1,
+          updated_at: nowIso
+        }
+      };
+    },
+
+    async cancelNotification({ notificationId, ownerId, nowIso }) {
+      const existing = await db
+        .prepare(
+          "SELECT id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at FROM notifications WHERE id = ?"
+        )
+        .bind(notificationId)
+        .first();
+      if (!existing) return { ok: false, status: 404, code: "NOTIFICATION_NOT_FOUND", notification: null };
+      if (existing.owner_id !== ownerId) return { ok: false, status: 403, code: "NOTIFICATION_FORBIDDEN", notification: null };
+      if (existing.status === "sent") {
+        return { ok: false, status: 409, code: "NOTIFICATION_ALREADY_SENT", notification: existing };
+      }
+      if (existing.status === "cancelled") {
+        return { ok: true, status: 200, code: "NOTIFICATION_ALREADY_CANCELLED", notification: existing };
+      }
+
+      const upd = await db
+        .prepare("UPDATE notifications SET status = 'cancelled', updated_at = ? WHERE id = ? AND owner_id = ? AND status IN ('scheduled', 'snoozed')")
+        .bind(nowIso, notificationId, ownerId)
+        .run();
+
+      if (Number(upd?.meta?.changes ?? 0) === 0) {
+        return { ok: false, status: 409, code: "NOTIFICATION_NOT_MODIFIABLE", notification: existing };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        code: "NOTIFICATION_CANCELLED",
+        notification: { ...existing, status: "cancelled", updated_at: nowIso }
+      };
+    },
+
+    async claimDueNotifications({ ownerId, nowIso }) {
+      const dueRes = await db
+        .prepare(
+          "SELECT id, owner_id, channel, title, body, scheduled_at, status, idempotency_key, snooze_count, sent_at, created_at, updated_at FROM notifications WHERE owner_id = ? AND status IN ('scheduled', 'snoozed') AND scheduled_at <= ? ORDER BY scheduled_at ASC LIMIT 20"
+        )
+        .bind(ownerId, nowIso)
+        .all();
+
+      const claimed = [];
+      for (const row of dueRes?.results || []) {
+        // M-2: Include `AND scheduled_at <= ?` and fail-closed `changes ?? 0` to prevent snooze-vs-dispatch TOCTOU
+        const upd = await db
+          .prepare(
+            "UPDATE notifications SET status = 'sent', sent_at = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND status IN ('scheduled', 'snoozed') AND scheduled_at <= ?"
+          )
+          .bind(nowIso, nowIso, row.id, ownerId, nowIso)
+          .run();
+        if (Number(upd?.meta?.changes ?? 0) > 0) {
+          claimed.push({ ...row, status: "sent", sent_at: nowIso, updated_at: nowIso });
+        }
+      }
+      return claimed;
+    },
+
+    async recordTelegramUpdateOnce({ updateId, chatId, nowIso }) {
+      const res = await db
+        .prepare("INSERT OR IGNORE INTO telegram_updates (update_id, chat_id, received_at) VALUES (?, ?, ?)")
+        .bind(String(updateId), String(chatId), nowIso)
+        .run();
+      if (Number(res?.meta?.changes ?? 0) === 0) return { duplicate: true };
+      return { duplicate: false };
     },
 
     async recordUsageEvent(event) {

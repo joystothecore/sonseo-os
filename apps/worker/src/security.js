@@ -324,7 +324,8 @@ export async function verifyTelegramSecretHeader(request, env = {}) {
 }
 
 /**
- * Step 2 (Post-body): Verify Telegram chat_id belongs to configured owner.
+ * Step 2 (Post-body): Verify Telegram chat_id belongs to configured owner and extract text
+ * strictly from the exact same verified event object (prevents mixed message/callback_query confusion).
  */
 export function verifyTelegramOwnerChat(env = {}, body = null) {
   const allowedChatId = String(env.TELEGRAM_OWNER_CHAT_ID ?? "").trim();
@@ -332,7 +333,16 @@ export function verifyTelegramOwnerChat(env = {}, body = null) {
     return { ok: false, status: 403, code: "TELEGRAM_OWNER_NOT_CONFIGURED" };
   }
 
-  const chatId = body?.message?.chat?.id ?? body?.callback_query?.message?.chat?.id ?? null;
+  let chatId = null;
+  let text = "";
+  if (body?.message && typeof body.message === "object") {
+    chatId = body.message?.chat?.id ?? null;
+    text = String(body.message?.text ?? "").trim();
+  } else if (body?.callback_query && typeof body.callback_query === "object") {
+    chatId = body.callback_query?.message?.chat?.id ?? null;
+    text = String(body.callback_query?.data ?? "").trim();
+  }
+
   if (chatId === null || chatId === undefined || String(chatId) !== allowedChatId) {
     return { ok: false, status: 403, code: "TELEGRAM_CHAT_UNAUTHORIZED" };
   }
@@ -341,7 +351,8 @@ export function verifyTelegramOwnerChat(env = {}, body = null) {
     ok: true,
     status: 200,
     code: "TELEGRAM_AUTH_OK",
-    ownerChatId: String(chatId)
+    ownerChatId: String(chatId),
+    text
   };
 }
 

@@ -11,7 +11,7 @@
   "scripts": {
     "scan:secrets": "node scripts/scan-secrets.mjs",
     "test": "node --test packages/ai-adapters/test/*.test.mjs packages/google-bridge/test/*.test.mjs packages/core/test/*.test.mjs apps/worker/test/*.test.mjs",
-    "test:p0": "node --test apps/worker/test/p0-security.test.mjs",
+    "test:p0": "node --test apps/worker/test/p0-security.test.mjs apps/worker/test/m2-worker-p0.test.mjs",
     "dev:worker": "npm --workspace @sonseo/worker run dev",
     "db:migrate:local": "npm --workspace @sonseo/worker run db:migrate:local"
   },

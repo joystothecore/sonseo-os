@@ -8,6 +8,7 @@ import {
   PROHIBITED_CATEGORIES,
   CATEGORY_DEFAULT_SENSITIVITY,
   SENSITIVITY_LEVELS,
+  SENSITIVITY_RANK,
   PROVIDERS,
   SURFACES,
   ORIGIN_TYPES,
@@ -25,7 +26,9 @@ const SECRET_VALUE_PATTERNS = [
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{25,}\b/,
   /\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(?:password|passwd|pin|cvv|otp|secret_key)\s*[:=]\s*\S+/i
+  /\b(?:password|passwd|pin|cvv|otp|secret_key)\s*[:=]\s*\S+/i,
+  /(?:비밀번호|패스워드|계좌번호|카드번호|주민등록번호|인증번호|보안코드)\s*(?:[:=는은이가]|\s)\s*[0-9A-Za-z*#-]{4,}/,
+  /\b\d{6}-[1-4]\d{6}\b/
 ];
 
 const RESERVED_TAG_PATTERNS = [
@@ -179,6 +182,15 @@ export function validateCandidateInput(input) {
   }
   if (sensitivityLevel === "prohibited") {
     return { ok: false, code: "PROHIBITED_SENSITIVITY_BLOCKED", message: "Prohibited sensitivity items cannot be stored." };
+  }
+  const requestedRank = Object.hasOwn(SENSITIVITY_RANK, sensitivityLevel) ? SENSITIVITY_RANK[sensitivityLevel] : 99;
+  const defaultRank = Object.hasOwn(SENSITIVITY_RANK, defaultSens) ? SENSITIVITY_RANK[defaultSens] : 99;
+  if (requestedRank < defaultRank) {
+    return {
+      ok: false,
+      code: "SENSITIVITY_DOWNGRADE_FORBIDDEN",
+      message: `Category ${category} cannot be downgraded below ${defaultSens}.`
+    };
   }
 
   return {

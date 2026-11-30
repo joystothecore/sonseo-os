@@ -139,6 +139,40 @@ test("M1-03: blocks credentials category, direct confirmed write, formula inject
   );
   assert.equal(badIdem.ok, false);
   assert.equal(badIdem.code, "INVALID_IDEMPOTENCY_KEY");
+
+  // M2 P0 regressions: category sensitivity downgrade & Korean secret pattern blocking
+  const downgradeRes = await core.createCandidate({
+    category: "health_medication",
+    subject: "self",
+    attribute: "med_note",
+    value: "synthetic note",
+    sensitivity_level: "non_sensitive"
+  });
+  assert.equal(downgradeRes.ok, false);
+  assert.equal(downgradeRes.code, "SENSITIVITY_DOWNGRADE_FORBIDDEN");
+
+  const koreanSecretRes = await core.createCandidate({
+    category: "profile_preference",
+    subject: "self",
+    attribute: "kr_secret_test",
+    value: "내 계좌 비밀번호는 987654321 이야"
+  });
+  assert.equal(koreanSecretRes.ok, false);
+  assert.equal(koreanSecretRes.code, "SECRET_CONTENT_BLOCKED");
+
+  // H-1 & M-1 regressions: unknown targetSurface fails closed & external_ai hides denied count
+  const badSurface = await core.retrieveContext({ query: "보리차", targetSurface: "EXTERNAL_AI" });
+  assert.equal(badSurface.ok, false);
+  assert.equal(badSurface.code, "INVALID_TARGET_SURFACE");
+
+  const extSafe = await core.retrieveContext({
+    query: "보리차",
+    maxSensitivity: "non_sensitive",
+    targetSurface: "external_ai"
+  });
+  assert.equal(extSafe.ok, true);
+  assert.equal(extSafe.verified_items.length, 0);
+  assert.equal(extSafe.access_control.denied_by_access_level_count, 0);
 });
 
 test("M1-03: neutralizes prompt-injection tags across value/key/source_label and logs only 12-char query_hash in AUDIT_LOG", async () => {
