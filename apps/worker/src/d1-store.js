@@ -123,6 +123,33 @@ export function createInMemoryOperationalStore() {
       return { session: structuredClone(session), messages: sessionMessages };
     },
 
+    async getLatestSessionWithMessages({ ownerId, channel = "web", limit = 30 }) {
+      const mine = [...sessions.values()]
+        .filter((s) => s.owner_id === ownerId && (!channel || s.channel === channel))
+        .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+      if (mine.length === 0) return null;
+      const latest = mine[0];
+      const clamped = Math.min(Math.max(1, Number(limit) || 30), 100);
+      const msgs = messages
+        .filter((m) => m.session_id === latest.id)
+        .slice(-clamped)
+        .map((m) => structuredClone(m));
+      return { session: structuredClone(latest), messages: msgs };
+    },
+
+    async exportOwnerBackup({ ownerId }) {
+      const goalsArr = Array.isArray(goals) ? goals : [...goals.values()];
+      const recArr = Array.isArray(recoveryTasks) ? recoveryTasks : [...recoveryTasks.values()];
+      return {
+        goals: goalsArr.filter((g) => g.owner_id === ownerId).map((g) => structuredClone(g)),
+        memos: memos.filter((m) => m.owner_id === ownerId).map((m) => structuredClone(m)),
+        recovery_tasks: recArr.filter((r) => r.owner_id === ownerId).map((r) => structuredClone(r)),
+        timer_sessions: (this._timerSessions || []).filter((t) => t.owner_id === ownerId).map((t) => structuredClone(t)),
+        shared_profiles: (this._sharedProfiles || []).filter((p) => p.owner_id === ownerId).map((p) => structuredClone(p)),
+        context_packages: (this._contextPackages || []).filter((p) => p.owner_id === ownerId).map((p) => structuredClone(p))
+      };
+    },
+
     async saveMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso }) {
       const memo = {
         id: generateId("memo"),
@@ -612,6 +639,44 @@ export function createD1OperationalStore(db) {
         .bind(sessionId)
         .all();
       return { session, messages: res?.results || [] };
+    },
+
+    async getLatestSessionWithMessages({ ownerId, channel = "web", limit = 30 }) {
+      const session = await db
+        .prepare(
+          "SELECT id, owner_id, channel, title, created_at, updated_at FROM sessions WHERE owner_id = ? AND channel = ? ORDER BY updated_at DESC LIMIT 1"
+        )
+        .bind(ownerId, String(channel || "web"))
+        .first();
+      if (!session) return null;
+      const clamped = Math.min(Math.max(1, Number(limit) || 30), 100);
+      const res = await db
+        .prepare(
+          "SELECT id, session_id, role, content, intent, ai_provider, degraded, created_at FROM messages WHERE session_id = ? ORDER BY created_at DESC LIMIT ?"
+        )
+        .bind(session.id, clamped)
+        .all();
+      const msgs = (res?.results || []).reverse();
+      return { session, messages: msgs };
+    },
+
+    async exportOwnerBackup({ ownerId }) {
+      const [gRes, mRes, rRes, tRes, spRes, pkgRes] = await Promise.all([
+        db.prepare("SELECT id, owner_id, title, reason, importance, done_criteria, status, created_at, updated_at FROM goals WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100").bind(ownerId).all(),
+        db.prepare("SELECT id, owner_id, kind, content, tags_json, source_channel, created_at FROM memos WHERE owner_id = ? ORDER BY created_at DESC LIMIT 200").bind(ownerId).all(),
+        db.prepare("SELECT id, owner_id, title, priority_score, last_checkpoint, first_tiny_step, status, created_at, updated_at FROM recovery_tasks WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100").bind(ownerId).all(),
+        db.prepare("SELECT id, owner_id, task_title, duration_sec, outcome, abort_reason, energy_mode, finished_at FROM timer_sessions WHERE owner_id = ? ORDER BY finished_at DESC LIMIT 200").bind(ownerId).all(),
+        db.prepare("SELECT id, owner_id, version, access_tier, included_count, approved_at, created_at FROM shared_profiles WHERE owner_id = ? ORDER BY created_at DESC LIMIT 30").bind(ownerId).all(),
+        db.prepare("SELECT id, owner_id, target_app, task_title, access_tier, char_count, status, approved_at, created_at FROM context_packages WHERE owner_id = ? ORDER BY created_at DESC LIMIT 50").bind(ownerId).all()
+      ]);
+      return {
+        goals: gRes?.results || [],
+        memos: mRes?.results || [],
+        recovery_tasks: rRes?.results || [],
+        timer_sessions: tRes?.results || [],
+        shared_profiles: spRes?.results || [],
+        context_packages: pkgRes?.results || []
+      };
     },
 
     async saveMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso }) {

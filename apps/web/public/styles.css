@@ -1206,6 +1206,19 @@ textarea:focus {
   border-color: var(--accent-primary);
 }
 
+.network-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-bottom: 1px solid var(--border-default);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
 .btn {
   padding: 10px 14px;
   border-radius: var(--radius-md);
@@ -1215,6 +1228,28 @@ textarea:focus {
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.btn:active,
+.nav-btn:active,
+.side-nav-btn:active,
+.tl-event:active,
+.energy-btn:active,
+.theme-tile:active {
+  transform: scale(0.97);
+}
+.modal[open] .modal-card {
+  animation: modalPop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes modalPop {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 .btn.sm {
   padding: 7px 12px;

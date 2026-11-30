@@ -825,6 +825,22 @@ async function syncWithBackend() {
       if (pkgHist.ok) {
         state.m5PkgHistory = pkgHist.data.items || [];
       }
+      // M6-01: Automatically restore latest D1 web chat session after reload/reconnect
+      if (!state.sessionId) {
+        const latestSess = await apiFetch("/api/sessions/latest?channel=web");
+        if (latestSess.ok && latestSess.data?.session) {
+          state.sessionId = latestSess.data.session.id;
+          if (Array.isArray(latestSess.data.messages) && latestSess.data.messages.length > 0) {
+            state.chatHistory = latestSess.data.messages.map((m) => ({
+              role: m.role === "user" ? "user" : "assistant",
+              time: m.created_at ? String(m.created_at).slice(11, 16) : "기록",
+              content: m.content
+            }));
+            renderChat();
+          }
+        }
+      }
+      $("networkBanner")?.classList.add("hidden");
       renderStatus(health.data);
       renderTimetable();
       renderApprovals();
@@ -1183,6 +1199,55 @@ function wireEvents() {
 
   // 24h Timetable & NOW Active Event Floating Sheet handlers
   $("btnScrollNow")?.addEventListener("click", () => scrollTimetableToNow(true));
+
+  // M6-01: Online/Offline auto-reconnect banner
+  function updateNetworkBanner(isOnline) {
+    const banner = $("networkBanner");
+    const txt = $("networkBannerText");
+    if (!banner) return;
+    if (!isOnline) {
+      if (txt) txt.textContent = "오프라인 상태입니다. 연결이 복구되면 자동으로 다시 동기화합니다.";
+      banner.classList.remove("hidden");
+    } else {
+      syncWithBackend().then((ok) => {
+        if (ok) {
+          banner.classList.add("hidden");
+          showToast("네트워크가 복구되어 실시간 동기화되었습니다.");
+        }
+      });
+    }
+  }
+  window.addEventListener("offline", () => updateNetworkBanner(false));
+  window.addEventListener("online", () => updateNetworkBanner(true));
+  $("btnReconnect")?.addEventListener("click", async () => {
+    const ok = await syncWithBackend();
+    showToast(ok ? "백엔드에 다시 연결되었습니다!" : "아직 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.");
+  });
+
+  // M6-04: Operational D1 Backup JSON Download
+  $("btnDownloadBackup")?.addEventListener("click", async () => {
+    let payload = null;
+    if (state.liveConnected) {
+      const res = await apiFetch("/api/backup/export");
+      if (res.ok) payload = res.data;
+    }
+    if (!payload) {
+      payload = {
+        schema_version: "sonseo-os-backup-v1",
+        exported_at: new Date().toISOString(),
+        storage: "offline_demo",
+        data: { events: state.events, timer_sessions: state.timerHistory, m5_packages: state.m5PkgHistory }
+      };
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sonseo-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("운영 백업 JSON을 내려받았습니다.");
+  });
 
   function setNowMinimized(minimized) {
     const panel = $("nowEventPanel");

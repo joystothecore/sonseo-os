@@ -78,6 +78,12 @@
         </div>
       </header>
 
+      <!-- M6-01 Network Offline / Reconnect Banner -->
+      <div id="networkBanner" class="network-banner hidden" role="status" aria-live="polite">
+        <span id="networkBannerText">네트워크 연결이 불안정합니다. 오프라인 안전 모드로 동작 중입니다.</span>
+        <button id="btnReconnect" class="btn outline sm" type="button">다시 연결</button>
+      </div>
+
       <!-- Main Scrollable Viewport -->
       <main class="main-view" id="mainView">
         <!-- TAB 1: 오늘 -->
@@ -356,6 +362,16 @@
             </div>
             <div class="card guardrail-card">
               <div id="statusGrid" class="guardrail-list"></div>
+            </div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h3>운영 백업 · 무결성 (M6-04)</h3>
+            </div>
+            <div class="card">
+              <p class="body-muted">목표·메모·재시작·타이머 히스토리·M5 프로필 이력을 SHA-256 체크섬과 함께 안전한 JSON으로 내려받습니다. (비밀키·토큰은 절대 포함되지 않습니다.)</p>
+              <button id="btnDownloadBackup" class="btn secondary sm" type="button">D1 운영 백업 JSON 다운로드</button>
             </div>
           </section>
 

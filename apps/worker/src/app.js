@@ -22,7 +22,8 @@ import {
   createLiveGoogleCalendarTasks,
   createLiveGoogleMemoryCore,
   createSyntheticCalendarTasks,
-  createSyntheticMemoryCore
+  createSyntheticMemoryCore,
+  sha256Hex
 } from "@sonseo/google-bridge";
 import { createD1OperationalStore, createInMemoryOperationalStore } from "./d1-store.js";
 import {
@@ -583,7 +584,22 @@ export function createWorkerApp(deps = {}) {
         );
       }
 
-      // 5. Session history lookup: GET /sessions/:id or /api/sessions/:id
+      // 5. Session history lookup: GET /sessions/latest & GET /sessions/:id
+      if (pathname === "/sessions/latest" || pathname === "/api/sessions/latest") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const channel = String(url.searchParams.get("channel") || "web").trim();
+        const latest =
+          typeof store.getLatestSessionWithMessages === "function"
+            ? await store.getLatestSessionWithMessages({ ownerId, channel, limit: 30 })
+            : null;
+        return jsonResponse(
+          { ok: true, session: latest?.session || null, messages: latest?.messages || [], request_id: requestId },
+          { status: 200, requestId }
+        );
+      }
+
       const sessionMatch = pathname.match(/^\/(?:api\/)?sessions\/([A-Za-z0-9_-]{3,80})$/);
       if (sessionMatch) {
         if (method !== "GET") {
@@ -1287,6 +1303,84 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse(
           { ...created, auto_sync_supported: false, request_id: requestId },
           { status: created.ok ? 201 : 400, requestId }
+        );
+      }
+
+      // 11g. M6-01 Session Recovery & M6-04 Operational Backup Export / Integrity Verify
+      if (pathname === "/sessions/latest" || pathname === "/api/sessions/latest") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const channel = String(url.searchParams.get("channel") || "web").trim();
+        const latest =
+          typeof store.getLatestSessionWithMessages === "function"
+            ? await store.getLatestSessionWithMessages({ ownerId, channel, limit: 30 })
+            : null;
+        return jsonResponse(
+          { ok: true, session: latest?.session || null, messages: latest?.messages || [], request_id: requestId },
+          { status: 200, requestId }
+        );
+      }
+
+      if (pathname === "/backup/export" || pathname === "/api/backup/export") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const data =
+          typeof store.exportOwnerBackup === "function"
+            ? await store.exportOwnerBackup({ ownerId })
+            : { goals: [], memos: [], recovery_tasks: [], timer_sessions: [], shared_profiles: [], context_packages: [] };
+        const checksum = await sha256Hex(JSON.stringify(data));
+        await safeAudit(store, {
+          layer: "WORKER_API",
+          requestId,
+          action: "M6_BACKUP_EXPORT",
+          decision: "ALLOW",
+          code: "OK"
+        });
+        return jsonResponse(
+          {
+            ok: true,
+            schema_version: "sonseo-os-backup-v1",
+            exported_at: nowIso,
+            storage: store.backend,
+            checksum_sha256: checksum,
+            counts: {
+              goals: data.goals.length,
+              memos: data.memos.length,
+              recovery_tasks: data.recovery_tasks.length,
+              timer_sessions: data.timer_sessions.length,
+              shared_profiles: data.shared_profiles.length,
+              context_packages: data.context_packages.length
+            },
+            data,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      if (pathname === "/backup/verify" || pathname === "/api/backup/verify") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const expected = String(parsed.data.checksum_sha256 || "").trim().toLowerCase();
+        const payloadData = parsed.data.data;
+        if (!expected || !payloadData || typeof payloadData !== "object" || Array.isArray(payloadData)) {
+          return jsonResponse({ ok: false, code: "INVALID_BACKUP_SNAPSHOT", request_id: requestId }, { status: 400, requestId });
+        }
+        const computed = await sha256Hex(JSON.stringify(payloadData));
+        if (computed !== expected) {
+          return jsonResponse({ ok: false, code: "BACKUP_CHECKSUM_MISMATCH", request_id: requestId }, { status: 400, requestId });
+        }
+        return jsonResponse(
+          { ok: true, code: "BACKUP_INTEGRITY_VERIFIED", checksum_sha256: computed, request_id: requestId },
+          { status: 200, requestId }
         );
       }
 
