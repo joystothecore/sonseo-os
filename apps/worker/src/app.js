@@ -1029,6 +1029,176 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
       }
 
+      // 11f. M5-01 ~ M5-05 Official AI App Context Sharing (strictly non_sensitive + owner-approved)
+      if (pathname === "/m5/shared-profile" || pathname === "/api/m5/shared-profile") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const memRes = await memoryCore.retrieveContext({
+          query: "",
+          maxSensitivity: "non_sensitive",
+          targetSurface: "external_ai",
+          topK: 10
+        });
+        const activeGoals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId, status: "active" }) : [];
+        const items = Array.isArray(memRes?.items) ? memRes.items : [];
+        const profile = {
+          version: `sp_${nowIso.slice(0, 10).replace(/-/g, "")}_${items.length}`,
+          generated_at: nowIso,
+          access_tier: "non_sensitive",
+          included_count: items.length,
+          excluded_tiers: ["personal", "sensitive_personal", "prohibited", "pending", "revoked"],
+          auto_sync_supported: false,
+          sync_policy: "공식 ChatGPT·Gemini 앱의 자체 메모리 직접 수정/자동 동기화는 미지원이며, 소유자가 승인한 최소 Context Package를 수동 전달합니다.",
+          memories: items.map((m) => ({
+            memory_id: m.memory_id,
+            category: m.category,
+            key: m.key,
+            value: m.value,
+            version: m.version
+          })),
+          goals: activeGoals.slice(0, 3).map((g) => ({
+            id: g.id,
+            title: g.title,
+            importance: g.importance
+          }))
+        };
+        await safeAudit(store, {
+          layer: "WORKER_API",
+          requestId,
+          action: "M5_SHARED_PROFILE_GENERATE",
+          decision: "ALLOW",
+          code: "OK"
+        });
+        return jsonResponse({ ok: true, profile, request_id: requestId }, { status: 200, requestId });
+      }
+
+      if (pathname === "/m5/context-package" || pathname === "/api/m5/context-package") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const targetApp = String(parsed.data.target_app || "chatgpt_app").trim().toLowerCase();
+        if (targetApp !== "chatgpt_app" && targetApp !== "gemini_app") {
+          return jsonResponse({ ok: false, code: "INVALID_TARGET_APP", request_id: requestId }, { status: 400, requestId });
+        }
+        const taskTitle = String(parsed.data.task_title || "오늘의 작업 이어가기").trim().slice(0, 140);
+        const includeGoals = parsed.data.include_goals !== false;
+        const includeMemories = parsed.data.include_memories !== false;
+        const approved = parsed.data.approved === true;
+
+        const memRes = includeMemories
+          ? await memoryCore.retrieveContext({
+              query: taskTitle,
+              maxSensitivity: "non_sensitive",
+              targetSurface: "external_ai",
+              topK: 5
+            })
+          : { items: [] };
+        const activeGoals =
+          includeGoals && typeof store.listGoals === "function" ? await store.listGoals({ ownerId, status: "active" }) : [];
+
+        const includedFields = [];
+        const excludedFields = ["personal", "sensitive_personal", "prohibited", "credentials", "pending_candidates", "revoked_memories"];
+        const lines = [
+          `[SONSEO OS · Context Package (${targetApp === "chatgpt_app" ? "ChatGPT 공식 앱" : "Gemini 공식 앱"})]`,
+          `- 작업 주제: ${taskTitle}`,
+          `- 허용 접근 등급: non_sensitive 전용 (민감·개인·미승인·철회 기억 제외)`
+        ];
+
+        if (includeGoals && activeGoals.length > 0) {
+          includedFields.push("active_goals");
+          lines.push("", "[활성 목표]");
+          for (const g of activeGoals.slice(0, 3)) {
+            lines.push(`- ${g.title} (중요도: ${g.importance || "normal"})`);
+          }
+        } else {
+          excludedFields.push("active_goals");
+        }
+
+        const memItems = Array.isArray(memRes?.items) ? memRes.items : [];
+        if (includeMemories && memItems.length > 0) {
+          includedFields.push("non_sensitive_memories");
+          lines.push("", "[승인된 비민감 기억]");
+          for (const m of memItems) {
+            lines.push(`- [${m.category}] ${m.value}`);
+          }
+        } else {
+          excludedFields.push("non_sensitive_memories");
+        }
+
+        lines.push("", "[요청]", "위 승인된 맥락만 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.");
+        const copyText = lines.join("\n");
+
+        if (approved) {
+          await safeAudit(store, {
+            layer: "WORKER_API",
+            requestId,
+            action: "M5_CONTEXT_PACKAGE_APPROVED",
+            decision: "ALLOW",
+            code: targetApp.toUpperCase()
+          });
+        }
+
+        return jsonResponse(
+          {
+            ok: true,
+            status: approved ? "approved_ready" : "preview_only",
+            target_app: targetApp,
+            task_title: taskTitle,
+            access_tier: "non_sensitive",
+            included_fields: includedFields,
+            excluded_fields: excludedFields,
+            char_count: copyText.length,
+            auto_sync_supported: false,
+            copy_text: copyText,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      if (pathname === "/m5/feedback" || pathname === "/api/m5/feedback") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const sourceApp = String(parsed.data.source_app || "chatgpt_app").trim().toLowerCase();
+        if (sourceApp !== "chatgpt_app" && sourceApp !== "gemini_app") {
+          return jsonResponse({ ok: false, code: "INVALID_SOURCE_APP", request_id: requestId }, { status: 400, requestId });
+        }
+        const summary = String(parsed.data.summary || "").trim();
+        if (!summary) {
+          return jsonResponse({ ok: false, code: "EMPTY_FEEDBACK_SUMMARY", request_id: requestId }, { status: 400, requestId });
+        }
+        const created = await core.submitMemoryCandidate({
+          category: String(parsed.data.category || "project_dev").trim(),
+          subject: "self",
+          attribute: String(parsed.data.attribute || `${sourceApp}_handoff`).trim().slice(0, 40),
+          value: summary,
+          sensitivity_level: "non_sensitive",
+          source_label: `M5:${sourceApp}`
+        });
+        await safeAudit(store, {
+          layer: "WORKER_API",
+          requestId,
+          action: "M5_FEEDBACK_TO_CANDIDATE",
+          decision: created.ok ? "ALLOW" : "DENY",
+          code: created.code || "OK"
+        });
+        return jsonResponse(
+          { ...created, auto_sync_supported: false, request_id: requestId },
+          { status: created.ok ? 201 : 400, requestId }
+        );
+      }
+
       // 12. Usage Snapshot & M4-08 P0 Live-Data Readiness Check (no secrets/IDs exposed)
       if (pathname === "/m4/readiness" || pathname === "/api/m4/readiness") {
         if (method !== "GET") {

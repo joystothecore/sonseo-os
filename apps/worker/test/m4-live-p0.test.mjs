@@ -111,3 +111,48 @@ test("M4-08 P0: Atomic quota reservation enforces daily cap before OpenAI adapte
   assert.equal(d2.code, "gpt_internal_limit");
   assert.equal(openaiCalls, 1, "Second call must be blocked before reaching OpenAI");
 });
+
+test("M5-01 ~ M5-05: Shared Profile (non_sensitive only), Context Package preview/approval, and feedback to pending candidate", async () => {
+  const app = createWorkerApp();
+  const env = {
+    APP_ENV: "development",
+    OWNER_ALLOWED_EMAIL: OWNER,
+    DEV_JWT_HS256_SECRET: DEV_HS256,
+    CF_ACCESS_AUD: "aud_pages_app",
+    CF_ACCESS_TEAM_DOMAIN: "sonseo.cloudflareaccess.com"
+  };
+  const headers = await makeOwnerHeaders("aud_pages_app");
+
+  const spRes = await app.fetch(new Request("https://worker.test/api/m5/shared-profile", { method: "POST", headers }), env);
+  assert.equal(spRes.status, 200);
+  const sp = await spRes.json();
+  assert.equal(sp.profile.access_tier, "non_sensitive");
+  assert.equal(sp.profile.auto_sync_supported, false);
+
+  const pkgRes = await app.fetch(
+    new Request("https://worker.test/api/m5/context-package", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ target_app: "gemini_app", task_title: "M5 테스트", approved: true })
+    }),
+    env
+  );
+  assert.equal(pkgRes.status, 200);
+  const pkg = await pkgRes.json();
+  assert.equal(pkg.status, "approved_ready");
+  assert.equal(pkg.access_tier, "non_sensitive");
+  assert.match(pkg.copy_text, /Gemini 공식 앱/);
+
+  const fbRes = await app.fetch(
+    new Request("https://worker.test/api/m5/feedback", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ source_app: "chatgpt_app", summary: "M5 시나리오 검증 완료 메모" })
+    }),
+    env
+  );
+  assert.equal(fbRes.status, 201);
+  const fb = await fbRes.json();
+  assert.equal(fb.ok, true);
+  assert.equal(fb.auto_sync_supported, false);
+});

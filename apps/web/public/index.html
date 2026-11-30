@@ -102,7 +102,7 @@
           <section class="section-block">
             <div class="section-head">
               <h3>오늘의 30분 타임테이블</h3>
-              <span class="micro-label">09:00 - 21:30 · CLICK TO INSPECT</span>
+              <button id="btnAddM5Schedule" class="btn outline sm" type="button">+ M5 테스트 일정 추가</button>
             </div>
             <div id="timetableList" class="timetable-list"></div>
           </section>
@@ -175,6 +175,66 @@
               <span class="pill ok">미승인·철회 자동 제외</span>
             </div>
             <div id="memoryResults" class="stack-list"></div>
+          </section>
+
+          <!-- M5: Official AI App Context Sharing Test Scenario Panel -->
+          <section class="section-block">
+            <div class="section-head">
+              <h3>M5 · 공식 AI 앱 맥락 공유 (테스트)</h3>
+              <span class="pill">수동 승인 · non_sensitive 전용</span>
+            </div>
+
+            <article class="card m5-card">
+              <div class="micro-label accent-rose-text">STEP 1 · M5-01 SHARED PROFILE</div>
+              <p class="body-muted">개인·민감·미승인·철회 기억을 자동 제외하고, 승인된 비민감 기억과 활성 목표로 최신 Shared Profile을 만듭니다.</p>
+              <button id="btnM5GenerateProfile" class="btn secondary sm" type="button">Shared Profile 생성·갱신</button>
+              <div id="m5ProfileSummary" class="m5-preview-box hidden"></div>
+            </article>
+
+            <article class="card m5-card">
+              <div class="micro-label accent-rose-text">STEP 2 · M5-02~04 CONTEXT PACKAGE 승인 &amp; 복사</div>
+              <div class="m5-form-grid">
+                <label class="m5-field">
+                  <span class="micro-label">대상 공식 앱</span>
+                  <select id="m5TargetApp" class="select-input">
+                    <option value="chatgpt_app">ChatGPT 공식 앱 (M5-03)</option>
+                    <option value="gemini_app">Gemini 공식 앱 (M5-04)</option>
+                  </select>
+                </label>
+                <label class="m5-field">
+                  <span class="micro-label">이어갈 작업 주제</span>
+                  <input id="m5TaskTitle" type="text" value="M5 공식 AI 앱 맥락 공유 시나리오 테스트" maxlength="140" />
+                </label>
+              </div>
+              <div class="m5-check-row">
+                <label><input id="m5IncludeGoals" type="checkbox" checked /> 활성 목표 포함</label>
+                <label><input id="m5IncludeMemories" type="checkbox" checked /> 비민감 기억 포함</label>
+              </div>
+              <div class="btn-row">
+                <button id="btnM5PreviewPkg" class="btn outline" type="button">포함/제외 미리보기</button>
+                <button id="btnM5ApproveCopy" class="btn primary" type="button">승인 &amp; 클립보드 복사</button>
+              </div>
+              <pre id="m5PackagePreview" class="m5-preview-box hidden"></pre>
+            </article>
+
+            <article class="card m5-card">
+              <div class="micro-label">STEP 3 · 공식 앱 테스트 시나리오 체크리스트</div>
+              <div class="m5-checklist">
+                <label><input type="checkbox" /> 1. 오늘 탭에서 <strong>M5 테스트 일정</strong> 확인 (또는 승인 카드로 추가)</label>
+                <label><input type="checkbox" /> 2. Step 1에서 <strong>Shared Profile</strong> 생성 후 민감 기억 제외 확인</label>
+                <label><input type="checkbox" /> 3. Step 2에서 <strong>ChatGPT / Gemini 공식 앱</strong>용 Context Package 승인·복사 후 앱에 붙여넣기</label>
+                <label><input type="checkbox" /> 4. 앱에서 받은 작업 요약 2~3줄을 아래 Step 4에 붙여넣어 <strong>기억 후보(pending)</strong>로 환류</label>
+              </div>
+            </article>
+
+            <article class="card m5-card">
+              <div class="micro-label accent-rose-text">STEP 4 · M5-05 작업 결과 기억 후보 환류</div>
+              <p class="body-muted">공식 앱 자체 메모리 직접 수정/자동 동기화는 미지원입니다. 작업 결과는 검토 대기 후보(<code>pending</code>)로만 안전하게 저장됩니다.</p>
+              <form id="m5FeedbackForm" class="config-form" style="margin-top:0">
+                <textarea id="m5FeedbackText" rows="2" placeholder="ChatGPT 또는 Gemini 공식 앱에서 정리한 작업 결과를 붙여넣으세요..."></textarea>
+                <button class="btn primary" type="submit">기억 후보(pending)로 환류</button>
+              </form>
+            </article>
           </section>
         </section>
 

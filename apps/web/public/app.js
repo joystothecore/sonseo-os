@@ -24,7 +24,14 @@ const state = {
   sessionId: null,
   activeTab: "today",
   selectedEvent: null,
-  subTodosByEvent: {},
+  subTodosByEvent: {
+    evt_m5_test: [
+      { text: "M5-01 Shared Profile 생성 (비민감 전용 확인)", done: false },
+      { text: "M5-02 작업별 Context Package 포함/제외 확인 및 승인", done: false },
+      { text: "M5-03/04 ChatGPT·Gemini 공식 앱에 붙여넣기 후 이어가기", done: false },
+      { text: "M5-05 작업 결과 2~3줄 기억 후보(pending)로 환류", done: false }
+    ]
+  },
   events: [
     {
       id: "evt_syn_001",
@@ -38,11 +45,20 @@ const state = {
     {
       id: "evt_syn_002",
       start: "13:00",
-      end: "15:30",
+      end: "14:30",
       summary: "UI 테마 토큰 & 피그마 뼈대 커스텀",
+      category: "work",
+      isFocus: false,
+      location: "근처 카페 (합성)"
+    },
+    {
+      id: "evt_m5_test",
+      start: "15:00",
+      end: "16:00",
+      summary: "[M5 테스트] 공식 AI 앱 맥락 공유 시나리오 점검",
       category: "focus",
       isFocus: true,
-      location: "근처 카페 (합성)"
+      location: null
     },
     {
       id: "evt_syn_003",
@@ -715,6 +731,149 @@ function wireEvents() {
     state.devJwt = $("devJwtInput").value.trim();
     const ok = await syncWithBackend();
     showToast(ok ? "Worker 백엔드와 실시간 연결되었습니다!" : "연결 실패: 주소 또는 JWT를 확인하세요.");
+  });
+
+  // M5 Test Schedule Add Button (creates 1-time approval card in LIVE mode, or adds test slot locally)
+  $("btnAddM5Schedule")?.addEventListener("click", async () => {
+    const m5Payload = {
+      summary: "[M5 테스트] 공식 AI 앱 맥락 공유 시나리오 점검",
+      start: "15:00",
+      end: "16:00",
+      category: "focus"
+    };
+    if (state.liveConnected) {
+      const res = await apiFetch("/api/approvals", {
+        method: "POST",
+        body: JSON.stringify({ action_type: "calendar_create", payload: m5Payload })
+      });
+      if (res.ok) {
+        await syncWithBackend();
+        showToast("M5 테스트 일정 승인 카드가 생성되었습니다! 아래에서 [승인]을 눌러보세요.");
+        return;
+      }
+    }
+    if (!state.events.some((ev) => ev.id === "evt_m5_test")) {
+      state.events.push({ id: "evt_m5_test", ...m5Payload, isFocus: true, location: null });
+      renderTimetable();
+    }
+    showToast("M5 테스트 일정이 타임테이블에 준비되었습니다. 눌러서 세부 투두를 확인하세요!");
+  });
+
+  // M5-01: Generate Shared Profile (non_sensitive only)
+  $("btnM5GenerateProfile")?.addEventListener("click", async () => {
+    const box = $("m5ProfileSummary");
+    if (state.liveConnected) {
+      const res = await apiFetch("/api/m5/shared-profile", { method: "POST" });
+      if (res.ok && res.data?.profile) {
+        const p = res.data.profile;
+        box.textContent =
+          `버전: ${p.version} | 접근 등급: ${p.access_tier}\n` +
+          `포함 비민감 기억: ${p.included_count}건 | 활성 목표: ${(p.goals || []).length}건\n` +
+          `자동 제외: ${(p.excluded_tiers || []).join(", ")}\n` +
+          `정책: ${p.sync_policy}`;
+        box.classList.remove("hidden");
+        showToast("최신 Shared Profile (non_sensitive)이 생성되었습니다.");
+        return;
+      }
+    }
+    box.textContent =
+      `[합성 테스트] 버전: sp_demo_v1 | 접근 등급: non_sensitive\n` +
+      `자동 제외: personal, sensitive_personal, prohibited, pending, revoked\n` +
+      `정책: 공식 앱 자동 동기화 미지원 · 소유자 승인 수동 전달 전용`;
+    box.classList.remove("hidden");
+    showToast("테스트 Shared Profile이 생성되었습니다.");
+  });
+
+  async function runM5ContextPackage(approved) {
+    const targetApp = $("m5TargetApp")?.value || "chatgpt_app";
+    const taskTitle = $("m5TaskTitle")?.value.trim() || "M5 공식 AI 앱 맥락 공유 시나리오 테스트";
+    const includeGoals = Boolean($("m5IncludeGoals")?.checked);
+    const includeMemories = Boolean($("m5IncludeMemories")?.checked);
+    const box = $("m5PackagePreview");
+
+    let copyText = "";
+    if (state.liveConnected) {
+      const res = await apiFetch("/api/m5/context-package", {
+        method: "POST",
+        body: JSON.stringify({
+          target_app: targetApp,
+          task_title: taskTitle,
+          include_goals: includeGoals,
+          include_memories: includeMemories,
+          approved
+        })
+      });
+      if (res.ok && res.data?.copy_text) {
+        copyText = res.data.copy_text;
+        box.textContent =
+          `상태: ${approved ? "✅ 소유자 승인 완료" : "👀 미리보기 (승인 전)"}\n` +
+          `포함 필드: ${(res.data.included_fields || []).join(", ") || "없음"}\n` +
+          `제외 필드: ${(res.data.excluded_fields || []).join(", ")}\n` +
+          `────────────────────\n${copyText}`;
+        box.classList.remove("hidden");
+      }
+    }
+
+    if (!copyText) {
+      const appLabel = targetApp === "chatgpt_app" ? "ChatGPT 공식 앱" : "Gemini 공식 앱";
+      copyText =
+        `[SONSEO OS · Context Package (${appLabel})]\n` +
+        `- 작업 주제: ${taskTitle}\n` +
+        `- 허용 접근 등급: non_sensitive 전용 (개인·민감·미승인·철회 기억 제외)\n` +
+        `${includeGoals ? "- 활성 목표: AI 의존 없이 안정적으로 작동하는 개인 비서 구축\n" : ""}` +
+        `${includeMemories ? "- 승인된 비민감 기억: Dust Mist UI(Light+Purple Dark) + Cloudflare Worker/D1 구조\n" : ""}` +
+        `\n[요청]\n위 승인된 맥락만 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.`;
+      box.textContent = `${approved ? "✅ 소유자 승인 완료 (테스트)" : "👀 미리보기 (승인 전)"}\n────────────────────\n${copyText}`;
+      box.classList.remove("hidden");
+    }
+
+    if (approved) {
+      try {
+        await navigator.clipboard.writeText(copyText);
+        showToast("승인 완료! Context Package가 클립보드에 복사되었습니다. 공식 앱에 붙여넣으세요.");
+      } catch {
+        showToast("승인 완료! 아래 미리보기 텍스트를 복사해 공식 앱에 붙여넣으세요.");
+      }
+    } else {
+      showToast("포함/제외 필드 미리보기를 확인해 주세요.");
+    }
+  }
+
+  $("btnM5PreviewPkg")?.addEventListener("click", () => runM5ContextPackage(false));
+  $("btnM5ApproveCopy")?.addEventListener("click", () => runM5ContextPackage(true));
+
+  // M5-05: Feedback from official AI app -> CANDIDATES(pending)
+  $("m5FeedbackForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const summary = $("m5FeedbackText").value.trim();
+    if (!summary) {
+      showToast("공식 앱에서 받은 작업 결과 요약을 먼저 입력해 주세요.");
+      return;
+    }
+    const sourceApp = $("m5TargetApp")?.value || "chatgpt_app";
+    if (state.liveConnected) {
+      const res = await apiFetch("/api/m5/feedback", {
+        method: "POST",
+        body: JSON.stringify({ source_app: sourceApp, summary })
+      });
+      if (res.ok) {
+        $("m5FeedbackText").value = "";
+        await syncWithBackend();
+        showToast("작업 결과가 기억 후보(pending)로 안전하게 환류되었습니다! 위 후보함에서 승인할 수 있어요.");
+        return;
+      }
+      showToast(`환류 실패: ${res.data?.code || res.status}`);
+      return;
+    }
+    state.candidates.unshift({
+      candidate_id: `cand_m5_${Date.now()}`,
+      category: "project_dev",
+      value: `[${sourceApp}] ${summary}`,
+      status: "pending"
+    });
+    $("m5FeedbackText").value = "";
+    renderMemoryTab();
+    showToast("테스트 환류 완료! 위 '승인 대기 후보'에 추가되었습니다.");
   });
 }
 
