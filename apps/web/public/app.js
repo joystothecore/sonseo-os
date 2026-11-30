@@ -101,7 +101,8 @@ const state = {
     top_abort_reasons: []
   },
   m5PkgHistory: [],
-  notifications: []
+  notifications: [],
+  lastSyncError: null
 };
 
 function $(id) {
@@ -159,6 +160,7 @@ async function apiFetch(path, opts = {}) {
     headers["cf-access-jwt-assertion"] = state.devJwt;
   }
   const res = await fetch(`${state.apiBase}${path}`, {
+    credentials: "same-origin",
     ...opts,
     headers,
     signal: AbortSignal.timeout(8000)
@@ -814,7 +816,7 @@ function renderStatus(healthData = null) {
   };
   const rows = [
     { label: "Cloudflare Access", val: g.authEnforced ? "OWNER ONLY" : "OFF", cls: "ok" },
-    { label: "Telegram ↔ Web 동기화", val: state.liveConnected ? "LIVE · D1" : "DEMO", cls: state.liveConnected ? "ok" : "" },
+    { label: "Worker ↔ D1 연결", val: state.liveConnected ? "LIVE · D1" : (state.lastSyncError || "DEMO"), cls: state.liveConnected ? "ok" : "" },
     { label: "Google Memory Core", val: healthData?.memoryBackend === "google_live_sheets" ? "LIVE · SHEETS" : "SYNTHETIC", cls: healthData?.memoryBackend === "google_live_sheets" ? "ok" : "" },
     { label: "Open-Meteo 날씨 API", val: "₩0 · FREE", cls: "ok" },
     { label: "OpenAI 선불 월 한도", val: g.externalSendEnabled ? "ACTIVE / $2 CAP" : "₩0 / ₩3,000", cls: "" },
@@ -856,85 +858,95 @@ async function loadWeather() {
 async function syncWithBackend() {
   try {
     const health = await apiFetch("/api/health");
-    if (!health.ok) throw new Error("health_failed");
+    if (!health.ok) {
+      state.lastSyncError = `health ${health.status} ${health.data?.code || ""}`.trim();
+      throw new Error("health_failed");
+    }
+
+    // Verify owner auth independently of Google API availability
+    const readiness = await apiFetch("/api/m4/readiness");
+    if (!readiness.ok) {
+      state.lastSyncError = `auth ${readiness.status} ${readiness.data?.code || ""}`.trim();
+      renderStatus(health.data);
+      throw new Error("auth_failed");
+    }
+
+    state.liveConnected = true;
+    state.lastSyncError = null;
+    $("connectionBadge").textContent = "LIVE";
+    $("connectionBadge").className = "conn-badge live";
+    updateTelegramNotifBadge(Boolean(readiness.data?.checks?.live_telegram_configured));
 
     const brief = await apiFetch("/api/briefing");
     if (brief.ok) {
-      state.liveConnected = true;
-      $("connectionBadge").textContent = "LIVE";
-      $("connectionBadge").className = "conn-badge live";
       $("headerDate").textContent = `${brief.data.date_kst} · DAY ESSENCE`;
       $("heroHeadline").textContent = brief.data.headline;
       if (brief.data.goals?.[0]) {
         $("heroGoal").textContent = `본질 목표: ${brief.data.goals[0].title}`;
       }
-      if (Array.isArray(brief.data.events)) {
+      if (Array.isArray(brief.data.events) && brief.data.events.length > 0) {
         state.events = brief.data.events;
       }
       if (brief.data.paused_recovery) {
         state.recovery = brief.data.paused_recovery;
       }
-      const appr = await apiFetch("/api/approvals?status=pending");
-      if (appr.ok) state.approvals = appr.data.items || [];
-      const cands = await apiFetch("/api/memory/candidates");
-      if (cands.ok) state.candidates = cands.data.candidates || [];
-      const tHist = await apiFetch("/api/timer/history?limit=30");
-      if (tHist.ok) {
-        state.timerHistory = tHist.data.items || [];
-        if (tHist.data.summary) state.timerSummary = tHist.data.summary;
-      }
-      const spLatest = await apiFetch("/api/m5/shared-profile");
-      if (spLatest.ok && spLatest.data?.latest?.profile) {
-        const p = spLatest.data.latest.profile;
-        const box = $("m5ProfileSummary");
-        if (box) {
-          box.textContent =
-            `최신 승인 버전: ${p.version} (총 ${spLatest.data.version_count}회 갱신)\n` +
-            `접근 등급: ${p.access_tier} | 포함 기억: ${p.included_count}건 | 승인: ${String(p.approved_at || p.generated_at).slice(0, 16)}`;
-          box.classList.remove("hidden");
-        }
-      }
-      const pkgHist = await apiFetch("/api/m5/context-packages?limit=10");
-      if (pkgHist.ok) {
-        state.m5PkgHistory = pkgHist.data.items || [];
-      }
-      const nList = await apiFetch("/api/notifications");
-      if (nList.ok) {
-        state.notifications = nList.data.notifications || nList.data.items || [];
-      }
-      const readiness = await apiFetch("/api/m4/readiness");
-      if (readiness.ok) {
-        updateTelegramNotifBadge(Boolean(readiness.data?.checks?.live_telegram_configured));
-      }
-      // M6-01: Automatically restore latest D1 web chat session after reload/reconnect
-      if (!state.sessionId) {
-        const latestSess = await apiFetch("/api/sessions/latest?channel=web");
-        if (latestSess.ok && latestSess.data?.session) {
-          state.sessionId = latestSess.data.session.id;
-          if (Array.isArray(latestSess.data.messages) && latestSess.data.messages.length > 0) {
-            state.chatHistory = latestSess.data.messages.map((m) => ({
-              role: m.role === "user" ? "user" : "assistant",
-              time: m.created_at ? String(m.created_at).slice(11, 16) : "기록",
-              content: m.content
-            }));
-            renderChat();
-          }
-        }
-      }
-      $("networkBanner")?.classList.add("hidden");
-      renderStatus(health.data);
-      renderTimetable();
-      renderApprovals();
-      renderRecovery();
-      renderTimerHistory();
-      renderM5PkgHistory();
-      renderNotifications();
-      renderMemoryTab();
-      return true;
     }
+
+    const appr = await apiFetch("/api/approvals?status=pending");
+    if (appr.ok) state.approvals = appr.data.items || [];
+    const cands = await apiFetch("/api/memory/candidates");
+    if (cands.ok) state.candidates = cands.data.candidates || [];
+    const tHist = await apiFetch("/api/timer/history?limit=30");
+    if (tHist.ok) {
+      state.timerHistory = tHist.data.items || [];
+      if (tHist.data.summary) state.timerSummary = tHist.data.summary;
+    }
+    const spLatest = await apiFetch("/api/m5/shared-profile");
+    if (spLatest.ok && spLatest.data?.latest?.profile) {
+      const p = spLatest.data.latest.profile;
+      const box = $("m5ProfileSummary");
+      if (box) {
+        box.textContent =
+          `최신 승인 버전: ${p.version} (총 ${spLatest.data.version_count}회 갱신)\n` +
+          `접근 등급: ${p.access_tier} | 포함 기억: ${p.included_count}건 | 승인: ${String(p.approved_at || p.generated_at).slice(0, 16)}`;
+        box.classList.remove("hidden");
+      }
+    }
+    const pkgHist = await apiFetch("/api/m5/context-packages?limit=10");
+    if (pkgHist.ok) {
+      state.m5PkgHistory = pkgHist.data.items || [];
+    }
+    const nList = await apiFetch("/api/notifications");
+    if (nList.ok) {
+      state.notifications = nList.data.notifications || nList.data.items || [];
+    }
+    // M6-01: Automatically restore latest D1 web chat session after reload/reconnect
+    if (!state.sessionId) {
+      const latestSess = await apiFetch("/api/sessions/latest?channel=web");
+      if (latestSess.ok && latestSess.data?.session) {
+        state.sessionId = latestSess.data.session.id;
+        if (Array.isArray(latestSess.data.messages) && latestSess.data.messages.length > 0) {
+          state.chatHistory = latestSess.data.messages.map((m) => ({
+            role: m.role === "user" ? "user" : "assistant",
+            time: m.created_at ? String(m.created_at).slice(11, 16) : "기록",
+            content: m.content
+          }));
+          renderChat();
+        }
+      }
+    }
+    $("networkBanner")?.classList.add("hidden");
     renderStatus(health.data);
-  } catch {
-    // Keep clean offline synthetic mode
+    renderTimetable();
+    renderApprovals();
+    renderRecovery();
+    renderTimerHistory();
+    renderM5PkgHistory();
+    renderNotifications();
+    renderMemoryTab();
+    return true;
+  } catch (err) {
+    if (!state.lastSyncError) state.lastSyncError = err?.message || "offline";
   }
   state.liveConnected = false;
   $("connectionBadge").textContent = "합성";

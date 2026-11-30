@@ -685,15 +685,28 @@ export function createCoreEngine({
   async function buildDailyBriefing({ ownerId, dateKst = toKstDate(now()) } = {}) {
     const todayKst = toKstDate(now());
     let events = [];
+    let workspaceDegraded = false;
+    let workspaceError = null;
     if (calendarTasks) {
-      if (dateKst === todayKst) {
-        const allToday = await calendarTasks.listTodayEvents();
-        events = allToday.filter((e) => e.dateKst === "today" || e.dateKst === todayKst);
-      } else if (typeof calendarTasks.listEventsByDate === "function") {
-        events = await calendarTasks.listEventsByDate(dateKst);
+      try {
+        if (dateKst === todayKst) {
+          const allToday = await calendarTasks.listTodayEvents();
+          events = allToday.filter((e) => e.dateKst === "today" || e.dateKst === todayKst);
+        } else if (typeof calendarTasks.listEventsByDate === "function") {
+          events = await calendarTasks.listEventsByDate(dateKst);
+        }
+      } catch (err) {
+        workspaceDegraded = true;
+        workspaceError = err?.code || "GOOGLE_CALENDAR_UNAVAILABLE";
       }
     }
-    const prioritized = await prioritizeTasks({ ownerId });
+    let prioritized = { items: [], top_task: null };
+    try {
+      prioritized = await prioritizeTasks({ ownerId });
+    } catch (err) {
+      workspaceDegraded = true;
+      workspaceError = workspaceError || err?.code || "GOOGLE_TASKS_UNAVAILABLE";
+    }
     const activeGoals = (await listGoals({ ownerId, status: "active" })).items;
     const recentMemos = ownerId ? await memoStore.searchMemos({ ownerId, query: "", limit: 3 }) : [];
     const pendingApprovals = ownerId ? (await listApprovalCards({ ownerId, status: "pending" })).items : [];
@@ -708,6 +721,8 @@ export function createCoreEngine({
     return {
       ok: true,
       mode: "deterministic_zero_cost",
+      workspace_degraded: workspaceDegraded,
+      workspace_error: workspaceError,
       aiCalled: false,
       date_kst: dateKst,
       headline,
