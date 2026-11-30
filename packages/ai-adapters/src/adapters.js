@@ -192,10 +192,107 @@ export function createSiwcAdapter({
   };
 }
 
+/**
+ * Controlled OpenAI API Adapter (M4 / DEC-01).
+ * Strictly enforces store: false, single-shot no-retry, verified shared quota contract,
+ * and hardcoded OpenAI API origin. Blocked by default unless EXTERNAL_SEND_ENABLED=true.
+ */
+export function createOpenAiAdapter({
+  apiKey = "",
+  model = "gpt-4o-mini",
+  estimatedCostUsd = 0.002,
+  fetchFn = globalThis.fetch,
+  timeoutMs = 25000
+} = {}) {
+  return {
+    name: "openai_api",
+    model,
+    isExternal: true,
+    consumesQuota: true,
+    estimatedCostUsd,
+    async generate({ prompt, systemPrompt = "", sharedQuotaContract = null }) {
+      if (!sharedQuotaContract || sharedQuotaContract.contractVerified !== true) {
+        const err = new Error("Shared quota contract is not verified.");
+        err.code = "SHARED_QUOTA_CONTRACT_UNVERIFIED";
+        throw err;
+      }
+      if (!SAFE_MODEL_REGEX.test(model)) {
+        const err = new Error("Invalid OpenAI model slug.");
+        err.code = "INVALID_MODEL_SLUG";
+        throw err;
+      }
+      const cleanKey = String(apiKey ?? "").trim();
+      if (!cleanKey || cleanKey.startsWith("REPLACE_WITH_")) {
+        const err = new Error("OpenAI API key is not configured.");
+        err.code = "OPENAI_API_KEY_NOT_CONFIGURED";
+        throw err;
+      }
+      if (typeof fetchFn !== "function") {
+        const err = new Error("Fetch unavailable.");
+        err.code = "OPENAI_FETCH_UNAVAILABLE";
+        throw err;
+      }
+
+      const messages = [];
+      if (systemPrompt) {
+        messages.push({ role: "system", content: String(systemPrompt).slice(0, 2000) });
+      }
+      messages.push({ role: "user", content: String(prompt ?? "").slice(0, 4000) });
+
+      const response = await fetchFn("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          authorization: `Bearer ${cleanKey}`,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          model,
+          store: false,
+          max_tokens: 600,
+          messages
+        }),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+
+      if (!response.ok) {
+        const err = new Error(`OpenAI API HTTP ${response.status}`);
+        err.code = response.status === 429 ? "OPENAI_RATE_LIMITED_NO_RETRY" : "MODEL_CALL_UNCERTAIN_NO_RETRY";
+        err.status = response.status;
+        throw err;
+      }
+
+      const data = await response.json().catch(() => ({}));
+      const text = sanitizeOutputText(data?.choices?.[0]?.message?.content ?? "");
+      if (!text) {
+        const err = new Error("OpenAI API returned empty output.");
+        err.code = "MODEL_CALL_UNCERTAIN_NO_RETRY";
+        throw err;
+      }
+
+      const inputTokens = Number.isSafeInteger(data?.usage?.prompt_tokens) ? data.usage.prompt_tokens : null;
+      const outputTokens = Number.isSafeInteger(data?.usage?.completion_tokens) ? data.usage.completion_tokens : null;
+      const actualCostUsd =
+        inputTokens !== null && outputTokens !== null
+          ? Math.round((inputTokens * 0.00000015 + outputTokens * 0.0000006) * 1000000) / 1000000
+          : estimatedCostUsd;
+
+      return {
+        text,
+        model: String(data?.model || model),
+        inputTokens,
+        outputTokens,
+        actualCostUsd
+      };
+    }
+  };
+}
+
 export function createAiRouter({
   adapters = {},
   defaultProvider = "deterministic",
   usageLimiter = createUsageLimiter(),
+  externalQuotaGuard = null,
   externalSendEnabled = false,
   emergencyKillSwitch = false,
   now = () => Date.now()
@@ -295,6 +392,30 @@ export function createAiRouter({
       estimatedCostUsd !== null && estimatedCostUsd !== undefined
         ? Number(estimatedCostUsd)
         : Number(adapter.estimatedCostUsd ?? 0);
+
+    // M4 P0 (M-1): Enforce distributed atomic D1 quota guard across ALL routes (/chat & /api/ai/external)
+    if (adapter.isExternal && typeof externalQuotaGuard === "function") {
+      const distributed = await externalQuotaGuard({
+        provider: adapter.name,
+        model: adapter.model,
+        estimatedCostUsd: costEstimate,
+        nowMs: now()
+      });
+      if (!distributed?.ok) {
+        const errCode = distributed?.code || "gpt_internal_limit";
+        usageLimiter.recordRejected(errCode, adapter.model, now(), adapter.name);
+        return {
+          ok: false,
+          provider: adapter.name,
+          model: adapter.model,
+          modelCalled: false,
+          code: errCode,
+          text: null,
+          degraded: true,
+          usage: usageLimiter.snapshot(now())
+        };
+      }
+    }
 
     const reservation = usageLimiter.reserve({
       provider: adapter.name,

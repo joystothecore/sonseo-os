@@ -9,12 +9,18 @@
 import {
   createAiRouter,
   createLocalOllamaAdapter,
+  createOpenAiAdapter,
   createSiwcAdapter,
-  createUsageLimiter
+  createUsageLimiter,
+  toKstDay,
+  toKstMonth
 } from "@sonseo/ai-adapters";
 import { createCoreEngine } from "@sonseo/core";
 import {
   ALLOWED_RETRIEVAL_TIERS,
+  createGoogleOAuthClient,
+  createLiveGoogleCalendarTasks,
+  createLiveGoogleMemoryCore,
   createSyntheticCalendarTasks,
   createSyntheticMemoryCore
 } from "@sonseo/google-bridge";
@@ -78,16 +84,75 @@ export function createWorkerApp(deps = {}) {
   // M4 live external AI enablement will migrate quota reservation to atomic D1/Durable Object).
   let cachedLimiter = deps.usageLimiter || null;
 
-  function getMemoryCore() {
+  let cachedLiveOAuth = null;
+  let cachedLiveOAuthSig = null;
+
+  function getMemoryCore(env = {}) {
+    if (deps.memoryCore) return deps.memoryCore;
+    const hasGoogleOAuth =
+      isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_ID) &&
+      isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_SECRET) &&
+      isConfiguredValue(env.GOOGLE_OAUTH_REFRESH_TOKEN);
+    if (hasGoogleOAuth && isConfiguredValue(env.GOOGLE_MEMORY_SHEET_ID)) {
+      const oauthClient = getLiveOAuthClient(env);
+      return createLiveGoogleMemoryCore({
+        oauthClient,
+        spreadsheetId: env.GOOGLE_MEMORY_SHEET_ID,
+        fetchFn,
+        now: nowFn
+      });
+    }
     if (!cachedMemoryCore) {
       cachedMemoryCore = createSyntheticMemoryCore({ now: nowFn });
     }
     return cachedMemoryCore;
   }
 
+  function getLiveOAuthClient(env = {}) {
+    const cId = String(env.GOOGLE_OAUTH_CLIENT_ID || "");
+    const cSec = String(env.GOOGLE_OAUTH_CLIENT_SECRET || "");
+    const rTok = String(env.GOOGLE_OAUTH_REFRESH_TOKEN || "");
+    const changed =
+      !cachedLiveOAuth ||
+      !cachedLiveOAuthSig ||
+      cachedLiveOAuthSig.cId !== cId ||
+      cachedLiveOAuthSig.cSec !== cSec ||
+      cachedLiveOAuthSig.rTok !== rTok;
+    if (changed) {
+      cachedLiveOAuthSig = { cId, cSec, rTok };
+      cachedLiveOAuth = createGoogleOAuthClient({
+        clientId: cId,
+        clientSecret: cSec,
+        refreshToken: rTok,
+        fetchFn,
+        now: nowFn
+      });
+    }
+    return cachedLiveOAuth;
+  }
+
+  function getCalendarTasks(env = {}) {
+    if (deps.calendarTasks) return deps.calendarTasks;
+    const hasGoogleOAuth =
+      isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_ID) &&
+      isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_SECRET) &&
+      isConfiguredValue(env.GOOGLE_OAUTH_REFRESH_TOKEN);
+    if (hasGoogleOAuth) {
+      return createLiveGoogleCalendarTasks({
+        oauthClient: getLiveOAuthClient(env),
+        calendarId: env.GOOGLE_CALENDAR_ID || "primary",
+        taskListId: env.GOOGLE_TASK_LIST_ID || "@default",
+        fetchFn,
+        now: nowFn
+      });
+    }
+    return sharedCalendarTasks;
+  }
+
   function resolveRuntime(env = {}) {
     const store = env.DB ? createD1OperationalStore(env.DB) : fallbackStore;
-    const memoryCore = getMemoryCore();
+    const memoryCore = getMemoryCore(env);
+    const calendarTasks = getCalendarTasks(env);
 
     const usageLimiter =
       cachedLimiter ||
@@ -112,8 +177,28 @@ export function createWorkerApp(deps = {}) {
           name: "siwc_bridge",
           model: env.OPENAI_MODEL || "gpt-4o-mini",
           invokeFn: deps.siwcInvokeFn || null
+        }),
+      openai_api:
+        deps.openaiAdapter ||
+        createOpenAiAdapter({
+          apiKey: env.OPENAI_API_KEY || "",
+          model: env.OPENAI_MODEL || "gpt-4o-mini",
+          fetchFn
         })
     };
+
+    const externalQuotaGuard =
+      typeof store.reserveAiQuotaAtomic === "function"
+        ? async ({ estimatedCostUsd = 0.002, nowMs = nowFn() }) =>
+            store.reserveAiQuotaAtomic({
+              kstDay: toKstDay(nowMs),
+              kstMonth: toKstMonth(nowMs),
+              dailyLimit: env.AI_DAILY_LIMIT !== undefined ? Number(env.AI_DAILY_LIMIT) : 30,
+              monthlyBudgetUsd: env.AI_MONTHLY_BUDGET_USD !== undefined ? Number(env.AI_MONTHLY_BUDGET_USD) : 2,
+              estimatedCostUsd,
+              nowIso: new Date(nowMs).toISOString()
+            })
+        : null;
 
     const aiRouter =
       deps.aiRouter ||
@@ -121,6 +206,7 @@ export function createWorkerApp(deps = {}) {
         adapters,
         defaultProvider: env.AI_PROVIDER || "deterministic",
         usageLimiter,
+        externalQuotaGuard,
         externalSendEnabled,
         emergencyKillSwitch,
         now: nowFn
@@ -133,12 +219,12 @@ export function createWorkerApp(deps = {}) {
       goalStore: store,
       recoveryStore: store,
       memoryCore,
-      calendarTasks: sharedCalendarTasks,
+      calendarTasks,
       aiRouter,
       now: nowFn
     });
 
-    return { store, memoryCore, usageLimiter, aiRouter, core, externalSendEnabled, emergencyKillSwitch };
+    return { store, memoryCore, calendarTasks, usageLimiter, aiRouter, core, externalSendEnabled, emergencyKillSwitch };
   }
 
   async function safeAudit(store, entry) {
@@ -163,7 +249,22 @@ export function createWorkerApp(deps = {}) {
     }
   }
 
+  function attachCors(response, corsHeaders) {
+    if (!corsHeaders || Object.keys(corsHeaders).length === 0) return response;
+    const merged = new Headers(response.headers);
+    for (const [k, v] of Object.entries(corsHeaders)) {
+      if (!merged.has(k)) merged.set(k, v);
+    }
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers: merged });
+  }
+
   async function fetch(request, env = {}) {
+    const corsHeaders = buildCorsHeaders(request, env);
+    const res = await handleFetch(request, env, corsHeaders);
+    return attachCors(res, corsHeaders);
+  }
+
+  async function handleFetch(request, env = {}, corsHeaders = {}) {
     const requestId = generateRequestId();
     let store = fallbackStore;
     let method = "UNKNOWN";
@@ -173,7 +274,6 @@ export function createWorkerApp(deps = {}) {
       const url = new URL(request.url);
       pathname = url.pathname.replace(/\/+$/, "") || "/";
       method = String(request.method || "GET").toUpperCase();
-      const corsHeaders = buildCorsHeaders(request, env);
 
       // Strict-origin CORS preflight
       if (method === "OPTIONS") {
@@ -193,9 +293,11 @@ export function createWorkerApp(deps = {}) {
           {
             ok: true,
             service: "sonseo-os-worker",
-            stage: "STAGE_1_M3",
+            stage: "STAGE_1_M4",
             env: String(env.APP_ENV || "development"),
             storage: store.backend,
+            memoryBackend: memoryCore.backend || "synthetic_memory_core",
+            workspaceBackend: runtime.calendarTasks?.backend || "synthetic_workspace",
             guardrails: {
               authEnforced: true,
               externalSendEnabled,
@@ -629,7 +731,7 @@ export function createWorkerApp(deps = {}) {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
-        const events = await sharedCalendarTasks.listTodayEvents();
+        const events = await runtime.calendarTasks.listTodayEvents();
         return jsonResponse({ ok: true, count: events.length, events, request_id: requestId }, { status: 200, requestId });
       }
 
@@ -637,7 +739,7 @@ export function createWorkerApp(deps = {}) {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
-        const tasks = await sharedCalendarTasks.listOpenTasks();
+        const tasks = await runtime.calendarTasks.listOpenTasks();
         return jsonResponse({ ok: true, count: tasks.length, tasks, request_id: requestId }, { status: 200, requestId });
       }
 
@@ -819,7 +921,7 @@ export function createWorkerApp(deps = {}) {
       if (pathname === "/memory/candidates" || pathname === "/api/memory/candidates") {
         if (method === "GET") {
           try {
-            const candidates = memoryCore.listCandidates({ status: "pending" });
+            const candidates = await memoryCore.listCandidates({ status: "pending" });
             return jsonResponse(
               { ok: true, candidates: Array.isArray(candidates) ? candidates : [], degraded: false, request_id: requestId },
               { status: 200, requestId }
@@ -889,7 +991,7 @@ export function createWorkerApp(deps = {}) {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
         const statusFilter = url.searchParams.get("status") || "open";
-        const conflicts = memoryCore.listConflicts({ status: statusFilter });
+        const conflicts = await memoryCore.listConflicts({ status: statusFilter });
         return jsonResponse({ ok: true, count: conflicts.length, conflicts, request_id: requestId }, { status: 200, requestId });
       }
 
@@ -933,10 +1035,14 @@ export function createWorkerApp(deps = {}) {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId, corsHeaders });
         }
         const budgetUsd = Number(env.AI_MONTHLY_BUDGET_USD ?? 2);
+        const hasGoogleOAuth =
+          isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_ID) &&
+          isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_SECRET) &&
+          isConfiguredValue(env.GOOGLE_OAUTH_REFRESH_TOKEN);
         return jsonResponse(
           {
             ok: true,
-            stage: "STAGE_1_M4_PREFLIGHT",
+            stage: "STAGE_1_M4_LIVE_READY",
             checks: {
               cloudflare_access_configured:
                 isConfiguredValue(env.CF_ACCESS_AUD) && isConfiguredValue(env.CF_ACCESS_TEAM_DOMAIN),
@@ -944,7 +1050,9 @@ export function createWorkerApp(deps = {}) {
               external_send_default_off: !externalSendEnabled,
               free_gemini_pii_permanently_blocked: true,
               openai_budget_within_hard_cap: Number.isFinite(budgetUsd) && budgetUsd <= 2,
-              live_google_memory_connected: isConfiguredValue(env.GOOGLE_MEMORY_SHEET_ID),
+              openai_api_key_configured: isConfiguredValue(env.OPENAI_API_KEY),
+              live_google_oauth_configured: hasGoogleOAuth,
+              live_google_memory_connected: hasGoogleOAuth && isConfiguredValue(env.GOOGLE_MEMORY_SHEET_ID),
               live_telegram_configured:
                 isConfiguredValue(env.TELEGRAM_WEBHOOK_SECRET) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)
             },

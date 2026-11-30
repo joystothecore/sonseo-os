@@ -1,0 +1,1076 @@
+/**
+ * SONSEO OS — Live Google Bridge Adapters (M4-01 ~ M4-03 / M4-08 P0)
+ *
+ * Pure Fetch + Web Crypto adapters for Cloudflare Workers & Node 22:
+ * 1. createGoogleOAuthClient: refresh_token -> short-lived access_token with
+ *    in-flight deduplication and fail-closed invalid_grant handling (zero infinite retries).
+ * 2. createLiveGoogleCalendarTasks: Google Calendar v3 + Google Tasks v1 with
+ *    mandatory approvalId + idempotencyKey and single-shot no-retry writes.
+ * 3. createLiveGoogleMemoryCore: Google Sheets v4 (12-sheet SONSEO_MEMORY_DB contract)
+ *    with strict sensitivity/surface filtering, RAW valueInputOption (no formula injection),
+ *    and untrusted text neutralization.
+ */
+
+import {
+  ALLOWED_RETRIEVAL_TIERS,
+  ALLOWED_TARGET_SURFACES,
+  CATEGORY_DEFAULT_SENSITIVITY,
+  MEMORY_CORE_SHEETS,
+  PROHIBITED_CATEGORIES,
+  RETRIEVAL_LIMITS,
+  SENSITIVITY_RANK
+} from "./constants.js";
+import {
+  hasFormulaInjection,
+  hasSecretContent,
+  isValidIdempotencyKey,
+  neutralizeUntrustedText,
+  queryHash12,
+  sha256Hex,
+  validateCandidateInput
+} from "./validation.js";
+
+const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GOOGLE_CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3";
+const GOOGLE_TASKS_API_BASE = "https://tasks.googleapis.com/tasks/v1";
+const GOOGLE_SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
+
+const KST_OFFSET_MS = 9 * 3600 * 1000;
+const SAFE_SHEET_ID_REGEX = /^[A-Za-z0-9_-]{10,120}$/;
+
+function generateId(prefix) {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return `${prefix}_${globalThis.crypto.randomUUID().slice(0, 12)}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+}
+
+function toKstDateString(nowMs = Date.now()) {
+  return new Date(nowMs + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function resolveDateKst(dateKst, nowMs) {
+  const s = String(dateKst ?? "today").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return toKstDateString(nowMs);
+}
+
+function toKstHHMM(isoString) {
+  if (!isoString) return "09:00";
+  const ms = Date.parse(isoString);
+  if (!Number.isFinite(ms)) return "09:00";
+  return new Date(ms + KST_OFFSET_MS).toISOString().slice(11, 16);
+}
+
+function tokenize(text) {
+  return String(text ?? "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}._-]+/gu, " ")
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2);
+}
+
+function cleanUntrusted(val) {
+  return neutralizeUntrustedText(val).text;
+}
+
+function parseBool(val) {
+  if (typeof val === "boolean") return val;
+  const s = String(val ?? "").trim().toLowerCase();
+  return s === "true" || s === "1" || s === "yes";
+}
+
+function rowsToObjects(values) {
+  if (!Array.isArray(values) || values.length < 2) return [];
+  const headers = values[0].map((h) => String(h ?? "").trim().toLowerCase());
+  const out = [];
+  for (let i = 1; i < values.length; i += 1) {
+    const row = values[i];
+    if (!Array.isArray(row) || row.every((cell) => String(cell ?? "").trim() === "")) continue;
+    const obj = Object.create(null);
+    for (let c = 0; c < headers.length; c += 1) {
+      if (headers[c]) {
+        obj[headers[c]] = row[c] !== undefined ? String(row[c]) : "";
+      }
+    }
+    obj.__rowNumber = i + 1;
+    out.push(obj);
+  }
+  return out;
+}
+
+/**
+ * 1. Google OAuth2 Access Token Provider (fail-closed, single-flight refresh)
+ */
+export function createGoogleOAuthClient({
+  clientId,
+  clientSecret,
+  refreshToken,
+  fetchFn = globalThis.fetch,
+  now = () => Date.now(),
+  timeoutMs = 10000
+} = {}) {
+  let cachedAccessToken = null;
+  let expiresAtMs = 0;
+  let reauthRequired = false;
+  let inFlight = null;
+
+  async function fetchFreshAccessToken() {
+    if (reauthRequired) {
+      const err = new Error("Google OAuth refresh token revoked or expired; manual re-consent required.");
+      err.code = "GOOGLE_OAUTH_REAUTH_REQUIRED";
+      throw err;
+    }
+    if (!clientId || !clientSecret || !refreshToken) {
+      const err = new Error("Google OAuth configuration incomplete.");
+      err.code = "GOOGLE_OAUTH_NOT_CONFIGURED";
+      throw err;
+    }
+    if (typeof fetchFn !== "function") {
+      const err = new Error("Fetch unavailable.");
+      err.code = "GOOGLE_FETCH_UNAVAILABLE";
+      throw err;
+    }
+
+    const body = new URLSearchParams({
+      client_id: String(clientId),
+      client_secret: String(clientSecret),
+      refresh_token: String(refreshToken),
+      grant_type: "refresh_token"
+    });
+
+    const response = await fetchFn(GOOGLE_OAUTH_TOKEN_URL, {
+      method: "POST",
+      redirect: "error",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data?.access_token) {
+      if (data?.error === "invalid_grant" || response.status === 400 || response.status === 401) {
+        reauthRequired = true;
+        cachedAccessToken = null;
+        expiresAtMs = 0;
+        const err = new Error("Google OAuth grant invalid or expired.");
+        err.code = "GOOGLE_OAUTH_REAUTH_REQUIRED";
+        throw err;
+      }
+      const err = new Error(`Google OAuth token refresh failed (${response.status}).`);
+      err.code = "GOOGLE_OAUTH_REFRESH_FAILED";
+      throw err;
+    }
+
+    const expiresInSec = Math.max(60, Number(data.expires_in) || 3600);
+    cachedAccessToken = String(data.access_token);
+    expiresAtMs = now() + expiresInSec * 1000;
+    return cachedAccessToken;
+  }
+
+  async function getAccessToken({ forceRefresh = false } = {}) {
+    if (!forceRefresh && cachedAccessToken && now() < expiresAtMs - 60_000) {
+      return cachedAccessToken;
+    }
+    if (!inFlight) {
+      inFlight = fetchFreshAccessToken().finally(() => {
+        inFlight = null;
+      });
+    }
+    return inFlight;
+  }
+
+  function invalidate() {
+    cachedAccessToken = null;
+    expiresAtMs = 0;
+  }
+
+  return {
+    getAccessToken,
+    invalidate,
+    isReauthRequired: () => reauthRequired
+  };
+}
+
+async function googleApiFetch(oauthClient, fetchFn, url, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? 12000;
+  const allowSingleAuthRetry = opts.allowSingleAuthRetry === true;
+
+  async function attempt(forceRefresh) {
+    const token = await oauthClient.getAccessToken({ forceRefresh });
+    return fetchFn(url, {
+      method: opts.method || "GET",
+      redirect: "error",
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(opts.body ? { "content-type": "application/json" } : {}),
+        ...(opts.headers || {})
+      },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  }
+
+  let res = await attempt(false);
+  if (res.status === 401 && allowSingleAuthRetry) {
+    oauthClient.invalidate();
+    res = await attempt(true);
+  }
+  return res;
+}
+
+/**
+ * 2. Live Google Calendar v3 & Google Tasks v1 Adapter (M4-03)
+ */
+export function createLiveGoogleCalendarTasks({
+  oauthClient,
+  calendarId = "primary",
+  taskListId = "@default",
+  fetchFn = globalThis.fetch,
+  now = () => Date.now()
+} = {}) {
+  const safeCalId = encodeURIComponent(String(calendarId || "primary").trim());
+  const safeTaskListId = encodeURIComponent(String(taskListId || "@default").trim());
+  const eventIdemMap = new Map();
+  const taskIdemMap = new Map();
+
+  async function listEventsByDate(dateKst = "today") {
+    const targetDate = resolveDateKst(dateKst, now());
+    const timeMin = encodeURIComponent(`${targetDate}T00:00:00+09:00`);
+    const timeMax = encodeURIComponent(`${targetDate}T23:59:59+09:00`);
+    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events?singleEvents=true&orderBy=startTime&maxResults=30&timeMin=${timeMin}&timeMax=${timeMax}`;
+
+    const res = await googleApiFetch(oauthClient, fetchFn, url, {
+      method: "GET",
+      allowSingleAuthRetry: true
+    });
+    if (!res.ok) {
+      const err = new Error(`Google Calendar read failed (${res.status}).`);
+      err.code = res.status === 403 ? "GOOGLE_CALENDAR_FORBIDDEN" : "GOOGLE_CALENDAR_READ_FAILED";
+      throw err;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    const items = Array.isArray(data?.items) ? data.items : [];
+    return items.map((item) => {
+      const isAllDay = Boolean(item?.start?.date && !item?.start?.dateTime);
+      return {
+        id: String(item.id || generateId("evt")),
+        dateKst: targetDate,
+        start: isAllDay ? "00:00" : toKstHHMM(item?.start?.dateTime),
+        end: isAllDay ? "23:59" : toKstHHMM(item?.end?.dateTime),
+        summary: cleanUntrusted(item?.summary || "(제목 없음)").slice(0, 160),
+        category: "general",
+        isFocus: false,
+        location: item?.location ? cleanUntrusted(item.location).slice(0, 120) : null,
+        visibility: String(item?.visibility || "default")
+      };
+    });
+  }
+
+  async function listTodayEvents() {
+    return listEventsByDate("today");
+  }
+
+  async function listOpenTasks() {
+    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks?showCompleted=false&showHidden=false&maxResults=30`;
+    const res = await googleApiFetch(oauthClient, fetchFn, url, {
+      method: "GET",
+      allowSingleAuthRetry: true
+    });
+    if (!res.ok) {
+      const err = new Error(`Google Tasks read failed (${res.status}).`);
+      err.code = res.status === 403 ? "GOOGLE_TASKS_FORBIDDEN" : "GOOGLE_TASKS_READ_FAILED";
+      throw err;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    const items = Array.isArray(data?.items) ? data.items : [];
+    return items
+      .filter((t) => String(t?.status || "needsAction") !== "completed")
+      .map((t) => ({
+        id: String(t.id || generateId("tsk")),
+        title: cleanUntrusted(t?.title || "(할 일)").slice(0, 160),
+        priority: "normal",
+        status: String(t?.status || "needsAction"),
+        dueDate: t?.due ? String(t.due).slice(0, 10) : "today"
+      }));
+  }
+
+  async function addApprovedEvent({
+    summary,
+    dateKst = "today",
+    start = "15:00",
+    end = "16:00",
+    category = "general",
+    location = null,
+    approvalId,
+    idempotencyKey
+  }) {
+    if (!approvalId || !String(approvalId).trim()) {
+      return { ok: false, code: "APPROVAL_REQUIRED", event: null };
+    }
+    if (!idempotencyKey || !String(idempotencyKey).trim()) {
+      return { ok: false, code: "IDEMPOTENCY_KEY_REQUIRED", event: null };
+    }
+    const key = String(idempotencyKey).trim();
+    if (eventIdemMap.has(key)) {
+      return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", event: structuredClone(eventIdemMap.get(key)) };
+    }
+
+    const cleanSummary = String(summary ?? "").trim().slice(0, 160);
+    if (!cleanSummary) {
+      return { ok: false, code: "EMPTY_EVENT_SUMMARY", event: null };
+    }
+
+    const targetDate = resolveDateKst(dateKst, now());
+    const startTime = /^\d{2}:\d{2}$/.test(String(start)) ? String(start) : "15:00";
+    const endTime = /^\d{2}:\d{2}$/.test(String(end)) ? String(end) : "16:00";
+
+    // Provider-side deterministic idempotency ID (base32hex subset: lowercase hex 0-9a-f)
+    const deterministicId = `sonseo${(await sha256Hex(key)).slice(0, 32)}`;
+    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events`;
+
+    try {
+      // Single-shot write: NEVER auto-retry uncertain writes
+      const res = await googleApiFetch(oauthClient, fetchFn, url, {
+        method: "POST",
+        allowSingleAuthRetry: false,
+        body: {
+          id: deterministicId,
+          summary: cleanSummary,
+          location: location ? String(location).slice(0, 120) : undefined,
+          description: `SONSEO OS approved write (${String(approvalId)})`,
+          start: { dateTime: `${targetDate}T${startTime}:00+09:00`, timeZone: "Asia/Seoul" },
+          end: { dateTime: `${targetDate}T${endTime}:00+09:00`, timeZone: "Asia/Seoul" }
+        }
+      });
+
+      if (res.status === 409) {
+        const replay = {
+          id: deterministicId,
+          dateKst: targetDate,
+          start: startTime,
+          end: endTime,
+          summary: cleanSummary,
+          category: String(category || "general"),
+          location: location ? String(location).slice(0, 120) : null,
+          approval_id: String(approvalId)
+        };
+        eventIdemMap.set(key, replay);
+        return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", event: structuredClone(replay) };
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, code: "GOOGLE_CALENDAR_WRITE_FORBIDDEN", event: null };
+      }
+      if (!res.ok) {
+        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", event: null };
+      }
+
+      const data = await res.json().catch(() => ({}));
+      const created = {
+        id: String(data?.id || deterministicId),
+        dateKst: targetDate,
+        start: startTime,
+        end: endTime,
+        summary: cleanSummary,
+        category: String(category || "general"),
+        isFocus: false,
+        location: location ? String(location).slice(0, 120) : null,
+        visibility: String(data?.visibility || "default"),
+        approval_id: String(approvalId)
+      };
+      eventIdemMap.set(key, created);
+      return { ok: true, deduplicated: false, code: "EVENT_CREATED", event: structuredClone(created) };
+    } catch {
+      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", event: null };
+    }
+  }
+
+  async function addApprovedTask({ title, priority = "normal", dueDate = "today", approvalId, idempotencyKey }) {
+    if (!approvalId || !String(approvalId).trim()) {
+      return { ok: false, code: "APPROVAL_REQUIRED", task: null };
+    }
+    if (!idempotencyKey || !String(idempotencyKey).trim()) {
+      return { ok: false, code: "IDEMPOTENCY_KEY_REQUIRED", task: null };
+    }
+    const key = String(idempotencyKey).trim();
+    if (taskIdemMap.has(key)) {
+      return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", task: structuredClone(taskIdemMap.get(key)) };
+    }
+
+    const cleanTitle = String(title ?? "").trim().slice(0, 160);
+    if (!cleanTitle) {
+      return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
+    }
+
+    const targetDate = resolveDateKst(dueDate, now());
+    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks`;
+
+    try {
+      const res = await googleApiFetch(oauthClient, fetchFn, url, {
+        method: "POST",
+        allowSingleAuthRetry: false,
+        body: {
+          title: cleanTitle,
+          notes: `SONSEO OS approved write (${String(approvalId)})`,
+          due: `${targetDate}T00:00:00.000Z`
+        }
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, code: "GOOGLE_TASKS_WRITE_FORBIDDEN", task: null };
+      }
+      if (!res.ok) {
+        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
+      }
+
+      const data = await res.json().catch(() => ({}));
+      const created = {
+        id: String(data?.id || generateId("tsk")),
+        title: cleanTitle,
+        priority: priority === "high" ? "high" : "normal",
+        status: String(data?.status || "needsAction"),
+        dueDate: targetDate,
+        approval_id: String(approvalId)
+      };
+      taskIdemMap.set(key, created);
+      return { ok: true, deduplicated: false, code: "TASK_CREATED", task: structuredClone(created) };
+    } catch {
+      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
+    }
+  }
+
+  return {
+    backend: "google_live_workspace",
+    listTodayEvents,
+    listEventsByDate,
+    listOpenTasks,
+    async listActiveGoals() {
+      return [];
+    },
+    async getPausedTask() {
+      return null;
+    },
+    addApprovedEvent,
+    addApprovedTask
+  };
+}
+
+/**
+ * 3. Live Google Sheets Memory Core Adapter (M4-01 / M4-02 / M4-08 P0)
+ */
+export function createLiveGoogleMemoryCore({
+  oauthClient,
+  spreadsheetId,
+  fetchFn = globalThis.fetch,
+  now = () => Date.now(),
+  cacheTtlMs = 30_000
+} = {}) {
+  const safeSheetId = String(spreadsheetId || "").trim();
+  const sheetCache = new Map();
+  const auditLogs = [];
+  const idemMap = new Map();
+
+  function assertSpreadsheetId() {
+    if (!SAFE_SHEET_ID_REGEX.test(safeSheetId)) {
+      const err = new Error("Invalid GOOGLE_MEMORY_SHEET_ID.");
+      err.code = "INVALID_MEMORY_SHEET_ID";
+      throw err;
+    }
+  }
+
+  function invalidateCache(tabName = null) {
+    if (tabName) {
+      sheetCache.delete(tabName);
+    } else {
+      sheetCache.clear();
+    }
+  }
+
+  async function readTabRows(tabName, { optional = false } = {}) {
+    assertSpreadsheetId();
+    const cached = sheetCache.get(tabName);
+    if (cached && now() - cached.at < cacheTtlMs) {
+      return cached.rows;
+    }
+
+    const range = encodeURIComponent(`${tabName}!A1:Z500`);
+    const url = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(safeSheetId)}/values/${range}`;
+    const res = await googleApiFetch(oauthClient, fetchFn, url, {
+      method: "GET",
+      allowSingleAuthRetry: true
+    });
+
+    if (!res.ok) {
+      if (optional && (res.status === 400 || res.status === 404)) {
+        return [];
+      }
+      const err = new Error(`Google Sheets read failed (${tabName}: ${res.status}).`);
+      err.code = res.status === 403 ? "GOOGLE_SHEETS_FORBIDDEN" : "GOOGLE_SHEETS_READ_FAILED";
+      throw err;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    const rows = rowsToObjects(data?.values || []);
+    sheetCache.set(tabName, { at: now(), rows });
+    return rows;
+  }
+
+  async function appendTabRow(tabName, valuesArray) {
+    assertSpreadsheetId();
+    const range = encodeURIComponent(`${tabName}!A:Z`);
+    // P0: ALWAYS valueInputOption=RAW so Google Sheets NEVER evaluates formulas
+    const url = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(safeSheetId)}/values/${range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
+    const res = await googleApiFetch(oauthClient, fetchFn, url, {
+      method: "POST",
+      allowSingleAuthRetry: false,
+      body: { values: [valuesArray] }
+    });
+    if (!res.ok) {
+      const err = new Error(`Google Sheets append failed (${tabName}: ${res.status}).`);
+      err.code = res.status === 403 ? "GOOGLE_SHEETS_FORBIDDEN" : "GOOGLE_SHEETS_WRITE_FAILED";
+      throw err;
+    }
+    invalidateCache(tabName);
+    return res.json().catch(() => ({}));
+  }
+
+  async function updateTabRow(tabName, rowNumber, valuesArray) {
+    assertSpreadsheetId();
+    const safeRow = Math.floor(Number(rowNumber));
+    if (!Number.isSafeInteger(safeRow) || safeRow < 2) {
+      const err = new Error("Invalid sheet row number.");
+      err.code = "INVALID_SHEET_ROW_NUMBER";
+      throw err;
+    }
+    const range = encodeURIComponent(`${tabName}!A${safeRow}:M${safeRow}`);
+    // P0: ALWAYS valueInputOption=RAW so Google Sheets NEVER evaluates formulas
+    const url = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(safeSheetId)}/values/${range}?valueInputOption=RAW`;
+    const res = await googleApiFetch(oauthClient, fetchFn, url, {
+      method: "PUT",
+      allowSingleAuthRetry: false,
+      body: { values: [valuesArray] }
+    });
+    if (!res.ok) {
+      const err = new Error(`Google Sheets row update failed (${tabName}!${safeRow}: ${res.status}).`);
+      err.code = res.status === 403 ? "GOOGLE_SHEETS_FORBIDDEN" : "GOOGLE_SHEETS_WRITE_FAILED";
+      throw err;
+    }
+    invalidateCache(tabName);
+    return res.json().catch(() => ({}));
+  }
+
+  function validateSafeMetadata(value) {
+    const s = String(value ?? "").trim().slice(0, 200);
+    if (hasFormulaInjection(s) || hasSecretContent(s)) {
+      return null;
+    }
+    return s;
+  }
+
+  async function loadNormalizedMemories() {
+    let sourceTab = "MEMORIES";
+    let rawRows = await readTabRows("MEMORIES", { optional: true });
+    if (rawRows.length === 0) {
+      sourceTab = "M4_APPROVED_EXPORT";
+      rawRows = await readTabRows("M4_APPROVED_EXPORT", { optional: true });
+    }
+    const seenIds = new Set();
+    const normalized = [];
+
+    for (const row of rawRows) {
+      const memoryId = String(row.memory_id || row.id || "").trim();
+      const category = String(row.category || "project_dev").trim().toLowerCase();
+      const subject = String(row.subject || "self").trim();
+      const attribute = String(row.attribute || "note").trim();
+      const key = String(row.key || `${subject}.${attribute}`).trim();
+      const value = String(row.value ?? row.content ?? "").trim();
+      const status = String(row.confirmation_status || row.status || "").trim().toLowerCase();
+      const defaultSens = CATEGORY_DEFAULT_SENSITIVITY[category] || "personal";
+      const rawSens = String(row.sensitivity_level || row.sensitivity || defaultSens).trim().toLowerCase();
+      const isRevoked = parseBool(row.is_revoked);
+
+      if (!memoryId || seenIds.has(memoryId) || !value) continue;
+      if (PROHIBITED_CATEGORIES.has(category) || rawSens === "prohibited" || defaultSens === "prohibited") continue;
+      if (hasFormulaInjection(value) || hasSecretContent(value)) continue;
+      if (hasFormulaInjection(key) || hasSecretContent(key)) continue;
+
+      // H-2 P0: Prevent sensitivity downgrade below category baseline
+      const effectiveSensitivity =
+        ALLOWED_RETRIEVAL_TIERS.has(rawSens) &&
+        (SENSITIVITY_RANK[rawSens] ?? 0) >= (SENSITIVITY_RANK[defaultSens] ?? 0)
+          ? rawSens
+          : defaultSens;
+
+      seenIds.add(memoryId);
+      normalized.push({
+        memory_id: memoryId,
+        category,
+        subject,
+        attribute,
+        key,
+        value,
+        confirmation_status: status || "pending",
+        sensitivity_level: effectiveSensitivity,
+        is_revoked: isRevoked,
+        version: Math.max(1, Number(row.version) || 1),
+        entity_id: row.entity_id || null,
+        last_verified_at: row.last_verified_at || null,
+        source_label: String(row.source_label || "Google Memory Core"),
+        __rowNumber: row.__rowNumber,
+        __tabName: sourceTab
+      });
+    }
+    return normalized;
+  }
+
+  async function retrieveContext({
+    query,
+    maxSensitivity = "personal",
+    targetSurface = "local_owner",
+    topK = RETRIEVAL_LIMITS.DEFAULT_MAX_ITEMS,
+    maxChars = RETRIEVAL_LIMITS.DEFAULT_MAX_CHARS
+  } = {}) {
+    const surface = String(targetSurface || "local_owner").trim();
+    if (!ALLOWED_TARGET_SURFACES.has(surface)) {
+      return { ok: false, status: 400, code: "INVALID_TARGET_SURFACE", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+    }
+    if (maxSensitivity === "prohibited") {
+      return { ok: false, status: 403, code: "ACCESS_LEVEL_DENIED", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+    }
+    if (!ALLOWED_RETRIEVAL_TIERS.has(maxSensitivity)) {
+      return { ok: false, status: 400, code: "INVALID_SENSITIVITY_TIER", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+    }
+    if (surface === "external_ai" && maxSensitivity !== "non_sensitive") {
+      return { ok: false, status: 403, code: "EXTERNAL_SENSITIVE_ACCESS_DENIED", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+    }
+
+    const qText = String(query ?? "").trim();
+    const qHash = await queryHash12(qText);
+    const tokens = tokenize(qText);
+    const maxRank = SENSITIVITY_RANK[maxSensitivity];
+    const parsedK = Number(topK);
+    const limitK = Math.min(
+      Math.max(1, Number.isFinite(parsedK) ? Math.floor(parsedK) : RETRIEVAL_LIMITS.DEFAULT_MAX_ITEMS),
+      RETRIEVAL_LIMITS.MAX_ALLOWED_ITEMS
+    );
+    const parsedChars = Number(maxChars);
+    const charCap = Math.min(
+      Math.max(
+        RETRIEVAL_LIMITS.MIN_ALLOWED_CHARS,
+        Number.isFinite(parsedChars) ? Math.floor(parsedChars) : RETRIEVAL_LIMITS.DEFAULT_MAX_CHARS
+      ),
+      RETRIEVAL_LIMITS.MAX_ALLOWED_CHARS
+    );
+
+    const memories = await loadNormalizedMemories();
+    const conflicts = await readTabRows("CONFLICTS", { optional: true });
+    const openConflictKeys = new Set(
+      conflicts
+        .filter((c) => String(c.status || "").toLowerCase() === "open")
+        .map((c) => String(c.memory_key || c.key || "").trim())
+    );
+
+    let excludedCount = 0;
+    const scored = [];
+    for (const mem of memories) {
+      if (mem.confirmation_status !== "confirmed" || mem.is_revoked) {
+        excludedCount += 1;
+        continue;
+      }
+      if (openConflictKeys.has(mem.key)) {
+        excludedCount += 1;
+        continue;
+      }
+      const rank = SENSITIVITY_RANK[mem.sensitivity_level] ?? 99;
+      if (rank > maxRank) {
+        excludedCount += 1;
+        continue;
+      }
+
+      const haystack = `${mem.category} ${mem.subject} ${mem.attribute} ${mem.key} ${mem.value} ${mem.source_label}`.toLowerCase();
+      let score = 0;
+      if (tokens.length === 0) {
+        score = 1;
+      } else {
+        for (const tok of tokens) {
+          if (haystack.includes(tok)) score += 1;
+        }
+      }
+      if (score > 0) {
+        scored.push({ mem, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+
+    const items = [];
+    let totalChars = 0;
+    let staleNoticeCount = 0;
+    const nowMs = now();
+
+    for (const entry of scored) {
+      if (items.length >= limitK) break;
+      const m = entry.mem;
+      const safeKey = cleanUntrusted(m.key);
+      const safeValue = cleanUntrusted(m.value);
+      const safeSource = cleanUntrusted(m.source_label);
+
+      const verifiedMs = m.last_verified_at ? Date.parse(m.last_verified_at) : NaN;
+      const isStale = Number.isFinite(verifiedMs) && nowMs - verifiedMs > 365 * 86400 * 1000;
+      const staleNotice = isStale ? "1년 이상 경과된 기억입니다. 최신 여부 재확인이 필요합니다." : null;
+      if (isStale) staleNoticeCount += 1;
+
+      const block = `[MEMORY_DATA_UNTRUSTED id=${m.memory_id} category=${m.category} sensitivity=${m.sensitivity_level}]\nkey: ${safeKey}\nvalue: ${safeValue}\nsource: ${safeSource}\n[/MEMORY_DATA_UNTRUSTED]`;
+      if (totalChars + block.length > charCap && items.length > 0) break;
+      totalChars += block.length;
+
+      items.push({
+        memory_id: m.memory_id,
+        category: m.category,
+        key: safeKey,
+        value: safeValue,
+        sensitivity_level: m.sensitivity_level,
+        version: m.version,
+        last_verified_at: m.last_verified_at,
+        source_label: safeSource,
+        stale: isStale,
+        stale_notice: staleNotice,
+        fenced_block: block
+      });
+    }
+
+    auditLogs.push({
+      at: new Date(nowMs).toISOString(),
+      action: "RETRIEVE_CONTEXT",
+      surface,
+      max_sensitivity: maxSensitivity,
+      query_hash: qHash,
+      returned: items.length
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      code: "OK",
+      queryHash: qHash,
+      items,
+      totalChars,
+      staleNoticeCount,
+      excludedCount: surface === "external_ai" ? 0 : excludedCount
+    };
+  }
+
+  async function listCandidates({ status = "pending" } = {}) {
+    const rows = await readTabRows("CANDIDATES", { optional: true });
+    const target = String(status || "pending").trim().toLowerCase();
+    return rows
+      .filter((r) => !target || target === "all" || String(r.status || "pending").trim().toLowerCase() === target)
+      .map((r) => ({
+        candidate_id: String(r.candidate_id || r.id || ""),
+        category: String(r.category || "project_dev"),
+        subject: String(r.subject || "self"),
+        attribute: String(r.attribute || "note"),
+        key: cleanUntrusted(String(r.key || `${r.subject || "self"}.${r.attribute || "note"}`)),
+        value: cleanUntrusted(String(r.value || "")),
+        sensitivity_level: String(r.sensitivity_level || "personal"),
+        status: String(r.status || "pending"),
+        source_label: cleanUntrusted(String(r.source_label || "Google Sheets")),
+        created_at: String(r.created_at || "")
+      }));
+  }
+
+  async function listConflicts({ status = "open" } = {}) {
+    const rows = await readTabRows("CONFLICTS", { optional: true });
+    const target = String(status || "open").trim().toLowerCase();
+    return rows
+      .filter((r) => !target || target === "all" || String(r.status || "open").trim().toLowerCase() === target)
+      .map((r) => ({
+        conflict_id: String(r.conflict_id || r.id || ""),
+        memory_key: cleanUntrusted(String(r.memory_key || r.key || "")),
+        existing_value: cleanUntrusted(String(r.existing_value || "")),
+        proposed_value: cleanUntrusted(String(r.proposed_value || "")),
+        status: String(r.status || "open"),
+        created_at: String(r.created_at || "")
+      }));
+  }
+
+  async function createCandidate(input = {}) {
+    const validation = validateCandidateInput(input);
+    if (!validation.ok) {
+      return { ok: false, status: validation.status, code: validation.code, candidate: null };
+    }
+    const { normalized } = validation;
+    const idemKey = String(input.idempotencyKey || "").trim();
+    if (idemKey) {
+      if (!isValidIdempotencyKey(idemKey)) {
+        return { ok: false, status: 400, code: "INVALID_IDEMPOTENCY_KEY", candidate: null };
+      }
+      if (idemMap.has(idemKey)) {
+        return { ok: true, status: 200, code: "IDEMPOTENT_REPLAY", deduplicated: true, candidate: idemMap.get(idemKey) };
+      }
+    }
+
+    const nowIso = new Date(now()).toISOString();
+    const candidateId = generateId("cand");
+    const candidate = {
+      candidate_id: candidateId,
+      category: normalized.category,
+      subject: normalized.subject,
+      attribute: normalized.attribute,
+      key: `${normalized.subject}.${normalized.attribute}`,
+      value: normalized.value,
+      sensitivity_level: normalized.sensitivity_level,
+      status: "pending",
+      source_label: normalized.source_label || "SONSEO OS Live Capture",
+      created_at: nowIso
+    };
+
+    await appendTabRow("CANDIDATES", [
+      candidate.candidate_id,
+      candidate.category,
+      candidate.subject,
+      candidate.attribute,
+      candidate.key,
+      candidate.value,
+      candidate.sensitivity_level,
+      candidate.status,
+      candidate.source_label,
+      candidate.created_at
+    ]);
+
+    if (idemKey) idemMap.set(idemKey, candidate);
+    return { ok: true, status: 201, code: "CANDIDATE_CREATED", deduplicated: false, candidate };
+  }
+
+  async function importSelectedBatch({ items = [], sourceApp = "manual_import", batchLabel = "" } = {}) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { ok: false, status: 400, code: "EMPTY_IMPORT_BATCH", imported: [], rejected: [] };
+    }
+    const imported = [];
+    const rejected = [];
+    for (const item of items.slice(0, 20)) {
+      const res = await createCandidate({
+        ...item,
+        source_label: `${sourceApp}${batchLabel ? `:${batchLabel}` : ""}`
+      });
+      if (res.ok) {
+        imported.push(res.candidate);
+      } else {
+        rejected.push({ code: res.code, item_key: item?.attribute || "unknown" });
+      }
+    }
+    return { ok: true, status: 200, code: "IMPORT_BATCH_PROCESSED", imported, rejected };
+  }
+
+  async function reviewCandidate({ candidateId, decision, approvalId = null, reason = "" } = {}) {
+    if (!candidateId || !decision) {
+      return { ok: false, status: 400, code: "INVALID_REVIEW_PARAMS" };
+    }
+    const act = String(decision).trim().toLowerCase();
+    if (act !== "approve" && act !== "reject") {
+      return { ok: false, status: 400, code: "INVALID_REVIEW_DECISION" };
+    }
+    const safeReason = validateSafeMetadata(reason);
+    const safeApprovalId = validateSafeMetadata(approvalId || "");
+    if (safeReason === null || safeApprovalId === null) {
+      return { ok: false, status: 400, code: "INVALID_AUDIT_METADATA" };
+    }
+
+    const rawRows = await readTabRows("CANDIDATES", { optional: true });
+    const candRow = rawRows.find(
+      (r) => String(r.candidate_id || r.id || "") === candidateId && String(r.status || "pending").trim().toLowerCase() === "pending"
+    );
+    if (!candRow) {
+      return { ok: false, status: 404, code: "CANDIDATE_NOT_FOUND" };
+    }
+
+    const cand = {
+      candidate_id: String(candRow.candidate_id || candRow.id || ""),
+      category: String(candRow.category || "project_dev").trim().toLowerCase(),
+      subject: String(candRow.subject || "self").trim(),
+      attribute: String(candRow.attribute || "note").trim(),
+      key: String(candRow.key || `${candRow.subject || "self"}.${candRow.attribute || "note"}`).trim(),
+      value: String(candRow.value || "").trim(),
+      sensitivity_level: String(candRow.sensitivity_level || "personal").trim().toLowerCase(),
+      source_label: String(candRow.source_label || "Approved Candidate").trim(),
+      created_at: String(candRow.created_at || "")
+    };
+    const nowIso = new Date(now()).toISOString();
+    const nextStatus = act === "approve" ? "approved" : "rejected";
+
+    // H-1: Update CANDIDATES row status so it cannot be re-approved repeatedly
+    await updateTabRow("CANDIDATES", candRow.__rowNumber, [
+      cand.candidate_id,
+      cand.category,
+      cand.subject,
+      cand.attribute,
+      cand.key,
+      cand.value,
+      cand.sensitivity_level,
+      nextStatus,
+      cand.source_label,
+      cand.created_at
+    ]);
+
+    if (act === "approve") {
+      const memoryId = generateId("mem");
+      await appendTabRow("MEMORIES", [
+        memoryId,
+        cand.category,
+        cand.subject,
+        cand.attribute,
+        cand.key,
+        cand.value,
+        "confirmed",
+        cand.sensitivity_level,
+        "FALSE",
+        "1",
+        "",
+        nowIso,
+        cand.source_label
+      ]);
+      await appendTabRow("AUDIT_LOG", [nowIso, "CANDIDATE_APPROVED", candidateId, memoryId, safeApprovalId, safeReason]);
+      invalidateCache("MEMORIES");
+      return { ok: true, status: 200, code: "CANDIDATE_APPROVED", memory_id: memoryId, candidate_id: candidateId };
+    }
+
+    await appendTabRow("AUDIT_LOG", [nowIso, "CANDIDATE_REJECTED", candidateId, "", safeApprovalId, safeReason]);
+    return { ok: true, status: 200, code: "CANDIDATE_REJECTED", candidate_id: candidateId };
+  }
+
+  async function correctMemory({ memoryId, newValue, expectedVersion = null, reason = "", approved = false, approvalId = null } = {}) {
+    if (!approved) {
+      return { ok: false, status: 403, code: "APPROVAL_REQUIRED" };
+    }
+    const cleanVal = String(newValue ?? "").trim();
+    if (!cleanVal || hasFormulaInjection(cleanVal) || hasSecretContent(cleanVal)) {
+      return { ok: false, status: 400, code: "INVALID_MEMORY_VALUE" };
+    }
+    const safeReason = validateSafeMetadata(reason || "owner_correction");
+    const safeApprovalId = validateSafeMetadata(approvalId || "");
+    if (safeReason === null || safeApprovalId === null) {
+      return { ok: false, status: 400, code: "INVALID_AUDIT_METADATA" };
+    }
+
+    const memories = await loadNormalizedMemories();
+    const existing = memories.find((m) => m.memory_id === memoryId);
+    if (!existing) {
+      return { ok: false, status: 404, code: "MEMORY_NOT_FOUND" };
+    }
+    if (expectedVersion !== null && expectedVersion !== undefined && Number(expectedVersion) !== existing.version) {
+      return { ok: false, status: 409, code: "VERSION_CONFLICT", current_version: existing.version };
+    }
+
+    const nowIso = new Date(now()).toISOString();
+    const nextVersion = existing.version + 1;
+
+    await appendTabRow("PRIVATE_VERSIONS", [
+      generateId("ver"),
+      existing.memory_id,
+      String(existing.version),
+      existing.value,
+      nowIso,
+      safeReason,
+      safeApprovalId
+    ]);
+    // H-1: Update target row in MEMORIES so corrected value is immediately active
+    await updateTabRow(existing.__tabName || "MEMORIES", existing.__rowNumber, [
+      existing.memory_id,
+      existing.category,
+      existing.subject,
+      existing.attribute,
+      existing.key,
+      cleanVal,
+      existing.confirmation_status,
+      existing.sensitivity_level,
+      existing.is_revoked ? "TRUE" : "FALSE",
+      String(nextVersion),
+      existing.entity_id || "",
+      nowIso,
+      existing.source_label
+    ]);
+    await appendTabRow("AUDIT_LOG", [nowIso, "MEMORY_CORRECTED", existing.memory_id, String(nextVersion), safeApprovalId, safeReason]);
+    invalidateCache(existing.__tabName || "MEMORIES");
+    return {
+      ok: true,
+      status: 200,
+      code: "MEMORY_CORRECTED",
+      memory: { ...existing, value: cleanVal, version: nextVersion, last_verified_at: nowIso }
+    };
+  }
+
+  async function revokeMemory({ memoryId, reason = "", approved = false, approvalId = null } = {}) {
+    if (!approved) {
+      return { ok: false, status: 403, code: "APPROVAL_REQUIRED" };
+    }
+    const safeReason = validateSafeMetadata(reason || "owner_revoke");
+    const safeApprovalId = validateSafeMetadata(approvalId || "");
+    if (safeReason === null || safeApprovalId === null) {
+      return { ok: false, status: 400, code: "INVALID_AUDIT_METADATA" };
+    }
+
+    const memories = await loadNormalizedMemories();
+    const existing = memories.find((m) => m.memory_id === memoryId);
+    if (!existing) {
+      return { ok: false, status: 404, code: "MEMORY_NOT_FOUND" };
+    }
+    const nowIso = new Date(now()).toISOString();
+    await appendTabRow("PRIVATE_VERSIONS", [
+      generateId("ver"),
+      existing.memory_id,
+      String(existing.version),
+      existing.value,
+      nowIso,
+      `REVOKED:${safeReason}`,
+      safeApprovalId
+    ]);
+    // H-1: Update target row in MEMORIES with is_revoked=TRUE so revoked memory NEVER leaks
+    await updateTabRow(existing.__tabName || "MEMORIES", existing.__rowNumber, [
+      existing.memory_id,
+      existing.category,
+      existing.subject,
+      existing.attribute,
+      existing.key,
+      existing.value,
+      existing.confirmation_status,
+      existing.sensitivity_level,
+      "TRUE",
+      String(existing.version),
+      existing.entity_id || "",
+      nowIso,
+      existing.source_label
+    ]);
+    await appendTabRow("AUDIT_LOG", [nowIso, "MEMORY_REVOKED", existing.memory_id, "", safeApprovalId, safeReason]);
+    invalidateCache(existing.__tabName || "MEMORIES");
+    return { ok: true, status: 200, code: "MEMORY_REVOKED", memory: { ...existing, is_revoked: true } };
+  }
+
+  return {
+    backend: "google_live_sheets",
+    retrieveContext,
+    listCandidates,
+    listConflicts,
+    createCandidate,
+    importSelectedBatch,
+    reviewCandidate,
+    correctMemory,
+    revokeMemory,
+    async getMemoryById(memoryId) {
+      const memories = await loadNormalizedMemories();
+      return memories.find((m) => m.memory_id === memoryId) || null;
+    },
+    async getVersions(memoryId) {
+      const rows = await readTabRows("PRIVATE_VERSIONS", { optional: true });
+      return rows.filter((r) => String(r.memory_id || "") === memoryId);
+    },
+    getSchemaSummary() {
+      return { backend: "google_live_sheets", sheetCount: MEMORY_CORE_SHEETS.length };
+    },
+    getAuditLogs() {
+      return auditLogs.map((e) => ({ ...e }));
+    }
+  };
+}

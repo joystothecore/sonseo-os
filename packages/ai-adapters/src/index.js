@@ -16,5 +16,6 @@ export {
   createDeterministicAdapter,
   createLocalOllamaAdapter,
   createSiwcAdapter,
+  createOpenAiAdapter,
   createAiRouter
 } from "./adapters.js";

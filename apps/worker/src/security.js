@@ -264,9 +264,14 @@ export async function verifyOwnerRequest(request, env = {}, opts = {}) {
 
   // Validate audience (mandatory in production / RS256, or whenever configured in dev)
   if (requireAccessClaims || isConfiguredValue(env.CF_ACCESS_AUD)) {
-    const expectedAud = String(env.CF_ACCESS_AUD).trim();
+    const allowedAuds = String(env.CF_ACCESS_AUD)
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => isConfiguredValue(s));
     const aud = payload.aud;
-    const audMatch = Array.isArray(aud) ? aud.includes(expectedAud) : aud === expectedAud;
+    const audMatch =
+      allowedAuds.length > 0 &&
+      (Array.isArray(aud) ? aud.some((a) => allowedAuds.includes(a)) : allowedAuds.includes(aud));
     if (!audMatch) {
       return { ok: false, status: 403, code: "AUTH_AUD_MISMATCH" };
     }

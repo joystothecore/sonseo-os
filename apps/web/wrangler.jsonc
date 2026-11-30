@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/",
+  "name": "sonseo-os-web",
+  "compatibility_date": "2026-03-01",
+  "pages_build_output_dir": "public",
+  "services": [
+    {
+      "binding": "SONSEO_API",
+      "service": "sonseo-os-worker"
+    }
+  ]
+}

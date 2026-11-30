@@ -36,7 +36,6 @@
         "APP_ENV": "production",
         "APP_ORIGIN": "https://sonseo-os-web.pages.dev",
         "AUTH_MODE": "strict",
-        "OWNER_ALLOWED_EMAIL": "REPLACE_WITH_OWNER_EMAIL",
         "AI_PROVIDER": "deterministic",
         "AI_DAILY_LIMIT": "30",
         "AI_MONTHLY_BUDGET_USD": "2",

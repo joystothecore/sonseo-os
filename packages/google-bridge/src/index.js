@@ -23,3 +23,8 @@ export {
 
 export { createSyntheticMemoryCore } from "./synthetic-memory-core.js";
 export { createSyntheticCalendarTasks } from "./synthetic-workspace.js";
+export {
+  createGoogleOAuthClient,
+  createLiveGoogleCalendarTasks,
+  createLiveGoogleMemoryCore
+} from "./live-google.js";

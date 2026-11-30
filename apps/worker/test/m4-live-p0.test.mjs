@@ -1,0 +1,113 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createWorkerApp } from "../src/app.js";
+import { signDevJwtHs256 } from "../src/security.js";
+
+const DEV_HS256 = "syn-m4-dev-signing-value-1234567890";
+const OWNER = "owner@example.test";
+
+async function makeOwnerHeaders(aud = "aud_pages_app", nowMs = Date.now()) {
+  const nowSec = Math.floor(nowMs / 1000);
+  const jwt = await signDevJwtHs256(
+    {
+      email: OWNER,
+      aud: [aud],
+      iss: "https://sonseo.cloudflareaccess.com",
+      iat: nowSec - 10,
+      exp: nowSec + 300
+    },
+    DEV_HS256
+  );
+  return {
+    "cf-access-jwt-assertion": jwt,
+    "content-type": "application/json",
+    origin: "https://sonseo-os-web.pages.dev"
+  };
+}
+
+test("M4-07 & M4-08 P0: Multi-AUD exact allowlist + CORS header on all routes + readiness checks", async () => {
+  const app = createWorkerApp();
+  const env = {
+    APP_ENV: "development",
+    APP_ORIGIN: "https://sonseo-os-web.pages.dev",
+    OWNER_ALLOWED_EMAIL: OWNER,
+    DEV_JWT_HS256_SECRET: DEV_HS256,
+    CF_ACCESS_AUD: "aud_worker_app,aud_pages_app",
+    CF_ACCESS_TEAM_DOMAIN: "sonseo.cloudflareaccess.com",
+    EXTERNAL_SEND_ENABLED: "false",
+    AI_MONTHLY_BUDGET_USD: "2"
+  };
+
+  const headers = await makeOwnerHeaders("aud_pages_app");
+  const res = await app.fetch(new Request("https://worker.test/api/m4/readiness", { headers }), env);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("access-control-allow-origin"), "https://sonseo-os-web.pages.dev");
+  const data = await res.json();
+  assert.equal(data.checks.cloudflare_access_configured, true);
+  assert.equal(data.checks.external_send_default_off, true);
+  assert.equal(data.checks.free_gemini_pii_permanently_blocked, true);
+
+  // Unknown AUD must still fail-closed 403
+  const badHeaders = await makeOwnerHeaders("aud_untrusted_other");
+  const denied = await app.fetch(new Request("https://worker.test/api/m4/readiness", { headers: badHeaders }), env);
+  assert.equal(denied.status, 403);
+});
+
+test("M4-08 P0: Atomic quota reservation enforces daily cap before OpenAI adapter invocation", async () => {
+  let openaiCalls = 0;
+  const app = createWorkerApp({
+    fetchFn: async (url, init) => {
+      if (url === "https://api.openai.com/v1/chat/completions") {
+        openaiCalls += 1;
+        const body = JSON.parse(init.body);
+        assert.equal(body.store, false, "OpenAI adapter must enforce store: false");
+        return new Response(
+          JSON.stringify({
+            model: "gpt-4o-mini",
+            choices: [{ message: { content: "합성 OpenAI 응답" } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }
+  });
+
+  const env = {
+    APP_ENV: "development",
+    OWNER_ALLOWED_EMAIL: OWNER,
+    DEV_JWT_HS256_SECRET: DEV_HS256,
+    CF_ACCESS_AUD: "aud_pages_app",
+    CF_ACCESS_TEAM_DOMAIN: "sonseo.cloudflareaccess.com",
+    EXTERNAL_SEND_ENABLED: "true",
+    AI_DAILY_LIMIT: "1",
+    AI_MONTHLY_BUDGET_USD: "2",
+    OPENAI_API_KEY: "syn-openai-test-value"
+  };
+
+  const headers = await makeOwnerHeaders("aud_pages_app");
+  const r1 = await app.fetch(
+    new Request("https://worker.test/api/ai/external", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "openai_api", prompt: "테스트", max_sensitivity: "non_sensitive" })
+    }),
+    env
+  );
+  assert.equal(r1.status, 200);
+  assert.equal(openaiCalls, 1);
+
+  const r2 = await app.fetch(
+    new Request("https://worker.test/api/ai/external", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "openai_api", prompt: "두번째", max_sensitivity: "non_sensitive" })
+    }),
+    env
+  );
+  assert.equal(r2.status, 429);
+  const d2 = await r2.json();
+  assert.equal(d2.code, "gpt_internal_limit");
+  assert.equal(openaiCalls, 1, "Second call must be blocked before reaching OpenAI");
+});

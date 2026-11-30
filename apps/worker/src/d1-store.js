@@ -377,6 +377,26 @@ export function createInMemoryOperationalStore() {
       return { ok: true, status: 200, code: "RECOVERY_UPDATED", task: structuredClone(existing) };
     },
 
+    async reserveAiQuotaAtomic({ kstDay, kstMonth, dailyLimit = 30, monthlyBudgetUsd = 2, estimatedCostUsd = 0.002, nowIso }) {
+      const parsedLimit = Number(dailyLimit);
+      const limit = Number.isFinite(parsedLimit) && parsedLimit >= 0 ? Math.min(500, Math.floor(parsedLimit)) : 30;
+      const microCost = Math.max(0, Math.round(Number(estimatedCostUsd || 0) * 1_000_000));
+      const microBudget = Math.max(0, Math.round(Number(monthlyBudgetUsd ?? 2) * 1_000_000));
+      const dayUsed = Number(this._dailyQuota?.get(kstDay) || 0);
+      if (dayUsed >= limit) {
+        return { ok: false, code: "gpt_internal_limit" };
+      }
+      const monthUsed = Number(this._monthlyQuota?.get(kstMonth) || 0);
+      if (microCost > 0 && monthUsed + microCost > microBudget) {
+        return { ok: false, code: "MONTHLY_BUDGET_EXCEEDED" };
+      }
+      if (!this._dailyQuota) this._dailyQuota = new Map();
+      if (!this._monthlyQuota) this._monthlyQuota = new Map();
+      this._dailyQuota.set(kstDay, dayUsed + 1);
+      this._monthlyQuota.set(kstMonth, monthUsed + microCost);
+      return { ok: true, code: "QUOTA_RESERVED", dayUsed: dayUsed + 1, monthSpentUsd: (monthUsed + microCost) / 1_000_000, nowIso };
+    },
+
     getAuditLogs() {
       return auditLogs.map((a) => ({ ...a }));
     }
@@ -1038,6 +1058,42 @@ export function createD1OperationalStore(db) {
           updated_at: nowIso
         }
       };
+    },
+
+    async reserveAiQuotaAtomic({ kstDay, kstMonth, dailyLimit = 30, monthlyBudgetUsd = 2, estimatedCostUsd = 0.002, nowIso }) {
+      const parsedLimit = Number(dailyLimit);
+      const limit = Number.isFinite(parsedLimit) && parsedLimit >= 0 ? Math.min(500, Math.floor(parsedLimit)) : 30;
+      const microCost = Math.max(0, Math.round(Number(estimatedCostUsd || 0) * 1_000_000));
+      const microBudget = Math.max(0, Math.round(Number(monthlyBudgetUsd ?? 2) * 1_000_000));
+
+      await db
+        .prepare("INSERT OR IGNORE INTO ai_daily_quota (kst_day, reserved_calls, updated_at) VALUES (?, 0, ?)")
+        .bind(String(kstDay), nowIso)
+        .run();
+      await db
+        .prepare("INSERT OR IGNORE INTO ai_monthly_quota (kst_month, reserved_calls, spent_micro_usd, updated_at) VALUES (?, 0, 0, ?)")
+        .bind(String(kstMonth), nowIso)
+        .run();
+
+      const dayUpd = await db
+        .prepare("UPDATE ai_daily_quota SET reserved_calls = reserved_calls + 1, updated_at = ? WHERE kst_day = ? AND reserved_calls < ?")
+        .bind(nowIso, String(kstDay), limit)
+        .run();
+      if (Number(dayUpd?.meta?.changes ?? 0) === 0) {
+        return { ok: false, code: "gpt_internal_limit" };
+      }
+
+      const monthUpd = await db
+        .prepare(
+          "UPDATE ai_monthly_quota SET reserved_calls = reserved_calls + 1, spent_micro_usd = spent_micro_usd + ?, updated_at = ? WHERE kst_month = ? AND spent_micro_usd + ? <= ?"
+        )
+        .bind(microCost, nowIso, String(kstMonth), microCost, microBudget)
+        .run();
+      if (Number(monthUpd?.meta?.changes ?? 0) === 0) {
+        return { ok: false, code: "MONTHLY_BUDGET_EXCEEDED" };
+      }
+
+      return { ok: true, code: "QUOTA_RESERVED" };
     },
 
     async recordAudit({ layer, requestId, action, decision, code, queryHash = null, nowIso }) {

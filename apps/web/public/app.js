@@ -5,7 +5,7 @@
 
 const DEFAULT_API_BASE =
   typeof window !== "undefined" && window.location.hostname.endsWith(".pages.dev")
-    ? "https://sonseo-os-worker.sonseo99.workers.dev"
+    ? ""
     : "http://127.0.0.1:8787";
 
 const state = {
