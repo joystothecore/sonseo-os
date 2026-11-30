@@ -20,5 +20,29 @@
     "AI_MONTHLY_BUDGET_USD": "2",
     "EXTERNAL_SEND_ENABLED": "false",
     "EMERGENCY_KILL_SWITCH": "false"
+  },
+  "env": {
+    "production": {
+      "name": "sonseo-os-worker",
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "sonseo-os-prod",
+          "database_id": "f37d9200-a906-486c-b2bd-d05ee8d6fa46",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "vars": {
+        "APP_ENV": "production",
+        "APP_ORIGIN": "https://sonseo-os-web.pages.dev",
+        "AUTH_MODE": "strict",
+        "OWNER_ALLOWED_EMAIL": "REPLACE_WITH_OWNER_EMAIL",
+        "AI_PROVIDER": "deterministic",
+        "AI_DAILY_LIMIT": "30",
+        "AI_MONTHLY_BUDGET_USD": "2",
+        "EXTERNAL_SEND_ENABLED": "false",
+        "EMERGENCY_KILL_SWITCH": "false"
+      }
+    }
   }
 }

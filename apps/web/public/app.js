@@ -3,8 +3,13 @@
  * Connects to Cloudflare Worker API when authenticated, with clean synthetic offline fallback.
  */
 
+const DEFAULT_API_BASE =
+  typeof window !== "undefined" && window.location.hostname.endsWith(".pages.dev")
+    ? "https://sonseo-os-worker.sonseo99.workers.dev"
+    : "http://127.0.0.1:8787";
+
 const state = {
-  apiBase: "http://127.0.0.1:8787",
+  apiBase: DEFAULT_API_BASE,
   devJwt: "", // Memory-only (never persisted to localStorage)
   liveConnected: false,
   sessionId: null,
