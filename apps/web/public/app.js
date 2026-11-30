@@ -99,7 +99,8 @@ const state = {
     incomplete_count: 0,
     completion_rate_pct: 0,
     top_abort_reasons: []
-  }
+  },
+  m5PkgHistory: []
 };
 
 function $(id) {
@@ -687,6 +688,32 @@ function renderMemoryTab() {
   }
 }
 
+function renderM5PkgHistory() {
+  const listEl = $("m5PkgHistoryList");
+  const countEl = $("m5PkgHistoryCount");
+  if (!listEl) return;
+  if (countEl) countEl.textContent = `${state.m5PkgHistory.length}건`;
+  listEl.innerHTML = "";
+  if (state.m5PkgHistory.length === 0) {
+    listEl.innerHTML = `<div class="item-row">아직 승인·전송된 Context Package 이력이 없습니다.</div>`;
+    return;
+  }
+  for (const pkg of state.m5PkgHistory.slice(0, 8)) {
+    const appName = pkg.target_app === "gemini_app" ? "Gemini 공식 앱" : "ChatGPT 공식 앱";
+    const at = pkg.approved_at ? String(pkg.approved_at).slice(0, 16).replace("T", " ") : "방금";
+    const row = document.createElement("div");
+    row.className = "timer-hist-item";
+    row.innerHTML = `
+      <div class="timer-hist-top">
+        <strong>${escapeHtml(pkg.task_title)}</strong>
+        <span class="timer-hist-badge done">${escapeHtml(appName)}</span>
+      </div>
+      <div class="slot-meta">포함: ${escapeHtml((pkg.included_fields || []).join(", ") || "없음")} · ${escapeHtml(pkg.char_count || 0)}자 · ${escapeHtml(at)}</div>
+    `;
+    listEl.appendChild(row);
+  }
+}
+
 async function reviewCandidate(candidateId, decision) {
   if (!state.liveConnected) {
     state.candidates = state.candidates.filter((c) => c.candidate_id !== candidateId);
@@ -783,11 +810,27 @@ async function syncWithBackend() {
         state.timerHistory = tHist.data.items || [];
         if (tHist.data.summary) state.timerSummary = tHist.data.summary;
       }
+      const spLatest = await apiFetch("/api/m5/shared-profile");
+      if (spLatest.ok && spLatest.data?.latest?.profile) {
+        const p = spLatest.data.latest.profile;
+        const box = $("m5ProfileSummary");
+        if (box) {
+          box.textContent =
+            `최신 승인 버전: ${p.version} (총 ${spLatest.data.version_count}회 갱신)\n` +
+            `접근 등급: ${p.access_tier} | 포함 기억: ${p.included_count}건 | 승인: ${String(p.approved_at || p.generated_at).slice(0, 16)}`;
+          box.classList.remove("hidden");
+        }
+      }
+      const pkgHist = await apiFetch("/api/m5/context-packages?limit=10");
+      if (pkgHist.ok) {
+        state.m5PkgHistory = pkgHist.data.items || [];
+      }
       renderStatus(health.data);
       renderTimetable();
       renderApprovals();
       renderRecovery();
       renderTimerHistory();
+      renderM5PkgHistory();
       renderMemoryTab();
       return true;
     }
@@ -1074,6 +1117,22 @@ function wireEvents() {
     }
 
     if (approved) {
+      if (state.liveConnected) {
+        const pkgHist = await apiFetch("/api/m5/context-packages?limit=10");
+        if (pkgHist.ok) {
+          state.m5PkgHistory = pkgHist.data.items || [];
+          renderM5PkgHistory();
+        }
+      } else {
+        state.m5PkgHistory.unshift({
+          target_app: targetApp,
+          task_title: taskTitle,
+          included_fields: [includeGoals ? "active_goals" : null, includeMemories ? "non_sensitive_memories" : null].filter(Boolean),
+          char_count: copyText.length,
+          approved_at: new Date().toISOString()
+        });
+        renderM5PkgHistory();
+      }
       try {
         await navigator.clipboard.writeText(copyText);
         showToast("승인 완료! Context Package가 클립보드에 복사되었습니다. 공식 앱에 붙여넣으세요.");
@@ -1282,6 +1341,7 @@ renderApprovals();
 renderChat();
 renderRecovery();
 renderTimerHistory();
+renderM5PkgHistory();
 renderMemoryTab();
 renderStatus(null);
 loadWeather();

@@ -1063,12 +1063,24 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
       }
 
-      // 11f. M5-01 ~ M5-05 Official AI App Context Sharing (strictly non_sensitive + owner-approved)
+      // 11f. M5-01 ~ M5-05 Official AI App Context Sharing (strictly non_sensitive + owner-approved + D1 history)
       if (pathname === "/m5/shared-profile" || pathname === "/api/m5/shared-profile") {
+        if (method === "GET") {
+          const hist =
+            typeof store.getLatestSharedProfile === "function"
+              ? await store.getLatestSharedProfile({ ownerId })
+              : { latest: null, version_count: 0 };
+          return jsonResponse({ ok: true, ...hist, request_id: requestId }, { status: 200, requestId });
+        }
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
         const nowIso = new Date(nowFn()).toISOString();
+        const prev =
+          typeof store.getLatestSharedProfile === "function"
+            ? await store.getLatestSharedProfile({ ownerId })
+            : { version_count: 0 };
+        const nextRev = Number(prev?.version_count || 0) + 1;
         const memRes = await memoryCore.retrieveContext({
           query: "",
           maxSensitivity: "non_sensitive",
@@ -1078,8 +1090,9 @@ export function createWorkerApp(deps = {}) {
         const activeGoals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId, status: "active" }) : [];
         const items = Array.isArray(memRes?.items) ? memRes.items : [];
         const profile = {
-          version: `sp_${nowIso.slice(0, 10).replace(/-/g, "")}_${items.length}`,
+          version: `sp_v${nextRev}_${nowIso.slice(0, 10).replace(/-/g, "")}`,
           generated_at: nowIso,
+          approved_at: nowIso,
           access_tier: "non_sensitive",
           included_count: items.length,
           excluded_tiers: ["personal", "sensitive_personal", "prohibited", "pending", "revoked"],
@@ -1098,6 +1111,18 @@ export function createWorkerApp(deps = {}) {
             importance: g.importance
           }))
         };
+        let savedRecord = null;
+        if (typeof store.saveSharedProfile === "function") {
+          savedRecord = await store.saveSharedProfile({
+            ownerId,
+            version: profile.version,
+            accessTier: profile.access_tier,
+            includedCount: profile.included_count,
+            profile,
+            approvedAt: nowIso,
+            nowIso
+          });
+        }
         await safeAudit(store, {
           layer: "WORKER_API",
           requestId,
@@ -1105,7 +1130,22 @@ export function createWorkerApp(deps = {}) {
           decision: "ALLOW",
           code: "OK"
         });
-        return jsonResponse({ ok: true, profile, request_id: requestId }, { status: 200, requestId });
+        return jsonResponse(
+          { ok: true, profile, record_id: savedRecord?.id || null, version_count: nextRev, request_id: requestId },
+          { status: 200, requestId }
+        );
+      }
+
+      if (pathname === "/m5/context-packages" || pathname === "/api/m5/context-packages") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const limit = Number(url.searchParams.get("limit") || 20);
+        const items =
+          typeof store.listContextPackages === "function"
+            ? await store.listContextPackages({ ownerId, limit })
+            : [];
+        return jsonResponse({ ok: true, count: items.length, items, request_id: requestId }, { status: 200, requestId });
       }
 
       if (pathname === "/m5/context-package" || pathname === "/api/m5/context-package") {
@@ -1168,7 +1208,23 @@ export function createWorkerApp(deps = {}) {
         lines.push("", "[요청]", "위 승인된 맥락만 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.");
         const copyText = lines.join("\n");
 
+        let savedPkg = null;
         if (approved) {
+          const nowIso = new Date(nowFn()).toISOString();
+          if (typeof store.saveContextPackage === "function") {
+            savedPkg = await store.saveContextPackage({
+              ownerId,
+              targetApp,
+              taskTitle,
+              accessTier: "non_sensitive",
+              includedFields,
+              excludedFields,
+              charCount: copyText.length,
+              status: "approved_ready",
+              approvedAt: nowIso,
+              nowIso
+            });
+          }
           await safeAudit(store, {
             layer: "WORKER_API",
             requestId,
@@ -1181,6 +1237,7 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse(
           {
             ok: true,
+            record_id: savedPkg?.id || null,
             status: approved ? "approved_ready" : "preview_only",
             target_app: targetApp,
             task_title: taskTitle,
