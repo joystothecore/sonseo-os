@@ -201,10 +201,104 @@ export function createInMemoryNotificationStore() {
   };
 }
 
+export function createInMemoryGoalStore() {
+  const goals = new Map();
+  return {
+    async createGoal({ ownerId, title, horizon = "long", reason, importance = "high", doneCriteria, nowIso }) {
+      const goal = {
+        id: generateId("goal"),
+        owner_id: ownerId,
+        title: String(title).slice(0, 160),
+        horizon: horizon === "short" ? "short" : "long",
+        reason: String(reason).slice(0, 400),
+        importance: ["low", "medium", "high"].includes(importance) ? importance : "high",
+        done_criteria: String(doneCriteria).slice(0, 400),
+        status: "active",
+        progress_note: "",
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      goals.set(goal.id, goal);
+      return structuredClone(goal);
+    },
+    async listGoals({ ownerId, status = null }) {
+      const out = [];
+      for (const g of goals.values()) {
+        if (g.owner_id !== ownerId) continue;
+        if (status && g.status !== status) continue;
+        out.push(structuredClone(g));
+      }
+      return out.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    },
+    async updateGoal({ goalId, ownerId, patch = {}, nowIso }) {
+      const existing = goals.get(goalId);
+      if (!existing) return { ok: false, status: 404, code: "GOAL_NOT_FOUND", goal: null };
+      if (existing.owner_id !== ownerId) return { ok: false, status: 403, code: "GOAL_FORBIDDEN", goal: null };
+      if (patch.title !== undefined && String(patch.title).trim()) existing.title = String(patch.title).trim().slice(0, 160);
+      if (patch.horizon && ["short", "long"].includes(patch.horizon)) existing.horizon = patch.horizon;
+      if (patch.reason !== undefined && String(patch.reason).trim()) existing.reason = String(patch.reason).trim().slice(0, 400);
+      if (patch.importance && ["low", "medium", "high"].includes(patch.importance)) existing.importance = patch.importance;
+      if (patch.done_criteria !== undefined && String(patch.done_criteria).trim()) {
+        existing.done_criteria = String(patch.done_criteria).trim().slice(0, 400);
+      }
+      if (patch.status && ["active", "paused", "completed", "archived"].includes(patch.status)) existing.status = patch.status;
+      if (patch.progress_note !== undefined) existing.progress_note = String(patch.progress_note).slice(0, 500);
+      existing.updated_at = nowIso;
+      return { ok: true, status: 200, code: "GOAL_UPDATED", goal: structuredClone(existing) };
+    }
+  };
+}
+
+export function createInMemoryRecoveryStore() {
+  const tasks = new Map();
+  return {
+    async saveRecoveryTask({ ownerId, title, priorityScore = 50, lastCheckpoint, firstTinyStep, steps = [], rewardHint = "", nowIso }) {
+      const task = {
+        id: generateId("rec"),
+        owner_id: ownerId,
+        title: String(title).slice(0, 160),
+        priority_score: Math.min(Math.max(1, Math.floor(Number(priorityScore) || 50)), 100),
+        last_checkpoint: String(lastCheckpoint).slice(0, 400),
+        first_tiny_step: String(firstTinyStep).slice(0, 300),
+        steps: Array.isArray(steps) ? steps.map((s) => String(s).slice(0, 200)).slice(0, 6) : [],
+        reward_hint: String(rewardHint).slice(0, 240),
+        status: "paused",
+        abort_reasons: [],
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      tasks.set(task.id, task);
+      return structuredClone(task);
+    },
+    async listRecoveryTasks({ ownerId, status = null }) {
+      const out = [];
+      for (const t of tasks.values()) {
+        if (t.owner_id !== ownerId) continue;
+        if (status && t.status !== status) continue;
+        out.push(structuredClone(t));
+      }
+      return out.sort((a, b) => b.priority_score - a.priority_score || b.updated_at.localeCompare(a.updated_at));
+    },
+    async updateRecoveryTask({ recoveryId, ownerId, patch = {}, nowIso }) {
+      const existing = tasks.get(recoveryId);
+      if (!existing) return { ok: false, status: 404, code: "RECOVERY_NOT_FOUND", task: null };
+      if (existing.owner_id !== ownerId) return { ok: false, status: 403, code: "RECOVERY_FORBIDDEN", task: null };
+      if (patch.status && ["paused", "in_progress", "completed"].includes(patch.status)) existing.status = patch.status;
+      if (patch.last_checkpoint !== undefined) existing.last_checkpoint = String(patch.last_checkpoint).slice(0, 400);
+      if (patch.first_tiny_step !== undefined) existing.first_tiny_step = String(patch.first_tiny_step).slice(0, 300);
+      if (patch.abort_reason) existing.abort_reasons.push({ reason: String(patch.abort_reason).slice(0, 200), at: nowIso });
+      existing.updated_at = nowIso;
+      return { ok: true, status: 200, code: "RECOVERY_UPDATED", task: structuredClone(existing) };
+    }
+  };
+}
+
 export function createCoreEngine({
   memoStore = createInMemoryMemoStore(),
   approvalStore = null,
   notificationStore = null,
+  goalStore = null,
+  recoveryStore = null,
   memoryCore = null,
   calendarTasks = null,
   aiRouter = null,
@@ -212,6 +306,8 @@ export function createCoreEngine({
 } = {}) {
   const approvals = approvalStore || createInMemoryApprovalStore();
   const notifications = notificationStore || createInMemoryNotificationStore();
+  const goals = goalStore || createInMemoryGoalStore();
+  const recovery = recoveryStore || createInMemoryRecoveryStore();
 
   async function saveMemo({ ownerId, content, kind = "memo", tags = [], sourceChannel = "web" }) {
     const clean = String(content ?? "").trim();
@@ -235,7 +331,7 @@ export function createCoreEngine({
   }
 
   async function createApprovalCard({ ownerId, actionType, payload, idempotencyKey = null, ttlMs = APPROVAL_TTL_MS }) {
-    const allowedActions = new Set(["calendar_create", "task_create"]);
+    const allowedActions = new Set(["calendar_create", "task_create", "memory_correct", "memory_revoke"]);
     if (!allowedActions.has(actionType)) {
       return { ok: false, status: 400, code: "UNSUPPORTED_APPROVAL_ACTION", approval: null };
     }
@@ -247,6 +343,9 @@ export function createCoreEngine({
     }
     if (actionType === "task_create" && !String(payload.title ?? "").trim()) {
       return { ok: false, status: 400, code: "EMPTY_TASK_TITLE", approval: null };
+    }
+    if ((actionType === "memory_correct" || actionType === "memory_revoke") && !String(payload.memory_id ?? "").trim()) {
+      return { ok: false, status: 400, code: "MISSING_MEMORY_ID", approval: null };
     }
     const currentMs = now();
     const nowIso = new Date(currentMs).toISOString();
@@ -298,6 +397,22 @@ export function createCoreEngine({
         ...appr.payload,
         approvalId: appr.id,
         idempotencyKey: appr.idempotency_key
+      });
+    } else if (appr.action_type === "memory_correct" && memoryCore?.correctMemory) {
+      execRes = await memoryCore.correctMemory({
+        memoryId: appr.payload.memory_id,
+        newValue: appr.payload.new_value,
+        expectedVersion: appr.payload.expected_version ?? null,
+        reason: appr.payload.reason || "approved_correction",
+        approved: true,
+        approvalId: appr.id
+      });
+    } else if (appr.action_type === "memory_revoke" && memoryCore?.revokeMemory) {
+      execRes = await memoryCore.revokeMemory({
+        memoryId: appr.payload.memory_id,
+        reason: appr.payload.reason || "approved_revocation",
+        approved: true,
+        approvalId: appr.id
       });
     } else {
       return {
@@ -421,17 +536,174 @@ export function createCoreEngine({
     return { ok: true, dispatched_count: deliveries.length, deliveries };
   }
 
-  async function buildDailyBriefing({ ownerId, dateKst = toKstDate(now()) } = {}) {
-    const events = calendarTasks ? await calendarTasks.listTodayEvents() : [];
+  // --- M3-01: Goals Management (100% deterministic, ₩0) ---
+  async function createGoal({ ownerId, title, horizon = "long", reason, importance = "high", doneCriteria }) {
+    const cleanTitle = String(title ?? "").trim();
+    const cleanReason = String(reason ?? "").trim();
+    const cleanDone = String(doneCriteria ?? "").trim();
+    if (!cleanTitle || !cleanReason || !cleanDone) {
+      return { ok: false, status: 400, code: "INCOMPLETE_GOAL_FIELDS", goal: null };
+    }
+    const goal = await goals.createGoal({
+      ownerId,
+      title: cleanTitle,
+      horizon,
+      reason: cleanReason,
+      importance,
+      doneCriteria: cleanDone,
+      nowIso: new Date(now()).toISOString()
+    });
+    return { ok: true, status: 201, code: "GOAL_CREATED", goal };
+  }
+
+  async function listGoals({ ownerId, status = null }) {
+    const stored = await goals.listGoals({ ownerId, status });
+    if (stored.length > 0 || status !== null) {
+      return { ok: true, count: stored.length, items: stored };
+    }
+    const fallback = calendarTasks ? await calendarTasks.listActiveGoals() : [];
+    return { ok: true, count: fallback.length, items: fallback };
+  }
+
+  async function updateGoal({ ownerId, goalId, patch = {} }) {
+    return goals.updateGoal({ goalId, ownerId, patch, nowIso: new Date(now()).toISOString() });
+  }
+
+  // --- M3-03: Task Prioritization, 5-Min Tiny Step Decomposition & Recovery ---
+  function decomposeTask({ title, priority = "normal", blockerReason = null }) {
+    const cleanTitle = String(title ?? "").trim();
+    if (!cleanTitle) {
+      return { ok: false, status: 400, code: "EMPTY_TASK_TITLE" };
+    }
+    const isLighter = Boolean(blockerReason && String(blockerReason).trim());
+    const firstTinyStep = isLighter
+      ? `[2분 초경량 재시작] "${cleanTitle}" 관련 화면/문서만 열고 첫 줄 제목 1개만 적어보기 (부담 0%)`
+      : `[5분 첫 행동] "${cleanTitle}"을(를) 위해 필요한 파일·메모 1개만 열고 첫 항목 1줄 시작하기`;
+    const steps = [
+      firstTinyStep,
+      `[10분 핵심 구간] "${cleanTitle}"의 가장 작은 핵심 단위 1개만 마무리하기`,
+      `[3분 정리] 진행한 지점을 한 줄 체크포인트로 남기고 보상 챙기기`
+    ];
+    const priorityScore = priority === "high" ? 90 : priority === "low" ? 30 : 60;
+    return {
+      ok: true,
+      status: 200,
+      title: cleanTitle,
+      priority,
+      priority_score: priorityScore,
+      first_tiny_step: firstTinyStep,
+      steps,
+      reward_hint: "5분 첫 행동만 끝내도 충분히 잘한 거예요! 끝나면 좋아하는 음료나 10분 휴식을 챙기세요."
+    };
+  }
+
+  async function prioritizeTasks({ ownerId }) {
     const tasks = calendarTasks ? await calendarTasks.listOpenTasks() : [];
-    const goals = calendarTasks ? await calendarTasks.listActiveGoals() : [];
+    const activeGoals = (await listGoals({ ownerId, status: "active" })).items;
+    const rank = { high: 3, normal: 2, low: 1 };
+    const sorted = [...tasks].sort((a, b) => (rank[b.priority] || 2) - (rank[a.priority] || 2));
+    const topTask = sorted[0] || null;
+    const breakdown = topTask ? decomposeTask({ title: topTask.title, priority: topTask.priority }) : null;
+    return {
+      ok: true,
+      aiCalled: false,
+      count: sorted.length,
+      tasks: sorted,
+      top_task: topTask,
+      suggested_breakdown: breakdown,
+      linked_goals_count: activeGoals.length
+    };
+  }
+
+  async function saveRecoveryCheckpoint({
+    ownerId,
+    title,
+    lastCheckpoint,
+    priority = "normal",
+    rewardHint = ""
+  }) {
+    const cleanTitle = String(title ?? "").trim();
+    const cleanCheckpoint = String(lastCheckpoint ?? "").trim();
+    if (!cleanTitle || !cleanCheckpoint) {
+      return { ok: false, status: 400, code: "INCOMPLETE_RECOVERY_FIELDS", task: null };
+    }
+    const decomposed = decomposeTask({ title: cleanTitle, priority });
+    const saved = await recovery.saveRecoveryTask({
+      ownerId,
+      title: cleanTitle,
+      priorityScore: decomposed.priority_score,
+      lastCheckpoint: cleanCheckpoint,
+      firstTinyStep: decomposed.first_tiny_step,
+      steps: decomposed.steps,
+      rewardHint: rewardHint || decomposed.reward_hint,
+      nowIso: new Date(now()).toISOString()
+    });
+    return { ok: true, status: 201, code: "RECOVERY_SAVED", task: saved };
+  }
+
+  async function recordRecoveryOutcome({ ownerId, recoveryId, outcome, abortReason = "" }) {
+    const nowIso = new Date(now()).toISOString();
+    if (outcome === "completed") {
+      const updated = await recovery.updateRecoveryTask({
+        recoveryId,
+        ownerId,
+        patch: { status: "completed" },
+        nowIso
+      });
+      return {
+        ...updated,
+        encouragement: updated.ok ? "해냈어요! 작은 첫 행동을 끝낸 것만으로도 큰 진전입니다." : null
+      };
+    }
+    if (outcome === "incomplete" || outcome === "aborted") {
+      const existingList = await recovery.listRecoveryTasks({ ownerId });
+      const target = existingList.find((t) => t.id === recoveryId);
+      const lighter = target
+        ? decomposeTask({ title: target.title, blockerReason: abortReason || "에너지 부족" }).first_tiny_step
+        : "[2분 초경량 재시작] 부담 없이 문서만 열어두고 1줄만 확인하기";
+      const updated = await recovery.updateRecoveryTask({
+        recoveryId,
+        ownerId,
+        patch: {
+          status: "paused",
+          first_tiny_step: lighter,
+          abort_reason: abortReason || "지금은 잠시 쉬어감"
+        },
+        nowIso
+      });
+      return {
+        ...updated,
+        encouragement: updated.ok
+          ? "괜찮아요! 비난 없이 이유만 기록했고, 다음엔 더 가벼운 2분 첫 행동으로 준비해 두었습니다."
+          : null
+      };
+    }
+    return { ok: false, status: 400, code: "INVALID_RECOVERY_OUTCOME", task: null };
+  }
+
+  // --- M3-02: Date-Aware Daily Briefing (Schedule + Priority Tasks + Goals + Recovery) ---
+  async function buildDailyBriefing({ ownerId, dateKst = toKstDate(now()) } = {}) {
+    const todayKst = toKstDate(now());
+    let events = [];
+    if (calendarTasks) {
+      if (dateKst === todayKst) {
+        const allToday = await calendarTasks.listTodayEvents();
+        events = allToday.filter((e) => e.dateKst === "today" || e.dateKst === todayKst);
+      } else if (typeof calendarTasks.listEventsByDate === "function") {
+        events = await calendarTasks.listEventsByDate(dateKst);
+      }
+    }
+    const prioritized = await prioritizeTasks({ ownerId });
+    const activeGoals = (await listGoals({ ownerId, status: "active" })).items;
     const recentMemos = ownerId ? await memoStore.searchMemos({ ownerId, query: "", limit: 3 }) : [];
     const pendingApprovals = ownerId ? (await listApprovalCards({ ownerId, status: "pending" })).items : [];
+    const recoveryCard = await getRecoveryCard({ ownerId });
     const focusEvent = events.find((e) => e.isFocus) || events[0] || null;
+    const topGoal = activeGoals[0] || null;
 
     const headline = focusEvent
-      ? `오늘 핵심 일정은 "${focusEvent.summary}" (${focusEvent.start}~${focusEvent.end})입니다. 한 번에 하나씩 차분히 시작해요.`
-      : "오늘 등록된 고정 일정이 없습니다. 가장 가벼운 5분 첫 행동부터 시작해 보세요.";
+      ? `${dateKst} 핵심 일정은 "${focusEvent.summary}" (${focusEvent.start}~${focusEvent.end})입니다.${topGoal ? ` 본질 목표: "${topGoal.title}"` : ""}`
+      : `${dateKst} 고정 일정이 여유롭습니다.${prioritized.top_task ? ` 가장 중요한 1가지: "${prioritized.top_task.title}"` : " 가장 가벼운 5분 첫 행동부터 시작해 보세요."}`;
 
     return {
       ok: true,
@@ -441,14 +713,28 @@ export function createCoreEngine({
       headline,
       focus_event: focusEvent,
       events,
-      tasks,
-      goals,
+      tasks: prioritized.tasks,
+      top_task: prioritized.top_task,
+      goals: activeGoals,
+      paused_recovery: recoveryCard.paused_task,
       recent_memos: recentMemos,
       pending_approvals_count: pendingApprovals.length
     };
   }
 
-  async function getRecoveryCard() {
+  async function getRecoveryCard({ ownerId = null } = {}) {
+    if (ownerId) {
+      const pausedList = await recovery.listRecoveryTasks({ ownerId, status: "paused" });
+      if (pausedList.length > 0) {
+        const top = pausedList[0];
+        return {
+          ok: true,
+          aiCalled: false,
+          paused_task: top,
+          message: `지금 부담 없이 다시 시작할 1가지: ${top.first_tiny_step}`
+        };
+      }
+    }
     const paused = calendarTasks ? await calendarTasks.getPausedTask() : null;
     if (!paused) {
       return {
@@ -847,15 +1133,113 @@ export function createCoreEngine({
     }
 
     if (intent === "briefing") {
-      const briefing = await buildDailyBriefing({ ownerId });
+      const briefing = await buildDailyBriefing({
+        ownerId,
+        dateKst: classified.dateKst || toKstDate(now())
+      });
       const eventLines = briefing.events.map((e) => `- ${e.start}~${e.end} ${e.summary}`).join("\n") || "- 일정 없음";
-      const taskLines = briefing.tasks.map((t) => `- ${t.title}`).join("\n") || "- 할 일 없음";
+      const taskLines = briefing.tasks.map((t) => `- [${t.priority}] ${t.title}`).join("\n") || "- 할 일 없음";
+      const goalLines =
+        briefing.goals.map((g) => `- ${g.title} (이유: ${g.reason})`).join("\n") || "- 등록된 활성 목표 없음";
       return {
         ok: true,
         code: "BRIEFING_OK",
         intent,
-        reply: `[아침 브리핑 · ${briefing.date_kst} · AI 미호출]\n${briefing.headline}\n\n[일정]\n${eventLines}\n\n[할 일]\n${taskLines}`,
+        reply: `[아침 브리핑 · ${briefing.date_kst} · AI 미호출]\n${briefing.headline}\n\n[일정]\n${eventLines}\n\n[핵심 할 일]\n${taskLines}\n\n[활성 목표]\n${goalLines}`,
         data: briefing,
+        aiCalled: false,
+        aiProvider: "deterministic",
+        degraded: false
+      };
+    }
+
+    if (intent === "goal_create") {
+      const parts = payload.split("|").map((s) => s.trim());
+      const created = await createGoal({
+        ownerId,
+        title: parts[0] || "",
+        reason: parts[1] || "일상 실행력 향상",
+        importance: parts[2] || "high",
+        doneCriteria: parts[3] || "핵심 마일스톤 완료 확인"
+      });
+      return {
+        ok: created.ok,
+        code: created.code,
+        intent,
+        reply: created.ok
+          ? `[목표 등록 완료 · AI 미호출] "${created.goal.title}" (이유: ${created.goal.reason}, 완료 기준: ${created.goal.done_criteria})`
+          : `[목표 등록 실패] ${created.code}`,
+        data: created.goal,
+        aiCalled: false,
+        aiProvider: "deterministic",
+        degraded: false
+      };
+    }
+
+    if (intent === "goal_list") {
+      const list = await listGoals({ ownerId, status: "active" });
+      const lines =
+        list.items
+          .map((g, idx) => `${idx + 1}. [${g.importance}] ${g.title}\n   · 시작 이유: ${g.reason}\n   · 완료 기준: ${g.done_criteria || g.doneCriteria}`)
+          .join("\n") || "- 활성 목표가 없습니다.";
+      return {
+        ok: true,
+        code: "GOAL_LIST_OK",
+        intent,
+        reply: `[활성 목표 ${list.count}건 · AI 미호출]\n${lines}`,
+        data: list,
+        aiCalled: false,
+        aiProvider: "deterministic",
+        degraded: false
+      };
+    }
+
+    if (intent === "task_decompose") {
+      const dec = decomposeTask({ title: payload });
+      return {
+        ok: dec.ok,
+        code: dec.ok ? "TASK_DECOMPOSED" : dec.code,
+        intent,
+        reply: dec.ok
+          ? `[5분 작은 행동 분해 · AI 미호출]\n1. ${dec.steps[0]}\n2. ${dec.steps[1]}\n3. ${dec.steps[2]}\n💡 ${dec.reward_hint}`
+          : "분해할 업무 제목을 입력해 주세요.",
+        data: dec,
+        aiCalled: false,
+        aiProvider: "deterministic",
+        degraded: false
+      };
+    }
+
+    if (intent === "task_prioritize") {
+      const pri = await prioritizeTasks({ ownerId });
+      const lines = pri.tasks.map((t, i) => `${i + 1}. [${t.priority}] ${t.title}`).join("\n") || "- 열린 할 일 없음";
+      return {
+        ok: true,
+        code: "TASK_PRIORITIZED",
+        intent,
+        reply: `[우선순위 정렬 · AI 미호출]\n${lines}${pri.suggested_breakdown ? `\n\n▶ 지금 5분 첫 행동: ${pri.suggested_breakdown.first_tiny_step}` : ""}`,
+        data: pri,
+        aiCalled: false,
+        aiProvider: "deterministic",
+        degraded: false
+      };
+    }
+
+    if (intent === "recovery_pause") {
+      const parts = payload.split("|").map((s) => s.trim());
+      const saved = await saveRecoveryCheckpoint({
+        ownerId,
+        title: parts[0] || "",
+        lastCheckpoint: parts[1] || "잠시 중단됨"
+      });
+      return {
+        ok: saved.ok,
+        code: saved.code,
+        intent,
+        reply: saved.ok
+          ? `[중단 지점 보존 완료 · AI 미호출] "${saved.task.title}" (${saved.task.last_checkpoint})\n다음 복귀 첫 행동: ${saved.task.first_tiny_step}`
+          : `[중단 지점 저장 실패] ${saved.code}`,
+        data: saved.task,
         aiCalled: false,
         aiProvider: "deterministic",
         degraded: false
@@ -946,7 +1330,7 @@ export function createCoreEngine({
     }
 
     if (intent === "recovery_hint") {
-      const card = await getRecoveryCard();
+      const card = await getRecoveryCard({ ownerId });
       return {
         ok: true,
         code: "RECOVERY_OK",
@@ -1090,6 +1474,13 @@ export function createCoreEngine({
     snoozeNotification,
     cancelNotification,
     dispatchDueNotifications,
+    createGoal,
+    listGoals,
+    updateGoal,
+    decomposeTask,
+    prioritizeTasks,
+    saveRecoveryCheckpoint,
+    recordRecoveryOutcome,
     buildDailyBriefing,
     getRecoveryCard,
     searchMemory,

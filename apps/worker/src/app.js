@@ -32,6 +32,11 @@ import {
 const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{3,80}$/;
 const SAFE_APPROVAL_ID_REGEX = /^appr_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_NOTIFICATION_ID_REGEX = /^ntf_[A-Za-z0-9_-]{3,80}$/;
+const SAFE_GOAL_ID_REGEX = /^goal_[A-Za-z0-9_-]{3,80}$/;
+const SAFE_RECOVERY_ID_REGEX = /^rec_[A-Za-z0-9_-]{3,80}$/;
+const SAFE_CANDIDATE_ID_REGEX = /^cand_[A-Za-z0-9_-]{3,80}$/;
+const SAFE_MEMORY_ID_REGEX = /^mem_[A-Za-z0-9_-]{3,80}$/;
+const DATE_KST_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const ALLOWED_SURFACES = new Set(["local_owner", "external_ai"]);
 
 function generateRequestId() {
@@ -124,6 +129,8 @@ export function createWorkerApp(deps = {}) {
       memoStore: store,
       approvalStore: store,
       notificationStore: store,
+      goalStore: store,
+      recoveryStore: store,
       memoryCore,
       calendarTasks: sharedCalendarTasks,
       aiRouter,
@@ -179,7 +186,7 @@ export function createWorkerApp(deps = {}) {
           {
             ok: true,
             service: "sonseo-os-worker",
-            stage: "STAGE_1_M2",
+            stage: "STAGE_1_M3",
             env: String(env.APP_ENV || "development"),
             storage: store.backend,
             guardrails: {
@@ -487,13 +494,128 @@ export function createWorkerApp(deps = {}) {
         );
       }
 
-      // 6. Deterministic Morning Briefing, Schedule, Tasks
+      // 6. Deterministic Morning Briefing (M3-02 date-aware), Schedule, Tasks
       if (pathname === "/briefing" || pathname === "/api/briefing") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
-        const briefing = await core.buildDailyBriefing({ ownerId });
+        const rawDate = url.searchParams.get("date");
+        if (rawDate && !DATE_KST_REGEX.test(rawDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const briefing = await core.buildDailyBriefing({ ownerId, dateKst: rawDate || undefined });
         return jsonResponse({ ...briefing, request_id: requestId }, { status: 200, requestId });
+      }
+
+      // 6b. M3-01 Goals CRUD: GET/POST /api/goals, PATCH /api/goals/:id
+      if (pathname === "/goals" || pathname === "/api/goals") {
+        if (method === "GET") {
+          const statusFilter = url.searchParams.get("status") || null;
+          const result = await core.listGoals({ ownerId, status: statusFilter });
+          return jsonResponse({ ...result, request_id: requestId }, { status: 200, requestId });
+        }
+        if (method === "POST") {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok) {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          const created = await core.createGoal({
+            ownerId,
+            title: parsed.data.title,
+            horizon: parsed.data.horizon || "long",
+            reason: parsed.data.reason,
+            importance: parsed.data.importance || "high",
+            doneCriteria: parsed.data.done_criteria
+          });
+          return jsonResponse({ ...created, request_id: requestId }, { status: created.status, requestId });
+        }
+        return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      const goalPatchMatch = pathname.match(/^\/(?:api\/)?goals\/([^/]+)$/);
+      if (goalPatchMatch) {
+        if (method !== "PATCH") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const goalId = goalPatchMatch[1];
+        if (!SAFE_GOAL_ID_REGEX.test(goalId)) {
+          return jsonResponse({ ok: false, code: "INVALID_GOAL_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const updated = await core.updateGoal({ ownerId, goalId, patch: parsed.data });
+        return jsonResponse({ ...updated, request_id: requestId }, { status: updated.status, requestId });
+      }
+
+      // 6c. M3-03 Task Prioritization, 5-Min Decomposition & Interruption Recovery
+      if (pathname === "/tasks/prioritized" || pathname === "/api/tasks/prioritized") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const pri = await core.prioritizeTasks({ ownerId });
+        return jsonResponse({ ...pri, request_id: requestId }, { status: 200, requestId });
+      }
+
+      if (pathname === "/tasks/decompose" || pathname === "/api/tasks/decompose") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const dec = core.decomposeTask({
+          title: parsed.data.title,
+          priority: parsed.data.priority || "normal",
+          blockerReason: parsed.data.blocker_reason ?? null
+        });
+        return jsonResponse({ ...dec, request_id: requestId }, { status: dec.status, requestId });
+      }
+
+      if (pathname === "/recovery" || pathname === "/api/recovery") {
+        if (method === "GET") {
+          const card = await core.getRecoveryCard({ ownerId });
+          return jsonResponse({ ...card, request_id: requestId }, { status: 200, requestId });
+        }
+        if (method === "POST") {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok) {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          const saved = await core.saveRecoveryCheckpoint({
+            ownerId,
+            title: parsed.data.title,
+            lastCheckpoint: parsed.data.last_checkpoint,
+            priority: parsed.data.priority || "normal",
+            rewardHint: parsed.data.reward_hint || ""
+          });
+          return jsonResponse({ ...saved, request_id: requestId }, { status: saved.status, requestId });
+        }
+        return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      const recoveryOutcomeMatch = pathname.match(/^\/(?:api\/)?recovery\/([^/]+)\/outcome$/);
+      if (recoveryOutcomeMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const recoveryId = recoveryOutcomeMatch[1];
+        if (!SAFE_RECOVERY_ID_REGEX.test(recoveryId)) {
+          return jsonResponse({ ok: false, code: "INVALID_RECOVERY_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const res = await core.recordRecoveryOutcome({
+          ownerId,
+          recoveryId,
+          outcome: String(parsed.data.outcome ?? "").trim(),
+          abortReason: String(parsed.data.abort_reason ?? "").trim()
+        });
+        return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
       }
 
       if (pathname === "/schedule" || pathname === "/api/schedule") {
@@ -714,6 +836,88 @@ export function createWorkerApp(deps = {}) {
           return jsonResponse({ ...created, request_id: requestId }, { status, requestId });
         }
         return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      // 11b. M3-04 & M3-05 Selective Memory Import: POST /api/memory/import
+      if (pathname === "/memory/import" || pathname === "/api/memory/import") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const selectedItemIds = Array.isArray(parsed.data.selected_item_ids) ? parsed.data.selected_item_ids : null;
+        const batch = parsed.data.batch || parsed.data;
+        const res = await memoryCore.importSelectedBatch(batch, { selectedItemIds });
+        return jsonResponse({ ...res, request_id: requestId }, { status: res.ok ? 200 : 400, requestId });
+      }
+
+      // 11c. M3-06 Candidate Review & Conflict Resolution: POST /api/memory/candidates/:id/review
+      const candReviewMatch = pathname.match(/^\/(?:api\/)?memory\/candidates\/([^/]+)\/review$/);
+      if (candReviewMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const candidateId = candReviewMatch[1];
+        if (!SAFE_CANDIDATE_ID_REGEX.test(candidateId)) {
+          return jsonResponse({ ok: false, code: "INVALID_CANDIDATE_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const res = await memoryCore.reviewCandidate({
+          candidateId,
+          decision: String(parsed.data.decision ?? "").trim(),
+          conflictResolution: String(parsed.data.conflict_resolution ?? "auto").trim(),
+          reason: String(parsed.data.reason ?? "").trim()
+        });
+        return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
+      }
+
+      // 11d. M3-06 List Open Conflicts: GET /api/memory/conflicts
+      if (pathname === "/memory/conflicts" || pathname === "/api/memory/conflicts") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const statusFilter = url.searchParams.get("status") || "open";
+        const conflicts = memoryCore.listConflicts({ status: statusFilter });
+        return jsonResponse({ ok: true, count: conflicts.length, conflicts, request_id: requestId }, { status: 200, requestId });
+      }
+
+      // 11e. M3-07 Approval-Gated Memory Correction & Revocation: POST /api/memory/:id/correct|revoke
+      const memMutateMatch = pathname.match(/^\/(?:api\/)?memory\/([^/]+)\/(correct|revoke)$/);
+      if (memMutateMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const memoryId = memMutateMatch[1];
+        const verb = memMutateMatch[2];
+        if (!SAFE_MEMORY_ID_REGEX.test(memoryId)) {
+          return jsonResponse({ ok: false, code: "INVALID_MEMORY_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const res =
+          verb === "correct"
+            ? await memoryCore.correctMemory({
+                memoryId,
+                newValue: parsed.data.new_value,
+                expectedVersion: parsed.data.expected_version ?? null,
+                reason: parsed.data.reason || "",
+                approved: parsed.data.approval_confirmed === true,
+                approvalId: parsed.data.approval_id || null
+              })
+            : await memoryCore.revokeMemory({
+                memoryId,
+                reason: parsed.data.reason || "",
+                approved: parsed.data.approval_confirmed === true,
+                approvalId: parsed.data.approval_id || null
+              });
+        return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
       }
 
       // 12. Usage Snapshot: GET /usage or /api/usage

@@ -8,5 +8,7 @@ export {
   createInMemoryMemoStore,
   createInMemoryApprovalStore,
   createInMemoryNotificationStore,
+  createInMemoryGoalStore,
+  createInMemoryRecoveryStore,
   createCoreEngine
 } from "./engine.js";

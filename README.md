@@ -56,17 +56,12 @@ npm run scan:secrets
 
 ## Current Status
 
-- **Stage**: `STAGE 1 · M2` (Core features & M2-07 P0 access-level/fallback guardrails implemented & verified with synthetic data)
-- **Completed in M1 (`5/5` Gate PASS)**:
-  - `M1-01`: Isolated Cloudflare Worker + local D1 operational schema & core APIs
-  - `M1-02`: Pluggable AI adapters (`deterministic`, loopback-only `local_ollama`, controlled `siwc_bridge`) + SIWC-compatible KST daily & monthly USD hard-cap usage limiter
-  - `M1-03`: 12-sheet `SONSEO_MEMORY_DB` v4 contract-compatible synthetic Memory Core retrieval & pending candidate capture (`V10.4.2-B` / `V10.4.2-E`)
-  - `M1-04`: AI-independent deterministic life-support core (`packages/core`, verified with AI hard-blocked)
-  - `M1-05` (**P0**): Cryptographic JWT auth (RS256 JWKS / dev-only HS256), Telegram webhook secret/owner gate, default-OFF external send switch, permanent Free Gemini PII block, and fail-closed error handling
-- **Implemented in M2 (`M2-01` ~ `M2-07`)**:
-  - `M2-01`: Deterministic Korean natural language intent classifier + multi-turn conversation context resolution
-  - `M2-02`: Schedule & task lookup + 1-time 10-minute approval cards with idempotency, cancellation, expiry, and Web↔Telegram sync (`update_id` deduplication)
-  - `M2-03`: Quick-capture memo & idea storage with `#hashtag` tags and keyword/tag search
-  - `M2-04`: Notification scheduling, snooze, cancel, duplicate prevention, and atomic once-only dispatch
-  - `M2-05` & `M2-06`: Approved-only (`confirmed`) memory personalization + automatic conversation candidate extraction into `CANDIDATES(pending)`
-  - `M2-07` (**P0**): Sensitivity access-level enforcement (`non_sensitive` / `personal` / `sensitive_personal` / `prohibited` denial), external personal-data block, and graceful memory search failure fallback
+- **Stage**: `STAGE 1 · M3` (Personalization, execution support, and Memory Core selective import/review/update/revoke verified with synthetic data)
+- **Completed Gates**: `M0 (6/6)` · `M1 (5/5)` · `M2 (7/7)` (`18/48 = 37.5%`)
+- **Implemented in M3 (`M3-01` ~ `M3-07`)**:
+  - `M3-01`: Goals CRUD (title, horizon, reason, importance, done criteria) + deterministic chat recall
+  - `M3-02`: Date-aware daily briefing combining schedule, prioritized tasks, active goals, and paused recovery
+  - `M3-03`: Task prioritization, 5-minute tiny-step breakdown, interruption checkpoint saving, and non-judgmental recovery outcome learning
+  - `M3-04` & `M3-05`: Selective `V10.4.2-B` import from ChatGPT/Gemini exports preserving source, timestamps, version, and sensitivity level
+  - `M3-06`: Candidate approve/reject with duplicate merging and explicit conflict resolution (`keep_existing` / `replace_with_candidate`)
+  - `M3-07`: Approval-gated memory correction (`PRIVATE_VERSIONS` snapshot + optimistic version lock) and revocation (immediate search exclusion)

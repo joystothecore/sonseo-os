@@ -80,6 +80,14 @@ export function createSyntheticCalendarTasks() {
     async listTodayEvents() {
       return structuredClone(syntheticEvents);
     },
+    async listEventsByDate(dateKst = "today") {
+      const target = String(dateKst || "today").trim();
+      const matched = syntheticEvents.filter(
+        (e) => e.dateKst === target || (target === "today" && e.dateKst === "today")
+      );
+      // If querying a specific ISO date with no exact custom events, include default synthetic baseline if it's today
+      return structuredClone(matched);
+    },
     async listOpenTasks() {
       return structuredClone(syntheticTasks);
     },

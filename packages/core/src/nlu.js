@@ -95,8 +95,23 @@ export function classifyDeterministicIntent(rawText) {
   if ((match = text.match(/^(?:\/검색|메모\s*검색)\s+(.+)$/is))) {
     return { intent: "memo_search", payload: match[1].trim() };
   }
+  if ((match = text.match(/^\/브리핑\s+(\d{4}-\d{2}-\d{2})$/i))) {
+    return { intent: "briefing", payload: "", dateKst: match[1] };
+  }
   if (/^(?:\/브리핑|오늘\s*브리핑|아침\s*브리핑)$/i.test(text)) {
     return { intent: "briefing", payload: "" };
+  }
+  if ((match = text.match(/^(?:\/목표등록|목표\s*등록\s*[:：])\s*(.+)$/is))) {
+    return { intent: "goal_create", payload: match[1].trim() };
+  }
+  if (/^(?:\/목표|\/목표목록|목표\s*목록)$/i.test(text)) {
+    return { intent: "goal_list", payload: "" };
+  }
+  if ((match = text.match(/^(?:\/분해|업무\s*분해\s*[:：])\s*(.+)$/is))) {
+    return { intent: "task_decompose", payload: match[1].trim() };
+  }
+  if ((match = text.match(/^(?:\/중단|중단\s*저장\s*[:：])\s*(.+)$/is))) {
+    return { intent: "recovery_pause", payload: match[1].trim() };
   }
   if (/^(?:\/일정|오늘\s*일정)$/i.test(text)) {
     return { intent: "schedule_list", payload: "" };
@@ -296,9 +311,21 @@ export function classifyNaturalIntent(
     return { intent: "memo_search", payload: m[1].trim() };
   }
 
-  // 8. Natural Briefing / Schedule / Task / Recovery / Memory Lookup
+  // 8. Natural Briefing / Schedule / Task / Goal / Decompose / Recovery / Memory Lookup
+  if (/(?:내일)\s*브리핑/.test(text)) {
+    return { intent: "briefing", payload: "", dateKst: toKstDate(nowMs, 1) };
+  }
   if (/(?:아침|오늘|일일)\s*브리핑/.test(text)) {
     return { intent: "briefing", payload: "" };
+  }
+  if (/(?:목표|시작\s*이유)/.test(text) && /(?:알려|보여|뭐|목록|조회|확인|회상)/.test(text)) {
+    return { intent: "goal_list", payload: "" };
+  }
+  if ((m = text.match(/^(.+?)\s*(?:쪼개줘|분해해줘|작은\s*행동으로\s*나눠줘)$/i))) {
+    return { intent: "task_decompose", payload: m[1].trim() };
+  }
+  if (/우선순위/.test(text) && /(?:알려|정리|보여|추천)/.test(text)) {
+    return { intent: "task_prioritize", payload: "" };
   }
   if (/(?:오늘|내)\s*일정/.test(text) && /(?:알려|뭐|보여|조회|확인|있어)/.test(text)) {
     return { intent: "schedule_list", payload: "" };

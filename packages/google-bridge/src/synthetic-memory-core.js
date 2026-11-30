@@ -20,6 +20,8 @@ import {
   validateCandidateInput,
   isValidIdempotencyKey,
   neutralizeUntrustedText,
+  hasFormulaInjection,
+  hasSecretContent,
   queryHash12,
   sha256Hex
 } from "./validation.js";
@@ -338,6 +340,12 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
       sensitivity_level: norm.sensitivity_level,
       fact_type: norm.fact_type,
       source: norm.source,
+      recorded_at: norm.recorded_at,
+      effective_at: norm.effective_at,
+      valid_until: norm.valid_until,
+      last_verified_at: norm.last_verified_at,
+      entity_id: norm.entity_id,
+      notes: norm.notes,
       expected_base_version: Number.isSafeInteger(expectedBaseVersion) ? expectedBaseVersion : 0,
       content_hash: contentHash.slice(0, 24),
       created_at: nowIso
@@ -609,6 +617,429 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
     return sheets.CANDIDATES.filter((c) => !status || c.status === status).map((c) => structuredClone(c));
   }
 
+  function listConflicts({ status = "open" } = {}) {
+    return sheets.CONFLICTS.filter((c) => !status || c.status === status).map((c) => structuredClone(c));
+  }
+
+  function getMemoryById(memoryId) {
+    const found = sheets.MEMORIES.find((m) => m.memory_id === memoryId);
+    return found ? structuredClone(found) : null;
+  }
+
+  function getVersions(memoryId) {
+    return sheets.PRIVATE_VERSIONS.filter((v) => v.memory_id === memoryId).map((v) => structuredClone(v));
+  }
+
+  /**
+   * M3-04 & M3-05: Selective V10.4.2-B Import from ChatGPT/Gemini exports or user docs.
+   * All selected items enter CANDIDATES(pending) ONLY; never auto-confirms.
+   */
+  async function importSelectedBatch(batch, { selectedItemIds = null } = {}) {
+    if (!batch || typeof batch !== "object" || Array.isArray(batch)) {
+      return { ok: false, code: "INVALID_IMPORT_BATCH" };
+    }
+    if (batch.schema_version !== "10.4.2-B") {
+      return { ok: false, code: "UNSUPPORTED_SCHEMA_VERSION" };
+    }
+    const jobId = String(batch.import_job_id ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{3,79}$/.test(jobId)) {
+      return { ok: false, code: "INVALID_IMPORT_JOB_ID" };
+    }
+    if (!Array.isArray(batch.items) || batch.items.length < 1 || batch.items.length > 200) {
+      return { ok: false, code: "INVALID_IMPORT_ITEMS_COUNT" };
+    }
+
+    const selectionSet =
+      Array.isArray(selectedItemIds) && selectedItemIds.length > 0
+        ? new Set(selectedItemIds.map(String))
+        : null;
+
+    const imported = [];
+    const blocked = [];
+    const skippedIds = [];
+    let deduplicatedCount = 0;
+    let conflictFlaggedCount = 0;
+
+    for (const item of batch.items) {
+      const itemId = String(item?.import_item_id ?? "").trim();
+      if (!itemId) {
+        blocked.push({ import_item_id: null, code: "MISSING_IMPORT_ITEM_ID" });
+        continue;
+      }
+      if (selectionSet && !selectionSet.has(itemId)) {
+        skippedIds.push(itemId);
+        continue;
+      }
+
+      const res = await createCandidate(item, { idempotencyKey: `${jobId}:${itemId}` });
+      if (!res.ok) {
+        blocked.push({ import_item_id: itemId, code: res.code, message: res.message });
+        continue;
+      }
+      if (res.deduplicated) {
+        deduplicatedCount += 1;
+      }
+
+      // Check against existing active confirmed memories for duplicate or value conflict (M3-06)
+      const cand = res.candidate;
+      const existing = sheets.MEMORIES.find(
+        (m) => m.key === cand.key && m.confirmation_status === "confirmed" && m.is_revoked !== true
+      );
+      let relation = "new";
+      if (existing) {
+        if (existing.value === cand.value) {
+          relation = "duplicate";
+        } else {
+          relation = "conflict";
+          const alreadyOpen = sheets.CONFLICTS.some(
+            (c) => c.candidate_id === cand.candidate_id && c.status === "open"
+          );
+          if (!alreadyOpen) {
+            const isOutdated =
+              cand.recorded_at &&
+              existing.last_verified_at &&
+              Date.parse(cand.recorded_at) < Date.parse(existing.last_verified_at);
+            sheets.CONFLICTS.push({
+              conflict_id: generateId("conf"),
+              memory_id: existing.memory_id,
+              candidate_id: cand.candidate_id,
+              key: cand.key,
+              existing_value: existing.value,
+              candidate_value: cand.value,
+              status: "open",
+              reason: isOutdated ? "outdated_import_value" : "value_mismatch",
+              created_at: new Date(now()).toISOString()
+            });
+            conflictFlaggedCount += 1;
+          }
+        }
+      }
+
+      imported.push({
+        import_item_id: itemId,
+        candidate_id: cand.candidate_id,
+        key: cand.key,
+        status: cand.status,
+        relation,
+        deduplicated: res.deduplicated
+      });
+    }
+
+    await appendAudit({
+      action: "IMPORT_BATCH",
+      decision: "ALLOW",
+      code: "IMPORT_STAGED_PENDING",
+      itemCount: imported.length
+    });
+
+    return {
+      ok: true,
+      code: "IMPORT_STAGED_PENDING",
+      import_job_id: jobId,
+      total_in_batch: batch.items.length,
+      selected_count: batch.items.length - skippedIds.length,
+      imported_count: imported.length,
+      deduplicated_count: deduplicatedCount,
+      blocked_count: blocked.length,
+      conflict_flagged_count: conflictFlaggedCount,
+      imported,
+      blocked,
+      skipped_ids: skippedIds
+    };
+  }
+
+  /**
+   * M3-05 & M3-06: Approve or reject a pending candidate with explicit duplicate/conflict resolution.
+   */
+  async function reviewCandidate({ candidateId, decision, conflictResolution = "auto", reason = "" }) {
+    const cand = sheets.CANDIDATES.find((c) => c.candidate_id === candidateId);
+    if (!cand) {
+      return { ok: false, status: 404, code: "CANDIDATE_NOT_FOUND" };
+    }
+    if (cand.status !== "pending") {
+      return { ok: false, status: 409, code: "CANDIDATE_ALREADY_REVIEWED", candidate: structuredClone(cand) };
+    }
+
+    const nowIso = new Date(now()).toISOString();
+
+    if (decision === "reject") {
+      cand.status = "rejected";
+      cand.reviewed_at = nowIso;
+      cand.review_reason = String(reason || "owner_rejected").slice(0, 200);
+      for (const c of sheets.CONFLICTS) {
+        if (c.candidate_id === candidateId && c.status === "open") {
+          c.status = "resolved_rejected";
+          c.resolved_at = nowIso;
+        }
+      }
+      await appendAudit({ action: "REVIEW_CANDIDATE", decision: "DENY", code: "CANDIDATE_REJECTED", itemCount: 1 });
+      return { ok: true, status: 200, code: "CANDIDATE_REJECTED", candidate: structuredClone(cand), memory: null };
+    }
+
+    if (decision !== "approve") {
+      return { ok: false, status: 400, code: "INVALID_REVIEW_DECISION" };
+    }
+
+    const existing = sheets.MEMORIES.find(
+      (m) => m.key === cand.key && m.confirmation_status === "confirmed" && m.is_revoked !== true
+    );
+
+    // Exact duplicate check
+    if (existing && existing.value === cand.value) {
+      cand.status = "merged_duplicate";
+      cand.reviewed_at = nowIso;
+      existing.last_verified_at = nowIso;
+      await appendAudit({ action: "REVIEW_CANDIDATE", decision: "ALLOW", code: "DUPLICATE_MERGED", itemCount: 1 });
+      return {
+        ok: true,
+        status: 200,
+        code: "DUPLICATE_MERGED",
+        candidate: structuredClone(cand),
+        memory: structuredClone(existing)
+      };
+    }
+
+    // Value conflict check -> requires explicit owner decision
+    if (existing && existing.value !== cand.value) {
+      let conflict = sheets.CONFLICTS.find(
+        (c) => c.memory_id === existing.memory_id && (c.candidate_id === cand.candidate_id || c.key === cand.key) && c.status === "open"
+      );
+      if (!conflict) {
+        conflict = {
+          conflict_id: generateId("conf"),
+          memory_id: existing.memory_id,
+          candidate_id: cand.candidate_id,
+          key: cand.key,
+          existing_value: existing.value,
+          candidate_value: cand.value,
+          status: "open",
+          reason: "value_mismatch",
+          created_at: nowIso
+        };
+        sheets.CONFLICTS.push(conflict);
+      }
+
+      if (conflictResolution === "auto") {
+        return {
+          ok: false,
+          status: 409,
+          code: "CONFLICT_RESOLUTION_REQUIRED",
+          conflict: structuredClone(conflict),
+          existing_memory: structuredClone(existing),
+          candidate: structuredClone(cand)
+        };
+      }
+
+      if (conflictResolution === "keep_existing") {
+        cand.status = "rejected_by_conflict";
+        cand.reviewed_at = nowIso;
+        conflict.status = "resolved_keep_existing";
+        conflict.resolved_at = nowIso;
+        await appendAudit({ action: "RESOLVE_CONFLICT", decision: "ALLOW", code: "CONFLICT_KEPT_EXISTING", itemCount: 1 });
+        return {
+          ok: true,
+          status: 200,
+          code: "CONFLICT_KEPT_EXISTING",
+          candidate: structuredClone(cand),
+          memory: structuredClone(existing),
+          conflict: structuredClone(conflict)
+        };
+      }
+
+      if (conflictResolution === "replace_with_candidate") {
+        const txId = generateId("tx");
+        sheets.PRIVATE_VERSIONS.push({
+          memory_id: existing.memory_id,
+          version: existing.version,
+          snapshot_json: JSON.stringify(existing),
+          tx_id: txId,
+          archived_at: nowIso
+        });
+        existing.value = cand.value;
+        existing.version = Number(existing.version || 1) + 1;
+        existing.source = cand.source ? structuredClone(cand.source) : existing.source;
+        existing.source_label = cand.source?.reference_label || existing.source_label;
+        existing.recorded_at = cand.recorded_at ?? existing.recorded_at ?? null;
+        existing.effective_at = cand.effective_at ?? existing.effective_at ?? null;
+        existing.valid_until = cand.valid_until ?? existing.valid_until ?? null;
+        existing.last_verified_at = nowIso;
+        existing.sensitivity_level = cand.sensitivity_level || existing.sensitivity_level;
+
+        cand.status = "approved";
+        cand.reviewed_at = nowIso;
+        conflict.status = "resolved_replace";
+        conflict.resolved_at = nowIso;
+
+        const valHash = await sha256Hex(`${existing.key}:${existing.value}`);
+        sheets.HISTORY.push({
+          tx_id: txId,
+          target_sheet: "MEMORIES",
+          target_id: existing.memory_id,
+          operation: "CONFLICT_REPLACE_UPDATE",
+          value_sha256: valHash,
+          created_at: nowIso
+        });
+        await appendAudit({ action: "RESOLVE_CONFLICT", decision: "ALLOW", code: "CONFLICT_REPLACED", itemCount: 1 });
+        return {
+          ok: true,
+          status: 200,
+          code: "CONFLICT_REPLACED",
+          candidate: structuredClone(cand),
+          memory: structuredClone(existing),
+          conflict: structuredClone(conflict)
+        };
+      }
+
+      return { ok: false, status: 400, code: "INVALID_CONFLICT_RESOLUTION" };
+    }
+
+    // New confirmed memory (preserving source, timestamps, version=1, sensitivity_level)
+    const txId = generateId("tx");
+    const memory = {
+      memory_id: generateId("mem"),
+      category: cand.category,
+      sub_category: cand.sub_category || "",
+      subject: cand.subject,
+      attribute: cand.attribute,
+      key: cand.key,
+      value: cand.value,
+      confirmation_status: "confirmed",
+      sensitivity_level: cand.sensitivity_level,
+      is_revoked: false,
+      version: 1,
+      entity_id: cand.entity_id || null,
+      source: cand.source ? structuredClone(cand.source) : null,
+      source_label: cand.source?.reference_label || "Owner Approved Candidate",
+      recorded_at: cand.recorded_at ?? null,
+      effective_at: cand.effective_at ?? null,
+      valid_until: cand.valid_until ?? null,
+      last_verified_at: cand.last_verified_at ?? nowIso,
+      fact_type: cand.fact_type || "user_stated_fact",
+      approved_from_candidate_id: cand.candidate_id,
+      created_at: nowIso
+    };
+    sheets.MEMORIES.push(memory);
+    cand.status = "approved";
+    cand.reviewed_at = nowIso;
+
+    const valHash = await sha256Hex(`${memory.key}:${memory.value}`);
+    sheets.HISTORY.push({
+      tx_id: txId,
+      target_sheet: "MEMORIES",
+      target_id: memory.memory_id,
+      operation: "PROMOTE_CANDIDATE_CONFIRMED",
+      value_sha256: valHash,
+      created_at: nowIso
+    });
+    await appendAudit({ action: "REVIEW_CANDIDATE", decision: "ALLOW", code: "CANDIDATE_APPROVED", itemCount: 1 });
+    return {
+      ok: true,
+      status: 200,
+      code: "CANDIDATE_APPROVED",
+      candidate: structuredClone(cand),
+      memory: structuredClone(memory)
+    };
+  }
+
+  /**
+   * M3-07: Approval-based memory correction with PRIVATE_VERSIONS snapshot & optimistic version lock.
+   */
+  async function correctMemory({ memoryId, newValue, expectedVersion = null, reason = "", approved = false, approvalId = null }) {
+    if (approved !== true) {
+      await appendAudit({ action: "CORRECT_MEMORY", decision: "DENY", code: "APPROVAL_REQUIRED" });
+      return { ok: false, status: 403, code: "APPROVAL_REQUIRED", memory: null };
+    }
+    const mem = sheets.MEMORIES.find((m) => m.memory_id === memoryId);
+    if (!mem) return { ok: false, status: 404, code: "MEMORY_NOT_FOUND", memory: null };
+    if (mem.is_revoked === true) return { ok: false, status: 409, code: "MEMORY_ALREADY_REVOKED", memory: null };
+
+    if (expectedVersion !== null && expectedVersion !== undefined && Number(expectedVersion) !== Number(mem.version)) {
+      return { ok: false, status: 409, code: "VERSION_CONFLICT", memory: structuredClone(mem) };
+    }
+
+    const cleanVal = String(newValue ?? "").trim();
+    if (!cleanVal || cleanVal.length > 4000) {
+      return { ok: false, status: 400, code: "INVALID_VALUE", memory: null };
+    }
+    if (hasFormulaInjection(cleanVal)) {
+      return { ok: false, status: 400, code: "FORMULA_INJECTION_BLOCKED", memory: null };
+    }
+    if (hasSecretContent(cleanVal)) {
+      return { ok: false, status: 400, code: "SECRET_CONTENT_BLOCKED", memory: null };
+    }
+
+    const nowIso = new Date(now()).toISOString();
+    const txId = generateId("tx");
+    sheets.PRIVATE_VERSIONS.push({
+      memory_id: mem.memory_id,
+      version: mem.version,
+      snapshot_json: JSON.stringify(mem),
+      tx_id: txId,
+      archived_at: nowIso
+    });
+
+    mem.value = cleanVal;
+    mem.version = Number(mem.version || 1) + 1;
+    mem.last_verified_at = nowIso;
+    mem.last_approval_id = approvalId || null;
+
+    const valHash = await sha256Hex(`${mem.key}:${mem.value}`);
+    sheets.HISTORY.push({
+      tx_id: txId,
+      target_sheet: "MEMORIES",
+      target_id: mem.memory_id,
+      operation: "APPROVED_CORRECTION",
+      reason: String(reason || "owner_correction").slice(0, 200),
+      value_sha256: valHash,
+      created_at: nowIso
+    });
+    await appendAudit({ action: "CORRECT_MEMORY", decision: "ALLOW", code: "MEMORY_CORRECTED", itemCount: 1 });
+    return { ok: true, status: 200, code: "MEMORY_CORRECTED", memory: structuredClone(mem) };
+  }
+
+  /**
+   * M3-07: Approval-based memory revocation (immediately excluded from all future retrieval).
+   */
+  async function revokeMemory({ memoryId, reason = "", approved = false, approvalId = null }) {
+    if (approved !== true) {
+      await appendAudit({ action: "REVOKE_MEMORY", decision: "DENY", code: "APPROVAL_REQUIRED" });
+      return { ok: false, status: 403, code: "APPROVAL_REQUIRED", memory: null };
+    }
+    const mem = sheets.MEMORIES.find((m) => m.memory_id === memoryId);
+    if (!mem) return { ok: false, status: 404, code: "MEMORY_NOT_FOUND", memory: null };
+    if (mem.is_revoked === true) {
+      return { ok: true, status: 200, code: "MEMORY_ALREADY_REVOKED", memory: structuredClone(mem) };
+    }
+
+    const nowIso = new Date(now()).toISOString();
+    const txId = generateId("tx");
+    sheets.PRIVATE_VERSIONS.push({
+      memory_id: mem.memory_id,
+      version: mem.version,
+      snapshot_json: JSON.stringify(mem),
+      tx_id: txId,
+      archived_at: nowIso
+    });
+
+    mem.is_revoked = true;
+    mem.revoked_at = nowIso;
+    mem.version = Number(mem.version || 1) + 1;
+    mem.last_approval_id = approvalId || null;
+
+    const valHash = await sha256Hex(`${mem.key}:REVOKED`);
+    sheets.HISTORY.push({
+      tx_id: txId,
+      target_sheet: "MEMORIES",
+      target_id: mem.memory_id,
+      operation: "APPROVED_REVOCATION",
+      reason: String(reason || "owner_revoked").slice(0, 200),
+      value_sha256: valHash,
+      created_at: nowIso
+    });
+    await appendAudit({ action: "REVOKE_MEMORY", decision: "ALLOW", code: "MEMORY_REVOKED", itemCount: 1 });
+    return { ok: true, status: 200, code: "MEMORY_REVOKED", memory: structuredClone(mem) };
+  }
+
   function getSchemaSummary() {
     return {
       sheetCount: MEMORY_CORE_SHEETS.length,
@@ -650,8 +1081,15 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
 
   return {
     createCandidate,
+    importSelectedBatch,
+    reviewCandidate,
+    correctMemory,
+    revokeMemory,
     retrieveContext,
     listCandidates,
+    listConflicts,
+    getMemoryById,
+    getVersions,
     getSchemaSummary,
     getAuditLogs,
     seedSyntheticConfirmedMemory
