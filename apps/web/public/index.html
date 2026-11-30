@@ -203,6 +203,31 @@
               <button id="btnInlineSkip" class="btn outline" type="button">안 했어요 (이유 기록)</button>
             </div>
           </article>
+
+          <article class="card timer-history-card">
+            <div class="card-head">
+              <div>
+                <div class="micro-label">TIMER HISTORY · 생활 피드백 누적</div>
+                <h3 style="margin:3px 0 0;font-size:14px;">마이크로타이머 사용 히스토리</h3>
+              </div>
+              <span id="timerHistoryCount" class="pill">0회</span>
+            </div>
+            <div id="timerStatsRow" class="timer-stats-row">
+              <div class="timer-stat-box">
+                <span class="micro-label">완료율</span>
+                <strong id="timerStatRate">0%</strong>
+              </div>
+              <div class="timer-stat-box">
+                <span class="micro-label">완료 / 미완료</span>
+                <strong id="timerStatSplit">0 / 0</strong>
+              </div>
+              <div class="timer-stat-box">
+                <span class="micro-label">주요 중단 이유</span>
+                <strong id="timerStatTopReason">-</strong>
+              </div>
+            </div>
+            <div id="timerHistoryList" class="stack-list"></div>
+          </article>
         </section>
 
         <!-- TAB 4: 기억 -->

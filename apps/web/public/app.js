@@ -90,7 +90,16 @@ const state = {
     }
   ],
   timerHandle: null,
-  timerRemainingSec: 300
+  timerRemainingSec: 300,
+  lastTimerDurationSec: 300,
+  timerHistory: [],
+  timerSummary: {
+    total_count: 0,
+    completed_count: 0,
+    incomplete_count: 0,
+    completion_rate_pct: 0,
+    top_abort_reasons: []
+  }
 };
 
 function $(id) {
@@ -530,6 +539,7 @@ function updateTimerDisplays() {
 
 function startTimer(seconds) {
   clearInterval(state.timerHandle);
+  state.lastTimerDurationSec = seconds;
   state.timerRemainingSec = seconds;
   updateTimerDisplays();
   state.timerHandle = setInterval(() => {
@@ -541,6 +551,97 @@ function startTimer(seconds) {
       $("recoveryModal").showModal();
     }
   }, 1000);
+}
+
+function formatDurationLabel(sec) {
+  const s = Math.max(1, Number(sec) || 300);
+  if (s >= 60) return `${Math.round(s / 60)}분`;
+  return `${s}초`;
+}
+
+function computeLocalTimerSummary(items) {
+  const total = items.length;
+  const completed = items.filter((i) => i.outcome === "completed").length;
+  const counts = Object.create(null);
+  for (const item of items) {
+    if (item.outcome === "incomplete" && item.abort_reason) {
+      counts[item.abort_reason] = (counts[item.abort_reason] || 0) + 1;
+    }
+  }
+  const top = Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([reason, count]) => ({ reason, count }));
+  return {
+    total_count: total,
+    completed_count: completed,
+    incomplete_count: total - completed,
+    completion_rate_pct: total > 0 ? Math.round((completed / total) * 100) : 0,
+    top_abort_reasons: top
+  };
+}
+
+function renderTimerHistory() {
+  const listEl = $("timerHistoryList");
+  if (!listEl) return;
+  const s = state.timerSummary || computeLocalTimerSummary(state.timerHistory);
+  $("timerHistoryCount").textContent = `${s.total_count}회`;
+  $("timerStatRate").textContent = `${s.completion_rate_pct}%`;
+  $("timerStatSplit").textContent = `${s.completed_count} / ${s.incomplete_count}`;
+  $("timerStatTopReason").textContent = s.top_abort_reasons?.[0]?.reason || "-";
+
+  listEl.innerHTML = "";
+  if (state.timerHistory.length === 0) {
+    listEl.innerHTML = `<div class="item-row">아직 타이머 기록이 없습니다. 5분(또는 3초 테스트)을 완료하면 자동으로 누적됩니다.</div>`;
+    return;
+  }
+  const energyLabel = { normal: "일반", low: "저에너지", rest: "휴식" };
+  for (const item of state.timerHistory.slice(0, 20)) {
+    const row = document.createElement("div");
+    row.className = "timer-hist-item";
+    const isDone = item.outcome === "completed";
+    const timeLabel = item.finished_at ? String(item.finished_at).slice(11, 16) : "방금";
+    row.innerHTML = `
+      <div class="timer-hist-top">
+        <strong>${escapeHtml(item.task_title || "5분 첫 행동")}</strong>
+        <span class="timer-hist-badge ${isDone ? "done" : "skip"}">${isDone ? "✓ 완료" : "↺ 미완료"}</span>
+      </div>
+      <div class="slot-meta">${escapeHtml(formatDurationLabel(item.duration_sec))} · ${escapeHtml(energyLabel[item.energy_mode] || "일반")} 모드 · ${escapeHtml(timeLabel)}</div>
+      ${!isDone && item.abort_reason ? `<div class="body-muted">이유: ${escapeHtml(item.abort_reason)}</div>` : ""}
+    `;
+    listEl.appendChild(row);
+  }
+}
+
+async function recordTimerHistoryOutcome(outcome, abortReason = null) {
+  const payload = {
+    task_title: state.recovery?.title || "5분 첫 행동",
+    duration_sec: state.lastTimerDurationSec || 300,
+    outcome,
+    abort_reason: abortReason,
+    energy_mode: state.energyMode || "normal"
+  };
+
+  if (state.liveConnected) {
+    const res = await apiFetch("/api/timer/history", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+    if (res.ok && res.data?.session) {
+      state.timerHistory.unshift(res.data.session);
+      if (res.data.summary) state.timerSummary = res.data.summary;
+      renderTimerHistory();
+      return;
+    }
+  }
+
+  state.timerHistory.unshift({
+    id: `tmr_local_${Date.now()}`,
+    ...payload,
+    finished_at: new Date().toISOString()
+  });
+  state.timerSummary = computeLocalTimerSummary(state.timerHistory);
+  renderTimerHistory();
 }
 
 function renderMemoryTab() {
@@ -677,10 +778,16 @@ async function syncWithBackend() {
       if (appr.ok) state.approvals = appr.data.items || [];
       const cands = await apiFetch("/api/memory/candidates");
       if (cands.ok) state.candidates = cands.data.candidates || [];
+      const tHist = await apiFetch("/api/timer/history?limit=30");
+      if (tHist.ok) {
+        state.timerHistory = tHist.data.items || [];
+        if (tHist.data.summary) state.timerSummary = tHist.data.summary;
+      }
       renderStatus(health.data);
       renderTimetable();
       renderApprovals();
       renderRecovery();
+      renderTimerHistory();
       renderMemoryTab();
       return true;
     }
@@ -810,8 +917,9 @@ function wireEvents() {
         body: JSON.stringify({ outcome: "completed" })
       });
     }
+    await recordTimerHistoryOutcome("completed", null);
     if ($("recoveryModal").open) $("recoveryModal").close();
-    showToast("🎉 해냈어요! 작은 첫 행동을 완료했습니다.");
+    showToast("🎉 해냈어요! 작은 첫 행동과 히스토리를 기록했습니다.");
   }
 
   $("btnRecoveryDone").addEventListener("click", completeRecovery);
@@ -843,8 +951,9 @@ function wireEvents() {
         renderRecovery();
       }
     }
+    await recordTimerHistoryOutcome("incomplete", reason);
     $("recoveryModal").close();
-    showToast("괜찮아요! 다음엔 더 가벼운 2분 첫 행동으로 준비해 두었습니다.");
+    showToast("괜찮아요! 이유를 히스토리에 기록하고 다음엔 더 가벼운 첫 행동으로 준비해 두었습니다.");
   });
 
   $("memorySearchForm").addEventListener("submit", async (e) => {
@@ -1172,6 +1281,7 @@ scrollTimetableToNow(false);
 renderApprovals();
 renderChat();
 renderRecovery();
+renderTimerHistory();
 renderMemoryTab();
 renderStatus(null);
 loadWeather();

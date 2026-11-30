@@ -155,4 +155,32 @@ test("M5-01 ~ M5-05: Shared Profile (non_sensitive only), Context Package previe
   const fb = await fbRes.json();
   assert.equal(fb.ok, true);
   assert.equal(fb.auto_sync_supported, false);
+
+  // Micro-start timer history recording & lifestyle feedback summary
+  const t1 = await app.fetch(
+    new Request("https://worker.test/api/timer/history", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ task_title: "5분 첫 행동", duration_sec: 300, outcome: "completed", energy_mode: "normal" })
+    }),
+    env
+  );
+  assert.equal(t1.status, 201);
+
+  const t2 = await app.fetch(
+    new Request("https://worker.test/api/timer/history", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ task_title: "문서 초안", duration_sec: 300, outcome: "incomplete", abort_reason: "피곤해서 집중이 안 됨", energy_mode: "low" })
+    }),
+    env
+  );
+  assert.equal(t2.status, 201);
+
+  const tList = await app.fetch(new Request("https://worker.test/api/timer/history", { headers }), env);
+  assert.equal(tList.status, 200);
+  const tData = await tList.json();
+  assert.equal(tData.items.length, 2);
+  assert.equal(tData.summary.completion_rate_pct, 50);
+  assert.equal(tData.summary.top_abort_reasons[0].reason, "피곤해서 집중이 안 됨");
 });
