@@ -465,8 +465,25 @@ export async function readSafeJsonBody(request, maxBytes = DEFAULT_MAX_BODY_BYTE
   }
 }
 
-export function jsonResponse(body, { status = 200, requestId = null } = {}) {
-  const headers = { ...SECURITY_HEADERS };
+export function buildCorsHeaders(request, env = {}) {
+  const origin = request?.headers?.get?.("origin");
+  if (!origin) return {};
+  const allowedRaw = String(env.APP_ORIGIN ?? "http://127.0.0.1:8788,http://localhost:8788")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  // Strict exact-origin allowlist only (never wildcard `*` on authenticated APIs)
+  if (!allowedRaw.includes(origin)) return {};
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-methods": "GET, POST, PATCH, OPTIONS",
+    "access-control-allow-headers": "content-type, cf-access-jwt-assertion, authorization, idempotency-key",
+    vary: "Origin"
+  };
+}
+
+export function jsonResponse(body, { status = 200, requestId = null, corsHeaders = null } = {}) {
+  const headers = { ...SECURITY_HEADERS, ...(corsHeaders || {}) };
   if (requestId) {
     headers["x-request-id"] = requestId;
   }

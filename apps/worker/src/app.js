@@ -20,6 +20,7 @@ import {
 } from "@sonseo/google-bridge";
 import { createD1OperationalStore, createInMemoryOperationalStore } from "./d1-store.js";
 import {
+  buildCorsHeaders,
   evaluateExternalSendPolicy,
   isConfiguredValue,
   jsonResponse,
@@ -172,6 +173,12 @@ export function createWorkerApp(deps = {}) {
       const url = new URL(request.url);
       pathname = url.pathname.replace(/\/+$/, "") || "/";
       method = String(request.method || "GET").toUpperCase();
+      const corsHeaders = buildCorsHeaders(request, env);
+
+      // Strict-origin CORS preflight
+      if (method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: { ...corsHeaders, "x-request-id": requestId } });
+      }
 
       const runtime = resolveRuntime(env);
       store = runtime.store;
@@ -920,7 +927,33 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
       }
 
-      // 12. Usage Snapshot: GET /usage or /api/usage
+      // 12. Usage Snapshot & M4-08 P0 Live-Data Readiness Check (no secrets/IDs exposed)
+      if (pathname === "/m4/readiness" || pathname === "/api/m4/readiness") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId, corsHeaders });
+        }
+        const budgetUsd = Number(env.AI_MONTHLY_BUDGET_USD ?? 2);
+        return jsonResponse(
+          {
+            ok: true,
+            stage: "STAGE_1_M4_PREFLIGHT",
+            checks: {
+              cloudflare_access_configured:
+                isConfiguredValue(env.CF_ACCESS_AUD) && isConfiguredValue(env.CF_ACCESS_TEAM_DOMAIN),
+              owner_email_configured: isConfiguredValue(env.OWNER_ALLOWED_EMAIL),
+              external_send_default_off: !externalSendEnabled,
+              free_gemini_pii_permanently_blocked: true,
+              openai_budget_within_hard_cap: Number.isFinite(budgetUsd) && budgetUsd <= 2,
+              live_google_memory_connected: isConfiguredValue(env.GOOGLE_MEMORY_SHEET_ID),
+              live_telegram_configured:
+                isConfiguredValue(env.TELEGRAM_WEBHOOK_SECRET) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)
+            },
+            request_id: requestId
+          },
+          { status: 200, requestId, corsHeaders }
+        );
+      }
+
       if (pathname === "/usage" || pathname === "/api/usage") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });

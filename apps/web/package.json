@@ -1,0 +1,11 @@
+{
+  "name": "@sonseo/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SONSEO OS — Cloudflare Pages Mobile-First PWA (M0-05 v2 Approved Spec)",
+  "scripts": {
+    "dev": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
