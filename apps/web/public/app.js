@@ -112,7 +112,8 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function showToast(msg) {
@@ -769,7 +770,7 @@ async function loadWeather() {
     $("weatherIcon").textContent = isRain ? "비" : isCloudy ? "흐림" : "맑음";
     $("weatherTemp").textContent = `${temp}°C`;
     const days = (data.daily?.time || []).map(
-      (d, i) => `<div class="item-row"><span>${d}</span><strong>${Math.round(data.daily.temperature_2m_min[i])}° / ${Math.round(data.daily.temperature_2m_max[i])}°</strong></div>`
+      (d, i) => `<div class="item-row"><span>${escapeHtml(d)}</span><strong>${Math.round(data.daily.temperature_2m_min[i])}° / ${Math.round(data.daily.temperature_2m_max[i])}°</strong></div>`
     );
     $("weatherDetailBody").innerHTML =
       `<div class="item-row"><span>서울 현재 기온</span><strong>${temp}°C</strong></div>` + days.join("");

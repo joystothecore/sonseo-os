@@ -45,7 +45,8 @@ test("M5-01 P0: Shared Profile persists versioned snapshots and strictly exclude
   assert.equal(d1.profile.access_tier, "non_sensitive");
   assert.equal(d1.profile.auto_sync_supported, false);
 
-  // Verify zero personal / sensitive memories leaked (synthetic fixture #3 "보리차" is personal)
+  // Verify non_sensitive memory IS included while personal/sensitive memories NEVER leak
+  assert.ok(d1.profile.included_count >= 1, "At least 1 non_sensitive memory should be included");
   const serialized = JSON.stringify(d1.profile.memories);
   assert.equal(serialized.includes("보리차"), false, "Personal memory must NEVER leak into M5 Shared Profile");
 

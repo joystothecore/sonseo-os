@@ -1104,7 +1104,7 @@ export function createWorkerApp(deps = {}) {
           topK: 10
         });
         const activeGoals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId, status: "active" }) : [];
-        const items = Array.isArray(memRes?.items) ? memRes.items : [];
+        const items = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
         const profile = {
           version: `sp_v${nextRev}_${nowIso.slice(0, 10).replace(/-/g, "")}`,
           generated_at: nowIso,
@@ -1210,7 +1210,7 @@ export function createWorkerApp(deps = {}) {
           excludedFields.push("active_goals");
         }
 
-        const memItems = Array.isArray(memRes?.items) ? memRes.items : [];
+        const memItems = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
         if (includeMemories && memItems.length > 0) {
           includedFields.push("non_sensitive_memories");
           lines.push("", "[승인된 비민감 기억]");
@@ -1306,22 +1306,7 @@ export function createWorkerApp(deps = {}) {
         );
       }
 
-      // 11g. M6-01 Session Recovery & M6-04 Operational Backup Export / Integrity Verify
-      if (pathname === "/sessions/latest" || pathname === "/api/sessions/latest") {
-        if (method !== "GET") {
-          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
-        }
-        const channel = String(url.searchParams.get("channel") || "web").trim();
-        const latest =
-          typeof store.getLatestSessionWithMessages === "function"
-            ? await store.getLatestSessionWithMessages({ ownerId, channel, limit: 30 })
-            : null;
-        return jsonResponse(
-          { ok: true, session: latest?.session || null, messages: latest?.messages || [], request_id: requestId },
-          { status: 200, requestId }
-        );
-      }
-
+      // 11g. M6-04 Operational Backup Export / Integrity Verify
       if (pathname === "/backup/export" || pathname === "/api/backup/export") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
