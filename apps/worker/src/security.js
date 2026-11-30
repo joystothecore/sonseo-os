@@ -133,6 +133,19 @@ async function verifyRs256Signature(signingInput, signatureBytes, jwk) {
   );
 }
 
+function normalizeTeamDomain(raw) {
+  let domain = String(raw ?? "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .split("/")[0]
+    .trim()
+    .toLowerCase();
+  if (domain && !domain.includes(".")) {
+    domain = `${domain}.cloudflareaccess.com`;
+  }
+  return domain;
+}
+
 async function resolveRs256Keys(env, headerKid, fetchFn) {
   if (isConfiguredValue(env.CF_ACCESS_JWKS_JSON)) {
     const parsed = JSON.parse(env.CF_ACCESS_JWKS_JSON);
@@ -141,10 +154,9 @@ async function resolveRs256Keys(env, headerKid, fetchFn) {
   }
 
   if (isConfiguredValue(env.CF_ACCESS_TEAM_DOMAIN) && typeof fetchFn === "function") {
-    const domain = String(env.CF_ACCESS_TEAM_DOMAIN).trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+    const domain = normalizeTeamDomain(env.CF_ACCESS_TEAM_DOMAIN);
     const res = await fetchFn(`https://${domain}/cdn-cgi/access/certs`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(5000)
+      redirect: "error"
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -279,9 +291,9 @@ export async function verifyOwnerRequest(request, env = {}, opts = {}) {
 
   // Validate issuer (mandatory in production / RS256, or whenever configured in dev)
   if (requireAccessClaims || isConfiguredValue(env.CF_ACCESS_TEAM_DOMAIN)) {
-    const domain = String(env.CF_ACCESS_TEAM_DOMAIN).trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+    const domain = normalizeTeamDomain(env.CF_ACCESS_TEAM_DOMAIN);
     const expectedIss = `https://${domain}`;
-    if (String(payload.iss ?? "").replace(/\/+$/, "") !== expectedIss) {
+    if (String(payload.iss ?? "").replace(/\/+$/, "").toLowerCase() !== expectedIss) {
       return { ok: false, status: 403, code: "AUTH_ISS_MISMATCH" };
     }
   }
