@@ -23,7 +23,11 @@ import {
   createLiveGoogleMemoryCore,
   createSyntheticCalendarTasks,
   createSyntheticMemoryCore,
-  sha256Hex
+  hasFormulaInjection,
+  hasSecretContent,
+  MEMORY_CATEGORY_LABELS,
+  sha256Hex,
+  SHAREABLE_LIFE_CATEGORIES
 } from "@sonseo/google-bridge";
 import { createD1OperationalStore, createInMemoryOperationalStore } from "./d1-store.js";
 import {
@@ -46,6 +50,65 @@ const SAFE_CANDIDATE_ID_REGEX = /^cand_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_MEMORY_ID_REGEX = /^mem_[A-Za-z0-9_-]{3,80}$/;
 const DATE_KST_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const ALLOWED_SURFACES = new Set(["local_owner", "external_ai"]);
+const SHAREABLE_LIFE_CATEGORY_SET = new Set(SHAREABLE_LIFE_CATEGORIES);
+
+function validateIncludeCategories(rawCategories) {
+  if (rawCategories === undefined || rawCategories === null) {
+    return { ok: true, explicit: false, categories: null };
+  }
+  if (!Array.isArray(rawCategories)) {
+    return { ok: false, status: 400, code: "INVALID_CATEGORIES" };
+  }
+  const unique = [];
+  const seen = new Set();
+  for (const raw of rawCategories) {
+    const cat = String(raw ?? "").trim().toLowerCase();
+    if (!cat) continue;
+    if (cat === "credentials") {
+      return { ok: false, status: 403, code: "CREDENTIALS_HARD_BLOCKED" };
+    }
+    if (!SHAREABLE_LIFE_CATEGORY_SET.has(cat)) {
+      return { ok: false, status: 400, code: "INVALID_CATEGORY" };
+    }
+    if (!seen.has(cat)) {
+      seen.add(cat);
+      unique.push(cat);
+    }
+  }
+  return { ok: true, explicit: true, categories: unique };
+}
+
+const CONFIRMED_MEMORY_STATUS_ALLOWLIST = new Set(["", "confirmed", "verified", "user_confirmed", "approved"]);
+const MAX_M5_CONTEXT_PACKAGE_CHARS = 6000;
+
+function safeFilterShareableMemories(items, allowedCategorySet = null) {
+  if (!Array.isArray(items)) return [];
+  return items.filter((m) => {
+    if (!m || typeof m !== "object") return false;
+    const cat = String(m.category || "").trim().toLowerCase();
+    if (cat === "credentials" || !SHAREABLE_LIFE_CATEGORY_SET.has(cat)) return false;
+    if (allowedCategorySet && !allowedCategorySet.has(cat)) return false;
+    if (m.is_revoked === true || String(m.is_revoked || "").trim().toLowerCase() === "true") return false;
+    if (String(m.sensitivity_level || "").toLowerCase() === "prohibited") return false;
+    const confStatus = String(m.confirmation_status ?? "").trim().toLowerCase();
+    if (!CONFIRMED_MEMORY_STATUS_ALLOWLIST.has(confStatus)) return false;
+    if (hasFormulaInjection(m.value) || hasFormulaInjection(m.key)) return false;
+    if (hasSecretContent(m.value) || hasSecretContent(m.key)) return false;
+    return true;
+  });
+}
+
+function groupMemoriesByCategory(items) {
+  const grouped = {};
+  for (const cat of SHAREABLE_LIFE_CATEGORIES) {
+    grouped[cat] = [];
+  }
+  for (const item of items) {
+    const cat = SHAREABLE_LIFE_CATEGORY_SET.has(item.category) ? item.category : "profile_preference";
+    grouped[cat].push(item);
+  }
+  return grouped;
+}
 
 function generateRequestId() {
   if (typeof globalThis.crypto?.randomUUID === "function") {
@@ -685,7 +748,11 @@ export function createWorkerApp(deps = {}) {
         const effectiveSurface =
           isExternalProvider && parsed.data.max_sensitivity !== undefined ? "external_ai" : "local_owner";
 
-        const sensCheck = validateSensitivityAndSurface(parsed.data.max_sensitivity ?? "personal", effectiveSurface);
+        const defaultChatSensitivity = isExternalProvider ? "non_sensitive" : "sensitive_personal";
+        const sensCheck = validateSensitivityAndSurface(
+          parsed.data.max_sensitivity ?? defaultChatSensitivity,
+          effectiveSurface
+        );
         if (!sensCheck.ok) {
           await safeAudit(store, {
             layer: "WORKER_SECURITY",
@@ -1253,6 +1320,91 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ...result, request_id: requestId }, { status: 200, requestId });
       }
 
+      // 10b. Owner Memory Browse by Category: GET /api/memory/list
+      if (pathname === "/memory/list" || pathname === "/api/memory/list") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const rawCategory = String(url.searchParams.get("category") ?? "").trim().toLowerCase();
+        if (rawCategory === "credentials") {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "MEMORY_LIST_CREDENTIALS_BLOCKED",
+            decision: "DENY",
+            code: "CREDENTIALS_HARD_BLOCKED"
+          });
+          return jsonResponse({ ok: false, code: "CREDENTIALS_HARD_BLOCKED", request_id: requestId }, { status: 403, requestId });
+        }
+        if (rawCategory && rawCategory !== "all" && !SHAREABLE_LIFE_CATEGORY_SET.has(rawCategory)) {
+          return jsonResponse({ ok: false, code: "INVALID_CATEGORY", request_id: requestId }, { status: 400, requestId });
+        }
+        const query = url.searchParams.get("q") || "";
+        const limitRaw = Number(url.searchParams.get("limit") || 200);
+        const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(1, limitRaw), 500) : 200;
+        try {
+          if (typeof memoryCore.listMemories === "function") {
+            const listed = await memoryCore.listMemories({
+              category: rawCategory && rawCategory !== "all" ? rawCategory : null,
+              query,
+              limit
+            });
+            const safeItems = safeFilterShareableMemories(listed.items || []);
+            return jsonResponse(
+              {
+                ok: true,
+                categories: listed.categories || {},
+                category_labels: MEMORY_CATEGORY_LABELS,
+                total_count: listed.total_count ?? safeItems.length,
+                count: safeItems.length,
+                items: safeItems,
+                degraded: false,
+                request_id: requestId
+              },
+              { status: 200, requestId }
+            );
+          }
+          const fallback = await core.searchMemory({
+            query,
+            maxItems: limit,
+            maxSensitivity: "sensitive_personal",
+            targetSurface: "local_owner"
+          });
+          const safeItems = safeFilterShareableMemories(
+            fallback.verified_items || [],
+            rawCategory && rawCategory !== "all" ? new Set([rawCategory]) : null
+          );
+          return jsonResponse(
+            {
+              ok: true,
+              categories: {},
+              category_labels: MEMORY_CATEGORY_LABELS,
+              total_count: safeItems.length,
+              count: safeItems.length,
+              items: safeItems,
+              degraded: Boolean(fallback.degraded),
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        } catch {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "MEMORY_LIST_FALLBACK",
+              categories: {},
+              category_labels: MEMORY_CATEGORY_LABELS,
+              total_count: 0,
+              count: 0,
+              items: [],
+              degraded: true,
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        }
+      }
+
       // 11. Synthetic Memory Core Candidate Create: GET/POST /memory/candidates
       if (pathname === "/memory/candidates" || pathname === "/api/memory/candidates") {
         if (method === "GET") {
@@ -1316,7 +1468,9 @@ export function createWorkerApp(deps = {}) {
           candidateId,
           decision: String(parsed.data.decision ?? "").trim(),
           conflictResolution: String(parsed.data.conflict_resolution ?? "auto").trim(),
-          reason: String(parsed.data.reason ?? "").trim()
+          reason: String(parsed.data.reason ?? "").trim(),
+          editedValue: parsed.data.edited_value !== undefined ? parsed.data.edited_value : null,
+          editedCategory: parsed.data.edited_category !== undefined ? parsed.data.edited_category : null
         });
         return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
       }
@@ -1351,6 +1505,7 @@ export function createWorkerApp(deps = {}) {
             ? await memoryCore.correctMemory({
                 memoryId,
                 newValue: parsed.data.new_value,
+                newCategory: parsed.data.new_category !== undefined ? parsed.data.new_category : null,
                 expectedVersion: parsed.data.expected_version ?? null,
                 reason: parsed.data.reason || "",
                 approved: parsed.data.approval_confirmed === true,
@@ -1365,7 +1520,7 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ...res, request_id: requestId }, { status: res.status || (res.ok ? 200 : 400), requestId });
       }
 
-      // 11f. M5-01 ~ M5-05 Official AI App Context Sharing (strictly non_sensitive + owner-approved + D1 history)
+      // 11f. M5-01 ~ M5-05 Official AI App Context Sharing (owner-selected life categories or non_sensitive default; secrets/credentials always hard-blocked)
       if (pathname === "/m5/shared-profile" || pathname === "/api/m5/shared-profile") {
         if (method === "GET") {
           const hist =
@@ -1377,36 +1532,97 @@ export function createWorkerApp(deps = {}) {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
+        let bodyData = {};
+        if (request.body) {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok && parsed.code !== "EMPTY_BODY") {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          bodyData = parsed.ok ? parsed.data || {} : {};
+        }
+        const catCheck = validateIncludeCategories(bodyData.include_categories);
+        if (!catCheck.ok) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "M5_SHARED_PROFILE_CATEGORY_DENY",
+            decision: "DENY",
+            code: catCheck.code
+          });
+          return jsonResponse({ ok: false, code: catCheck.code, request_id: requestId }, { status: catCheck.status, requestId });
+        }
+
         const nowIso = new Date(nowFn()).toISOString();
         const prev =
           typeof store.getLatestSharedProfile === "function"
             ? await store.getLatestSharedProfile({ ownerId })
             : { version_count: 0 };
         const nextRev = Number(prev?.version_count || 0) + 1;
-        const memRes = await memoryCore.retrieveContext({
-          query: "",
-          maxSensitivity: "non_sensitive",
-          targetSurface: "external_ai",
-          topK: 10
-        });
+
+        let rawItems = [];
+        let accessTier = "non_sensitive";
+        let excludedTiers = ["personal", "sensitive_personal", "prohibited", "credentials", "pending", "revoked"];
+        let includedCategories = ["project_dev"];
+
+        if (catCheck.explicit) {
+          accessTier = "owner_selected_categories";
+          excludedTiers = ["credentials", "passwords_accounts_secrets", "prohibited", "pending", "revoked"];
+          includedCategories = catCheck.categories;
+          if (catCheck.categories.length > 0) {
+            if (typeof memoryCore.listMemories === "function") {
+              const listed = await memoryCore.listMemories({
+                categories: catCheck.categories,
+                excludeOpenConflicts: true,
+                excludeStale: true,
+                limit: 200
+              });
+              rawItems = Array.isArray(listed?.items) ? listed.items : [];
+            } else {
+              const memRes = await memoryCore.retrieveContext({
+                query: "",
+                maxSensitivity: "sensitive_personal",
+                targetSurface: "local_owner",
+                topK: 30
+              });
+              rawItems = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
+            }
+          }
+        } else {
+          const memRes = await memoryCore.retrieveContext({
+            query: "",
+            maxSensitivity: "non_sensitive",
+            targetSurface: "external_ai",
+            topK: 10
+          });
+          rawItems = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
+        }
+
+        const items = safeFilterShareableMemories(
+          rawItems,
+          catCheck.explicit ? new Set(catCheck.categories) : null
+        );
         const activeGoals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId, status: "active" }) : [];
-        const items = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
+        const compactMemories = items.map((m) => ({
+          memory_id: m.memory_id,
+          category: m.category,
+          category_label: MEMORY_CATEGORY_LABELS[m.category] || m.category,
+          key: m.key,
+          value: m.value,
+          version: m.version
+        }));
         const profile = {
           version: `sp_v${nextRev}_${nowIso.slice(0, 10).replace(/-/g, "")}`,
           generated_at: nowIso,
           approved_at: nowIso,
-          access_tier: "non_sensitive",
-          included_count: items.length,
-          excluded_tiers: ["personal", "sensitive_personal", "prohibited", "pending", "revoked"],
+          access_tier: accessTier,
+          included_categories: includedCategories,
+          included_count: compactMemories.length,
+          excluded_tiers: excludedTiers,
           auto_sync_supported: false,
-          sync_policy: "공식 ChatGPT·Gemini 앱의 자체 메모리 직접 수정/자동 동기화는 미지원이며, 소유자가 승인한 최소 Context Package를 수동 전달합니다.",
-          memories: items.map((m) => ({
-            memory_id: m.memory_id,
-            category: m.category,
-            key: m.key,
-            value: m.value,
-            version: m.version
-          })),
+          sync_policy:
+            "공식 ChatGPT·Gemini 앱의 자체 메모리 직접 수정/자동 동기화는 미지원이며, 소유자가 선택한 카테고리의 승인 기억을 비밀번호·계좌번호·카드번호·API키 자동 차단 후 수동 전달합니다.",
+          memories: compactMemories,
+          memories_by_category: groupMemoriesByCategory(compactMemories),
           goals: activeGoals.slice(0, 3).map((g) => ({
             id: g.id,
             title: g.title,
@@ -1462,28 +1678,76 @@ export function createWorkerApp(deps = {}) {
         if (targetApp !== "chatgpt_app" && targetApp !== "gemini_app") {
           return jsonResponse({ ok: false, code: "INVALID_TARGET_APP", request_id: requestId }, { status: 400, requestId });
         }
+        const catCheck = validateIncludeCategories(parsed.data.include_categories);
+        if (!catCheck.ok) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "M5_CONTEXT_PACKAGE_CATEGORY_DENY",
+            decision: "DENY",
+            code: catCheck.code
+          });
+          return jsonResponse({ ok: false, code: catCheck.code, request_id: requestId }, { status: catCheck.status, requestId });
+        }
+
         const taskTitle = String(parsed.data.task_title || "오늘의 작업 이어가기").trim().slice(0, 140);
         const includeGoals = parsed.data.include_goals !== false;
         const includeMemories = parsed.data.include_memories !== false;
         const approved = parsed.data.approved === true;
 
-        const memRes = includeMemories
-          ? await memoryCore.retrieveContext({
-              query: taskTitle,
-              maxSensitivity: "non_sensitive",
-              targetSurface: "external_ai",
-              topK: 5
-            })
-          : { items: [] };
+        let rawMemItems = [];
+        let accessTier = "non_sensitive";
+        let excludedFields = ["personal", "sensitive_personal", "prohibited", "credentials", "pending_candidates", "revoked_memories"];
+        let includedCategories = ["project_dev"];
+
+        if (catCheck.explicit) {
+          accessTier = "owner_selected_categories";
+          excludedFields = ["credentials", "passwords_accounts_secrets", "prohibited", "pending_candidates", "revoked_memories"];
+          includedCategories = catCheck.categories;
+          if (includeMemories && catCheck.categories.length > 0) {
+            if (typeof memoryCore.listMemories === "function") {
+              const listed = await memoryCore.listMemories({
+                categories: catCheck.categories,
+                excludeOpenConflicts: true,
+                excludeStale: true,
+                limit: 200
+              });
+              rawMemItems = Array.isArray(listed?.items) ? listed.items : [];
+            } else {
+              const memRes = await memoryCore.retrieveContext({
+                query: taskTitle,
+                maxSensitivity: "sensitive_personal",
+                targetSurface: "local_owner",
+                topK: 25
+              });
+              rawMemItems = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
+            }
+          }
+        } else if (includeMemories) {
+          const memRes = await memoryCore.retrieveContext({
+            query: taskTitle,
+            maxSensitivity: "non_sensitive",
+            targetSurface: "external_ai",
+            topK: 5
+          });
+          rawMemItems = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
+        }
+
+        const memItems = safeFilterShareableMemories(
+          rawMemItems,
+          catCheck.explicit ? new Set(catCheck.categories) : null
+        ).slice(0, catCheck.explicit ? 40 : 5);
+
         const activeGoals =
           includeGoals && typeof store.listGoals === "function" ? await store.listGoals({ ownerId, status: "active" }) : [];
 
         const includedFields = [];
-        const excludedFields = ["personal", "sensitive_personal", "prohibited", "credentials", "pending_candidates", "revoked_memories"];
         const lines = [
           `[SONSEO OS · Context Package (${targetApp === "chatgpt_app" ? "ChatGPT 공식 앱" : "Gemini 공식 앱"})]`,
           `- 작업 주제: ${taskTitle}`,
-          `- 허용 접근 등급: non_sensitive 전용 (민감·개인·미승인·철회 기억 제외)`
+          catCheck.explicit
+            ? `- 포함 카테고리: ${includedCategories.map((c) => MEMORY_CATEGORY_LABELS[c] || c).join(", ") || "없음"} (비밀번호·계좌번호·카드번호·API키·미승인·철회 기억 자동 차단)`
+            : `- 허용 접근 등급: non_sensitive 전용 (민감·개인·미승인·철회 기억 제외)`
         ];
 
         if (includeGoals && activeGoals.length > 0) {
@@ -1496,19 +1760,27 @@ export function createWorkerApp(deps = {}) {
           excludedFields.push("active_goals");
         }
 
-        const memItems = Array.isArray(memRes?.items) ? memRes.items : Array.isArray(memRes?.verified_items) ? memRes.verified_items : [];
         if (includeMemories && memItems.length > 0) {
-          includedFields.push("non_sensitive_memories");
-          lines.push("", "[승인된 비민감 기억]");
-          for (const m of memItems) {
-            lines.push(`- [${m.category}] ${m.value}`);
+          includedFields.push(catCheck.explicit ? "owner_selected_memories" : "non_sensitive_memories");
+          lines.push("", catCheck.explicit ? "[카테고리별 승인 기억]" : "[승인된 비민감 기억]");
+          const grouped = groupMemoriesByCategory(memItems);
+          for (const cat of SHAREABLE_LIFE_CATEGORIES) {
+            const catList = grouped[cat] || [];
+            if (catList.length === 0) continue;
+            lines.push(`### ${MEMORY_CATEGORY_LABELS[cat] || cat}`);
+            for (const m of catList) {
+              lines.push(`- ${m.value}`);
+            }
           }
         } else {
-          excludedFields.push("non_sensitive_memories");
+          excludedFields.push(catCheck.explicit ? "owner_selected_memories" : "non_sensitive_memories");
         }
 
-        lines.push("", "[요청]", "위 승인된 맥락만 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.");
-        const copyText = lines.join("\n");
+        lines.push("", "[요청]", "위 승인된 카테고리별 맥락을 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.");
+        let copyText = lines.join("\n");
+        if (copyText.length > MAX_M5_CONTEXT_PACKAGE_CHARS) {
+          copyText = `${copyText.slice(0, MAX_M5_CONTEXT_PACKAGE_CHARS - 32)}\n... (최대 길이 제한으로 일부 생략됨)`;
+        }
 
         let savedPkg = null;
         if (approved) {
@@ -1518,7 +1790,7 @@ export function createWorkerApp(deps = {}) {
               ownerId,
               targetApp,
               taskTitle,
-              accessTier: "non_sensitive",
+              accessTier,
               includedFields,
               excludedFields,
               charCount: copyText.length,
@@ -1543,7 +1815,8 @@ export function createWorkerApp(deps = {}) {
             status: approved ? "approved_ready" : "preview_only",
             target_app: targetApp,
             task_title: taskTitle,
-            access_tier: "non_sensitive",
+            access_tier: accessTier,
+            included_categories: includedCategories,
             included_fields: includedFields,
             excluded_fields: excludedFields,
             char_count: copyText.length,

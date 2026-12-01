@@ -8,6 +8,7 @@
 import {
   MEMORY_CORE_SHEETS,
   MEMORY_CATEGORIES,
+  SHAREABLE_LIFE_CATEGORIES,
   CATEGORY_DEFAULT_SENSITIVITY,
   PROHIBITED_CATEGORIES,
   SENSITIVITY_RANK,
@@ -613,6 +614,85 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
     };
   }
 
+  function listMemories({
+    category = null,
+    categories: allowedCategories = null,
+    query = "",
+    limit = 200,
+    excludeOpenConflicts = false,
+    excludeStale = false
+  } = {}) {
+    const catFilter = category && category !== "all" ? String(category).trim().toLowerCase() : null;
+    if (catFilter && !SHAREABLE_LIFE_CATEGORIES.includes(catFilter)) {
+      return { ok: false, status: 400, code: "INVALID_CATEGORY", categories: {}, total_count: 0, items: [] };
+    }
+    const allowedCatSet = Array.isArray(allowedCategories)
+      ? new Set(allowedCategories.map((c) => String(c || "").trim().toLowerCase()).filter(Boolean))
+      : null;
+    const openConflictMemoryIds = excludeOpenConflicts
+      ? new Set(
+          sheets.CONFLICTS.filter((c) => c.status === "open")
+            .flatMap((c) => [c.memory_id, c.key])
+            .filter(Boolean)
+        )
+      : null;
+
+    const qText = String(query ?? "").trim().toLowerCase();
+    const safeLimit = Math.min(Math.max(1, Math.floor(Number(limit) || 200)), 500);
+    const nowMs = now();
+    const staleThresholdMs = RETRIEVAL_LIMITS.STALE_DAYS * 86400_000;
+    const categories = Object.create(null);
+    for (const c of SHAREABLE_LIFE_CATEGORIES) categories[c] = 0;
+
+    const active = [];
+    for (const m of sheets.MEMORIES) {
+      if (m.confirmation_status !== "confirmed" || m.is_revoked === true) continue;
+      if (!SHAREABLE_LIFE_CATEGORIES.includes(m.category)) continue;
+      if (m.sensitivity_level === "prohibited") continue;
+      if (hasFormulaInjection(m.value) || hasSecretContent(m.value) || hasFormulaInjection(m.key) || hasSecretContent(m.key)) {
+        continue;
+      }
+      if (openConflictMemoryIds && (openConflictMemoryIds.has(m.memory_id) || openConflictMemoryIds.has(m.key))) {
+        continue;
+      }
+      const verifiedMs = Date.parse(m.last_verified_at || "");
+      const isStale = Number.isFinite(verifiedMs) && nowMs - verifiedMs > staleThresholdMs;
+      if (excludeStale && isStale) continue;
+      categories[m.category] = (categories[m.category] || 0) + 1;
+      active.push({ ...m, stale: isStale });
+    }
+
+    const items = [];
+    for (const m of active) {
+      if (catFilter && m.category !== catFilter) continue;
+      if (allowedCatSet && !allowedCatSet.has(m.category)) continue;
+      if (qText) {
+        const hay = `${m.category} ${m.subject} ${m.attribute} ${m.key} ${m.value} ${m.source_label || ""}`.toLowerCase();
+        if (!hay.includes(qText)) continue;
+      }
+      items.push({
+        memory_id: m.memory_id,
+        category: m.category,
+        key: neutralizeUntrustedText(m.key).text,
+        value: neutralizeUntrustedText(m.value).text,
+        sensitivity_level: m.sensitivity_level,
+        version: m.version,
+        stale: m.stale,
+        last_verified_at: m.last_verified_at,
+        source_label: neutralizeUntrustedText(m.source_label || "Memory Core").text
+      });
+    }
+    return {
+      ok: true,
+      status: 200,
+      code: "OK",
+      categories,
+      total_count: active.length,
+      count: Math.min(items.length, safeLimit),
+      items: items.slice(0, safeLimit)
+    };
+  }
+
   function listCandidates({ status = "pending" } = {}) {
     return sheets.CANDIDATES.filter((c) => !status || c.status === status).map((c) => structuredClone(c));
   }
@@ -751,7 +831,14 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
   /**
    * M3-05 & M3-06: Approve or reject a pending candidate with explicit duplicate/conflict resolution.
    */
-  async function reviewCandidate({ candidateId, decision, conflictResolution = "auto", reason = "" }) {
+  async function reviewCandidate({
+    candidateId,
+    decision,
+    conflictResolution = "auto",
+    reason = "",
+    editedValue = null,
+    editedCategory = null
+  }) {
     const cand = sheets.CANDIDATES.find((c) => c.candidate_id === candidateId);
     if (!cand) {
       return { ok: false, status: 404, code: "CANDIDATE_NOT_FOUND" };
@@ -780,12 +867,63 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
       return { ok: false, status: 400, code: "INVALID_REVIEW_DECISION" };
     }
 
+    const origCategory = String(cand.category || "").trim().toLowerCase();
+    const origSens = String(cand.sensitivity_level || "").trim().toLowerCase();
+    if (origSens === "prohibited" || PROHIBITED_CATEGORIES.has(origCategory)) {
+      return { ok: false, status: 400, code: "CREDENTIALS_HARD_BLOCKED" };
+    }
+
+    let nextCategory = origCategory;
+    let categoryChanged = false;
+    if (editedCategory !== null && editedCategory !== undefined && String(editedCategory).trim() !== "") {
+      const cat = String(editedCategory).trim().toLowerCase();
+      if (PROHIBITED_CATEGORIES.has(cat)) {
+        return { ok: false, status: 400, code: "CREDENTIALS_HARD_BLOCKED" };
+      }
+      if (!SHAREABLE_LIFE_CATEGORIES.includes(cat)) {
+        return { ok: false, status: 400, code: "INVALID_CATEGORY" };
+      }
+      categoryChanged = cat !== origCategory;
+      nextCategory = cat;
+    }
+    if (!SHAREABLE_LIFE_CATEGORIES.includes(nextCategory)) {
+      return { ok: false, status: 400, code: "INVALID_CATEGORY" };
+    }
+
+    let nextValue = String(cand.value ?? "").trim();
+    if (editedValue !== null && editedValue !== undefined) {
+      const cleanEdit = String(editedValue).trim();
+      if (!cleanEdit || cleanEdit.length > 4000) {
+        return { ok: false, status: 400, code: "INVALID_VALUE" };
+      }
+      if (hasFormulaInjection(cleanEdit)) {
+        return { ok: false, status: 400, code: "FORMULA_INJECTION_BLOCKED" };
+      }
+      if (hasSecretContent(cleanEdit)) {
+        return { ok: false, status: 400, code: "SECRET_CONTENT_BLOCKED" };
+      }
+      nextValue = cleanEdit;
+    }
+    if (!nextValue || hasFormulaInjection(nextValue) || hasFormulaInjection(cand.key)) {
+      return { ok: false, status: 400, code: "FORMULA_INJECTION_BLOCKED" };
+    }
+    if (hasSecretContent(nextValue) || hasSecretContent(cand.key)) {
+      return { ok: false, status: 400, code: "SECRET_CONTENT_BLOCKED" };
+    }
+
+    const nextSensitivity = categoryChanged
+      ? CATEGORY_DEFAULT_SENSITIVITY[nextCategory] || cand.sensitivity_level
+      : cand.sensitivity_level || CATEGORY_DEFAULT_SENSITIVITY[nextCategory] || "personal";
+
     const existing = sheets.MEMORIES.find(
       (m) => m.key === cand.key && m.confirmation_status === "confirmed" && m.is_revoked !== true
     );
 
     // Exact duplicate check
-    if (existing && existing.value === cand.value) {
+    if (existing && existing.value === nextValue) {
+      cand.category = nextCategory;
+      cand.value = nextValue;
+      cand.sensitivity_level = nextSensitivity;
       cand.status = "merged_duplicate";
       cand.reviewed_at = nowIso;
       existing.last_verified_at = nowIso;
@@ -799,8 +937,8 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
       };
     }
 
-    // Value conflict check -> requires explicit owner decision
-    if (existing && existing.value !== cand.value) {
+    // Value conflict check -> requires explicit owner decision (do NOT mutate cand before resolution succeeds!)
+    if (existing && existing.value !== nextValue) {
       let conflict = sheets.CONFLICTS.find(
         (c) => c.memory_id === existing.memory_id && (c.candidate_id === cand.candidate_id || c.key === cand.key) && c.status === "open"
       );
@@ -811,7 +949,7 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
           candidate_id: cand.candidate_id,
           key: cand.key,
           existing_value: existing.value,
-          candidate_value: cand.value,
+          candidate_value: nextValue,
           status: "open",
           reason: "value_mismatch",
           created_at: nowIso
@@ -847,6 +985,9 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
       }
 
       if (conflictResolution === "replace_with_candidate") {
+        cand.category = nextCategory;
+        cand.value = nextValue;
+        cand.sensitivity_level = nextSensitivity;
         const txId = generateId("tx");
         sheets.PRIVATE_VERSIONS.push({
           memory_id: existing.memory_id,
@@ -855,6 +996,7 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
           tx_id: txId,
           archived_at: nowIso
         });
+        existing.category = nextCategory;
         existing.value = cand.value;
         existing.version = Number(existing.version || 1) + 1;
         existing.source = cand.source ? structuredClone(cand.source) : existing.source;
@@ -892,6 +1034,11 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
 
       return { ok: false, status: 400, code: "INVALID_CONFLICT_RESOLUTION" };
     }
+
+    // All validation & conflict checks passed -> commit edits before creating memory
+    cand.category = nextCategory;
+    cand.value = nextValue;
+    cand.sensitivity_level = nextSensitivity;
 
     // New confirmed memory (preserving source, timestamps, version=1, sensitivity_level)
     const txId = generateId("tx");
@@ -944,7 +1091,15 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
   /**
    * M3-07: Approval-based memory correction with PRIVATE_VERSIONS snapshot & optimistic version lock.
    */
-  async function correctMemory({ memoryId, newValue, expectedVersion = null, reason = "", approved = false, approvalId = null }) {
+  async function correctMemory({
+    memoryId,
+    newValue,
+    newCategory = null,
+    expectedVersion = null,
+    reason = "",
+    approved = false,
+    approvalId = null
+  }) {
     if (approved !== true) {
       await appendAudit({ action: "CORRECT_MEMORY", decision: "DENY", code: "APPROVAL_REQUIRED" });
       return { ok: false, status: 403, code: "APPROVAL_REQUIRED", memory: null };
@@ -967,6 +1122,17 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
     if (hasSecretContent(cleanVal)) {
       return { ok: false, status: 400, code: "SECRET_CONTENT_BLOCKED", memory: null };
     }
+    let nextCategory = null;
+    if (newCategory !== null && newCategory !== undefined && String(newCategory).trim() !== "") {
+      const cat = String(newCategory).trim().toLowerCase();
+      if (PROHIBITED_CATEGORIES.has(cat)) {
+        return { ok: false, status: 400, code: "CREDENTIALS_HARD_BLOCKED", memory: null };
+      }
+      if (!SHAREABLE_LIFE_CATEGORIES.includes(cat)) {
+        return { ok: false, status: 400, code: "INVALID_CATEGORY", memory: null };
+      }
+      nextCategory = cat;
+    }
 
     const nowIso = new Date(now()).toISOString();
     const txId = generateId("tx");
@@ -978,6 +1144,15 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
       archived_at: nowIso
     });
 
+    if (nextCategory && nextCategory !== mem.category) {
+      mem.category = nextCategory;
+      const existingRank = SENSITIVITY_RANK[mem.sensitivity_level] ?? 1;
+      const targetSens = CATEGORY_DEFAULT_SENSITIVITY[nextCategory] || mem.sensitivity_level;
+      const targetRank = SENSITIVITY_RANK[targetSens] ?? 1;
+      if (targetRank > existingRank) {
+        mem.sensitivity_level = targetSens;
+      }
+    }
     mem.value = cleanVal;
     mem.version = Number(mem.version || 1) + 1;
     mem.last_verified_at = nowIso;
@@ -1086,6 +1261,7 @@ export function createSyntheticMemoryCore({ seedFixtures = true, now = () => Dat
     correctMemory,
     revokeMemory,
     retrieveContext,
+    listMemories,
     listCandidates,
     listConflicts,
     getMemoryById,

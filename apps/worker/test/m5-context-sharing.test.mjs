@@ -120,3 +120,141 @@ test("M5-02 ~ M5-05 P0: Preview does not persist handoff, approved persists hist
   ).json();
   assert.equal(JSON.stringify(spAfter.profile).includes(uniqueToken), false, "Unapproved M5 feedback must stay isolated from Shared Profile");
 });
+
+test("Owner category browsing, edit-before-approve, category correction, and M5 owner-selected life categories", async () => {
+  const app = createWorkerApp();
+  const headers = await makeHeaders();
+
+  // 1. Browse all confirmed memories grouped by category via GET /api/memory/list
+  const listAll = await app.fetch(new Request("https://worker.test/api/memory/list", { headers }), ENV);
+  assert.equal(listAll.status, 200);
+  const listData = await listAll.json();
+  assert.equal(listData.ok, true);
+  assert.ok(listData.total_count >= 3);
+  assert.ok(listData.categories.health_medication >= 1, "General health/medication memory must be visible to owner");
+
+  // Credentials category is hard-blocked even on owner browse
+  const listCred = await app.fetch(new Request("https://worker.test/api/memory/list?category=credentials", { headers }), ENV);
+  assert.equal(listCred.status, 403);
+  assert.equal((await listCred.json()).code, "CREDENTIALS_HARD_BLOCKED");
+
+  // 2. Create candidate -> reject bank account edit -> approve with corrected text & category
+  const candCreate = await app.fetch(
+    new Request("https://worker.test/api/memory/candidates", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        category: "profile_preference",
+        subject: "self",
+        attribute: "med_schedule",
+        value: "저녁 약 2정"
+      })
+    }),
+    ENV
+  );
+  assert.equal(candCreate.status, 201);
+  const candId = (await candCreate.json()).candidate.candidate_id;
+
+  const badEdit = await app.fetch(
+    new Request(`https://worker.test/api/memory/candidates/${candId}/review`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        decision: "approve",
+        edited_value: "국민은행 계좌 110-123-456789"
+      })
+    }),
+    ENV
+  );
+  assert.equal(badEdit.status, 400);
+  const badEditBody = await badEdit.json();
+  assert.ok(
+    badEditBody.code === "SECRET_CONTENT_BLOCKED" || badEditBody.code === "PROHIBITED_SECRET_CONTENT",
+    `Unexpected secret block code: ${badEditBody.code}`
+  );
+
+  const goodEdit = await app.fetch(
+    new Request(`https://worker.test/api/memory/candidates/${candId}/review`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        decision: "approve",
+        edited_value: "아침 식후 처방약 1정 복용",
+        edited_category: "health_medication"
+      })
+    }),
+    ENV
+  );
+  assert.equal(goodEdit.status, 200);
+  const goodEditData = await goodEdit.json();
+  assert.equal(goodEditData.ok, true);
+  const newMemId = goodEditData.memory.memory_id;
+
+  // 3. Correct memory value + category directly
+  const corrRes = await app.fetch(
+    new Request(`https://worker.test/api/memory/${newMemId}/correct`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        new_value: "아침 식후 처방약 1정 + 물 한 잔",
+        new_category: "health_medication",
+        expected_version: 1,
+        approval_confirmed: true
+      })
+    }),
+    ENV
+  );
+  assert.equal(corrRes.status, 200);
+
+  // 4. M5 Shared Profile & Context Package with owner-selected life categories include health_medication grouped by category
+  const spSelected = await app.fetch(
+    new Request("https://worker.test/api/m5/shared-profile", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ include_categories: ["project_dev", "health_medication"] })
+    }),
+    ENV
+  );
+  assert.equal(spSelected.status, 200);
+  const spSelectedData = await spSelected.json();
+  assert.equal(spSelectedData.profile.access_tier, "owner_selected_categories");
+  assert.equal(
+    spSelectedData.profile.memories.some((m) => m.value.includes("아침 식후 처방약 1정 + 물 한 잔")),
+    true
+  );
+
+  const pkgSelected = await app.fetch(
+    new Request("https://worker.test/api/m5/context-package", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        target_app: "chatgpt_app",
+        task_title: "오늘 컨디션과 약 복용 루틴 점검",
+        include_categories: ["health_medication", "profile_preference"],
+        approved: false
+      })
+    }),
+    ENV
+  );
+  assert.equal(pkgSelected.status, 200);
+  const pkgData = await pkgSelected.json();
+  assert.match(pkgData.copy_text, /### 건강 · 정신건강 · 복용약/);
+  assert.match(pkgData.copy_text, /아침 식후 처방약 1정 \+ 물 한 잔/);
+
+  // 5. Requesting credentials in M5 include_categories is hard-blocked with 403
+  const credPkg = await app.fetch(
+    new Request("https://worker.test/api/m5/context-package", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        target_app: "chatgpt_app",
+        task_title: "테스트",
+        include_categories: ["credentials"],
+        approved: false
+      })
+    }),
+    ENV
+  );
+  assert.equal(credPkg.status, 403);
+  assert.equal((await credPkg.json()).code, "CREDENTIALS_HARD_BLOCKED");
+});

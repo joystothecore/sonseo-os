@@ -71,6 +71,16 @@ const ENERGY_COPY = {
   rest: "휴식 모드 · 오늘은 회복이 가장 중요한 일정이에요"
 };
 
+const MEMORY_CATEGORIES_META = [
+  { id: "project_dev", label: "프로젝트 · 개발", shortLabel: "프로젝트·개발" },
+  { id: "profile_preference", label: "성향 · 취향", shortLabel: "성향·취향" },
+  { id: "work_study_goal", label: "업무 · 학습 · 목표", shortLabel: "업무·목표" },
+  { id: "health_medication", label: "건강 · 정신건강 · 복용약", shortLabel: "건강·정신건강·약" },
+  { id: "family_relationship", label: "가족 · 인간관계", shortLabel: "가족·인간관계" },
+  { id: "finance", label: "재정 (일반)", shortLabel: "재정(일반)" }
+];
+const MEMORY_CATEGORY_LABEL_MAP = Object.fromEntries(MEMORY_CATEGORIES_META.map((c) => [c.id, c.label]));
+
 const state = {
   apiBase: DEFAULT_API_BASE,
   devJwt: "", // Memory-only (never persisted)
@@ -142,6 +152,12 @@ const state = {
     reward_hint: "작은 보상과 연결하면 뇌의 시작 저항이 절반으로 줄어들어요."
   },
   memories: [],
+  memoryCategoryCounts: {},
+  memoryTotalCount: 0,
+  selectedMemoryCategory: "all",
+  memorySearchQuery: "",
+  editingMemory: null,
+  candidateVisibleLimit: 20,
   candidates: [],
   chatHistory: [
     {
@@ -953,22 +969,163 @@ async function recordTimerHistoryOutcome(outcome, abortReason = null) {
   renderTimerHistory();
 }
 
+function getSelectedM5Categories() {
+  return Array.from(document.querySelectorAll("#m5CategoryChecks input[data-m5-cat]:checked"))
+    .map((el) => el.dataset.m5Cat)
+    .filter(Boolean);
+}
+
+function buildCategorySelectOptionsHtml(selectedCategory) {
+  const cur = MEMORY_CATEGORY_LABEL_MAP[selectedCategory] ? selectedCategory : "profile_preference";
+  return MEMORY_CATEGORIES_META.map(
+    (cat) => `<option value="${escapeHtml(cat.id)}"${cat.id === cur ? " selected" : ""}>${escapeHtml(cat.label)}</option>`
+  ).join("");
+}
+
+function openMemoryEditModal(mem) {
+  state.editingMemory = mem;
+  const catLabel = MEMORY_CATEGORY_LABEL_MAP[mem.category] || mem.category || "성향 · 취향";
+  if ($("memoryEditMeta")) {
+    $("memoryEditMeta").textContent = `${catLabel} · v${mem.version || 1}${mem.key ? ` · ${mem.key}` : ""}`;
+  }
+  if ($("memoryEditCategory")) {
+    $("memoryEditCategory").value = MEMORY_CATEGORY_LABEL_MAP[mem.category] ? mem.category : "profile_preference";
+  }
+  if ($("memoryEditValue")) {
+    $("memoryEditValue").value = mem.value || "";
+  }
+  $("memoryEditModal")?.showModal();
+}
+
+async function revokeMemoryItem(mem) {
+  if (!window.confirm(`이 기억을 철회할까요?\n\n"${mem.value}"\n\n철회하면 AI와 검색에서 즉시 제외됩니다.`)) {
+    return;
+  }
+  if (!state.liveConnected) {
+    state.memories = state.memories.filter((item) => item.memory_id !== mem.memory_id);
+    renderMemoryTab();
+    showToast("합성 데모: 기억 철회 완료");
+    return;
+  }
+  const res = await apiFetch(`/api/memory/${encodeURIComponent(mem.memory_id)}/revoke`, {
+    method: "POST",
+    body: JSON.stringify({ approval_confirmed: true, reason: "owner_ui_revoke" })
+  });
+  if (res.ok) {
+    showToast("기억이 철회되어 AI 참고 목록에서 즉시 제외되었습니다.");
+    await loadMemoryList();
+  } else {
+    showToast(`기억 철회 실패 (${res.data?.code || res.status})`);
+  }
+}
+
+async function loadMemoryList() {
+  const category = state.selectedMemoryCategory || "all";
+  const query = state.memorySearchQuery || "";
+  if (!state.liveConnected) {
+    renderMemoryTab();
+    return;
+  }
+  const params = new URLSearchParams();
+  if (category && category !== "all") params.set("category", category);
+  if (query) params.set("q", query);
+  params.set("limit", "300");
+  const res = await apiFetch(`/api/memory/list?${params.toString()}`);
+  if (res.ok && !res.data?.degraded) {
+    state.memories = Array.isArray(res.data.items) ? res.data.items : [];
+    state.memoryCategoryCounts = res.data.categories || {};
+    state.memoryTotalCount = Number(res.data.total_count ?? state.memories.length);
+    state.memorySearched = true;
+    renderMemoryTab();
+  } else {
+    showToast(`기억 불러오기 실패 (${res.data?.code || res.status})`);
+  }
+}
+
+function createMemoryCardElement(m) {
+  const card = document.createElement("div");
+  card.className = "card";
+  const catLabel = MEMORY_CATEGORY_LABEL_MAP[m.category] || m.category || "기타";
+  const badgeText = m.stale ? "재확인 필요" : "확정";
+  card.innerHTML = `
+    <div class="mem-card-top">
+      <div class="micro-label">${escapeHtml(catLabel)} · ${badgeText}</div>
+      <div class="mem-card-actions">
+        <button class="btn outline sm" data-mem-act="edit" type="button">수정</button>
+        <button class="btn outline sm" data-mem-act="revoke" type="button">철회</button>
+      </div>
+    </div>
+    <strong>${escapeHtml(m.value)}</strong>
+    <div class="slot-meta">${m.key ? `${escapeHtml(m.key)} · ` : ""}v${escapeHtml(m.version || 1)}</div>
+  `;
+  card.querySelector('[data-mem-act="edit"]').addEventListener("click", () => openMemoryEditModal(m));
+  card.querySelector('[data-mem-act="revoke"]').addEventListener("click", () => revokeMemoryItem(m));
+  return card;
+}
+
 function renderMemoryTab() {
+  const tabsBox = $("memoryCategoryTabs");
+  if (tabsBox) {
+    tabsBox.innerHTML = "";
+    const allCount = state.memoryTotalCount || state.memories.length;
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = `mem-cat-tab${state.selectedMemoryCategory === "all" ? " active" : ""}`;
+    allBtn.innerHTML = `전체 <span class="mem-cat-count">${escapeHtml(allCount)}</span>`;
+    allBtn.addEventListener("click", () => {
+      state.selectedMemoryCategory = "all";
+      loadMemoryList();
+    });
+    tabsBox.appendChild(allBtn);
+
+    for (const cat of MEMORY_CATEGORIES_META) {
+      const cnt = Number(state.memoryCategoryCounts?.[cat.id] || 0);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `mem-cat-tab${state.selectedMemoryCategory === cat.id ? " active" : ""}`;
+      btn.innerHTML = `${escapeHtml(cat.shortLabel)} <span class="mem-cat-count">${escapeHtml(cnt)}</span>`;
+      btn.addEventListener("click", () => {
+        state.selectedMemoryCategory = cat.id;
+        loadMemoryList();
+      });
+      tabsBox.appendChild(btn);
+    }
+  }
+
+  if ($("memoryTotalCount")) {
+    $("memoryTotalCount").textContent = `총 ${state.memoryTotalCount || state.memories.length}건 · 직접 열람·수정 가능`;
+  }
+
   const resBox = $("memoryResults");
   resBox.innerHTML = "";
   if (state.memories.length === 0) {
-    resBox.innerHTML = `<div class="item-row">${state.memorySearched ? "일치하는 승인 기억이 없습니다. 다른 키워드나 빈 칸으로 검색해 보세요." : "검색어를 입력해 승인된 기억을 조회하세요. (빈 칸 검색 시 최근 기억 표시)"}</div>`;
+    resBox.innerHTML = `<div class="item-row">${state.memorySearchQuery ? `"${escapeHtml(state.memorySearchQuery)}"와 일치하는 확정 기억이 없습니다.` : "이 카테고리에 확정된 기억이 아직 없습니다. 아래 승인 대기 후보에서 승인해 보세요."}</div>`;
+  } else if (state.selectedMemoryCategory === "all") {
+    for (const cat of MEMORY_CATEGORIES_META) {
+      const groupItems = state.memories.filter((m) => m.category === cat.id);
+      if (groupItems.length === 0) continue;
+      const head = document.createElement("div");
+      head.className = "mem-group-head";
+      head.innerHTML = `<span>${escapeHtml(cat.label)}</span><span>${groupItems.length}건</span>`;
+      resBox.appendChild(head);
+      for (const m of groupItems) {
+        resBox.appendChild(createMemoryCardElement(m));
+      }
+    }
+    const knownSet = new Set(MEMORY_CATEGORIES_META.map((c) => c.id));
+    const otherItems = state.memories.filter((m) => !knownSet.has(m.category));
+    if (otherItems.length > 0) {
+      const head = document.createElement("div");
+      head.className = "mem-group-head";
+      head.innerHTML = `<span>기타</span><span>${otherItems.length}건</span>`;
+      resBox.appendChild(head);
+      for (const m of otherItems) {
+        resBox.appendChild(createMemoryCardElement(m));
+      }
+    }
   } else {
     for (const m of state.memories) {
-      const card = document.createElement("div");
-      card.className = "card";
-      const badgeText = m.stale ? "재확인 필요" : "CONFIRMED";
-      card.innerHTML = `
-        <div class="micro-label">${escapeHtml(String(m.category || "MEMORY").toUpperCase())} · ${badgeText}</div>
-        <strong>${escapeHtml(m.value)}</strong>
-        <div class="slot-meta">${m.key ? `${escapeHtml(m.key)} · ` : ""}v${escapeHtml(m.version)} · ${escapeHtml(m.sensitivity_level)}</div>
-      `;
-      resBox.appendChild(card);
+      resBox.appendChild(createMemoryCardElement(m));
     }
   }
 
@@ -978,21 +1135,68 @@ function renderMemoryTab() {
   if (state.candidates.length === 0) {
     candBox.innerHTML = `<div class="item-row">검토 대기 중인 기억 후보가 없습니다.</div>`;
   } else {
-    for (const c of state.candidates) {
+    const visible = state.candidates.slice(0, state.candidateVisibleLimit);
+    for (const c of visible) {
+      const origCategory = MEMORY_CATEGORY_LABEL_MAP[c.category] ? c.category : "profile_preference";
+      const origValue = String(c.value ?? "");
       const card = document.createElement("div");
       card.className = "candidate-card";
       card.innerHTML = `
-        <div class="micro-label accent-rose-text">CANDIDATE · ${escapeHtml(String(c.category || "PREFERENCE").toUpperCase())}</div>
-        <strong>${escapeHtml(c.value)}</strong>
-        <div class="slot-meta">소유자 승인 전까지 기억 DB에 반영되지 않음</div>
+        <div class="mem-card-top">
+          <div class="micro-label accent-rose-text">승인 대기 후보${c.key ? ` · ${escapeHtml(c.key)}` : ""}</div>
+          <span class="cand-edited-badge hidden">수정됨</span>
+        </div>
+        <div class="cand-edit-row">
+          <select class="cand-cat-select" aria-label="후보 카테고리">${buildCategorySelectOptionsHtml(origCategory)}</select>
+          <textarea class="cand-edit-input" rows="2" maxlength="1000" aria-label="후보 내용 수정"></textarea>
+        </div>
+        <div class="slot-meta">틀린 내용이나 카테고리를 고친 뒤 승인하면 수정된 내용 그대로 확정 기억에 반영됩니다.</div>
         <div class="btn-row">
           <button class="btn primary" data-dec="approve" type="button">승인 확정</button>
           <button class="btn outline" data-dec="reject" type="button">거절</button>
         </div>
       `;
-      card.querySelector('[data-dec="approve"]').addEventListener("click", () => reviewCandidate(c.candidate_id, "approve"));
+      const catSel = card.querySelector(".cand-cat-select");
+      const valInput = card.querySelector(".cand-edit-input");
+      const editedBadge = card.querySelector(".cand-edited-badge");
+      const approveBtn = card.querySelector('[data-dec="approve"]');
+      valInput.value = origValue;
+
+      const syncEditedState = () => {
+        const isEdited = valInput.value.trim() !== origValue.trim() || catSel.value !== origCategory;
+        editedBadge.classList.toggle("hidden", !isEdited);
+        approveBtn.textContent = isEdited ? "수정 반영 승인" : "승인 확정";
+      };
+      catSel.addEventListener("change", syncEditedState);
+      valInput.addEventListener("input", syncEditedState);
+
+      approveBtn.addEventListener("click", () => {
+        const nextVal = valInput.value.trim();
+        if (!nextVal) {
+          showToast("기억 내용을 비워둘 수 없습니다.");
+          return;
+        }
+        const nextCat = catSel.value;
+        reviewCandidate(c.candidate_id, "approve", {
+          editedValue: nextVal !== origValue.trim() ? nextVal : null,
+          editedCategory: nextCat !== origCategory ? nextCat : null
+        });
+      });
       card.querySelector('[data-dec="reject"]').addEventListener("click", () => reviewCandidate(c.candidate_id, "reject"));
       candBox.appendChild(card);
+    }
+
+    if (state.candidates.length > state.candidateVisibleLimit) {
+      const remain = state.candidates.length - state.candidateVisibleLimit;
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "btn outline";
+      moreBtn.textContent = `대기 후보 더 보기 (+${Math.min(20, remain)}건 / 남은 ${remain}건)`;
+      moreBtn.addEventListener("click", () => {
+        state.candidateVisibleLimit += 20;
+        renderMemoryTab();
+      });
+      candBox.appendChild(moreBtn);
     }
   }
 }
@@ -1144,20 +1348,49 @@ function renderM5PkgHistory() {
   }
 }
 
-async function reviewCandidate(candidateId, decision) {
+async function reviewCandidate(candidateId, decision, { editedValue = null, editedCategory = null } = {}) {
   if (!state.liveConnected) {
+    const target = state.candidates.find((c) => c.candidate_id === candidateId);
     state.candidates = state.candidates.filter((c) => c.candidate_id !== candidateId);
+    if (decision === "approve" && target) {
+      state.memories.unshift({
+        memory_id: `mem_demo_${Date.now()}`,
+        category: editedCategory || target.category || "profile_preference",
+        key: target.key || "",
+        value: editedValue || target.value,
+        version: 1
+      });
+    }
     renderMemoryTab();
     showToast(decision === "approve" ? "합성 데모: 기억 승인 완료" : "합성 데모: 후보 거절 완료");
     return;
   }
-  const res = await apiFetch(`/api/memory/candidates/${candidateId}/review`, {
+  const payload = { decision };
+  if (decision === "approve") {
+    if (editedValue !== null) payload.edited_value = editedValue;
+    if (editedCategory !== null) payload.edited_category = editedCategory;
+  }
+  const res = await apiFetch(`/api/memory/candidates/${encodeURIComponent(candidateId)}/review`, {
     method: "POST",
-    body: JSON.stringify({ decision })
+    body: JSON.stringify(payload)
   });
   if (res.ok) {
-    showToast(decision === "approve" ? "기억으로 승인 반영되었습니다." : "후보가 거절되었습니다.");
+    const edited = Boolean(editedValue || editedCategory);
+    showToast(
+      decision === "approve"
+        ? edited
+          ? "수정한 내용으로 기억에 승인 반영되었습니다."
+          : "기억으로 승인 반영되었습니다."
+        : "후보가 거절되었습니다."
+    );
     await syncWithBackend();
+  } else if (
+    res.data?.code === "SECRET_CONTENT_BLOCKED" ||
+    res.data?.code === "PROHIBITED_SECRET_CONTENT" ||
+    res.data?.code === "CREDENTIALS_HARD_BLOCKED" ||
+    res.data?.code === "PROHIBITED_CATEGORY"
+  ) {
+    showToast("비밀번호·계좌번호·카드번호·API키 등 보안정보는 저장할 수 없습니다.");
   } else {
     showToast(`검토 실패: ${res.data?.code || res.status}`);
   }
@@ -1304,7 +1537,7 @@ async function syncWithBackend() {
     renderTimerHistory();
     renderM5PkgHistory();
     renderNotifications();
-    renderMemoryTab();
+    await loadMemoryList();
     return true;
   } catch (err) {
     if (!state.lastSyncError) state.lastSyncError = err?.message || "offline";
@@ -1478,25 +1711,76 @@ function wireEvents() {
   $("memorySearchForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const q = $("memorySearchInput").value.trim();
+    state.memorySearchQuery = q;
     if (!state.liveConnected) {
-      state.memories = [{ category: "project_dev", value: `[합성 데모] "${q || "전체"}" 승인 기억 예시`, version: 1, sensitivity_level: "non_sensitive" }];
+      state.memories = [
+        {
+          memory_id: "mem_demo_1",
+          category: state.selectedMemoryCategory === "all" ? "project_dev" : state.selectedMemoryCategory,
+          value: `[합성 데모] "${q || "전체"}" 승인 기억 예시`,
+          version: 1
+        }
+      ];
       renderMemoryTab();
       return;
     }
-    const res = await apiFetch(
-      `/api/memory/search?q=${encodeURIComponent(q)}&maxSensitivity=sensitive_personal&maxItems=20`
-    );
-    if (res.ok && !res.data?.degraded) {
-      const verified = Array.isArray(res.data.verified_items) ? res.data.verified_items : [];
-      const needsCheck = Array.isArray(res.data.needs_confirmation_items) ? res.data.needs_confirmation_items : [];
-      state.memories = [...verified, ...needsCheck];
-      state.memorySearched = true;
+    await loadMemoryList();
+    if (state.memories.length === 0) {
+      showToast(`"${q || "전체"}"와 일치하는 확정 기억이 없습니다.`);
+    }
+  });
+
+  $("memoryEditForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mem = state.editingMemory;
+    if (!mem) return;
+    const newValue = $("memoryEditValue").value.trim();
+    const newCategory = $("memoryEditCategory").value;
+    if (!newValue) {
+      showToast("기억 내용을 입력해 주세요.");
+      return;
+    }
+    if (!state.liveConnected) {
+      mem.value = newValue;
+      mem.category = newCategory;
+      mem.version = (Number(mem.version) || 1) + 1;
+      $("memoryEditModal").close();
       renderMemoryTab();
-      if (state.memories.length === 0) {
-        showToast(`"${q || "전체"}"와 일치하는 승인 기억이 없습니다.`);
-      }
+      showToast("합성 데모: 기억 수정 완료");
+      return;
+    }
+    const editPayload = {
+      new_value: newValue,
+      expected_version: mem.version ?? null,
+      reason: "owner_ui_edit",
+      approval_confirmed: true
+    };
+    if (newCategory && newCategory !== mem.category) {
+      editPayload.new_category = newCategory;
+    }
+    const res = await apiFetch(`/api/memory/${encodeURIComponent(mem.memory_id)}/correct`, {
+      method: "POST",
+      body: JSON.stringify(editPayload)
+    });
+    if (res.ok) {
+      $("memoryEditModal").close();
+      state.editingMemory = null;
+      showToast("기억이 수정 저장되었습니다.");
+      await loadMemoryList();
+    } else if (
+      res.data?.code === "SECRET_CONTENT_BLOCKED" ||
+      res.data?.code === "PROHIBITED_SECRET_CONTENT" ||
+      res.data?.code === "CREDENTIALS_HARD_BLOCKED" ||
+      res.data?.code === "PROHIBITED_CATEGORY"
+    ) {
+      showToast("비밀번호·계좌번호·카드번호·API키 등 보안정보는 저장할 수 없습니다.");
+    } else if (res.data?.code === "FORMULA_INJECTION_BLOCKED") {
+      showToast("수식 문자(=, +, -, @)로 시작하는 내용은 저장할 수 없습니다.");
+    } else if (res.data?.code === "VERSION_CONFLICT") {
+      showToast("다른 곳에서 먼저 수정된 기억입니다. 새로고침 후 다시 저장해 주세요.");
+      await loadMemoryList();
     } else {
-      showToast(`기억 검색 실패 (${res.data?.code || res.status})`);
+      showToast(`기억 수정 실패 (${res.data?.code || res.status})`);
     }
   });
 
@@ -1534,26 +1818,34 @@ function wireEvents() {
     showToast("M5 테스트 일정이 타임테이블에 준비되었습니다. 눌러서 세부 투두를 확인하세요!");
   });
 
-  // M5-01: Generate Shared Profile (non_sensitive only)
+  // M5-01: Generate Shared Profile (owner-selected life categories, secrets hard-blocked)
   $("btnM5GenerateProfile")?.addEventListener("click", async () => {
     const box = $("m5ProfileSummary");
+    const includeCategories = getSelectedM5Categories();
+    const catLabels = includeCategories.map((c) => MEMORY_CATEGORY_LABEL_MAP[c] || c).join(", ") || "없음";
     if (state.liveConnected) {
-      const res = await apiFetch("/api/m5/shared-profile", { method: "POST" });
+      const res = await apiFetch("/api/m5/shared-profile", {
+        method: "POST",
+        body: JSON.stringify({ include_categories: includeCategories })
+      });
       if (res.ok && res.data?.profile) {
         const p = res.data.profile;
         box.textContent =
-          `버전: ${p.version} | 접근 등급: ${p.access_tier}\n` +
-          `포함 비민감 기억: ${p.included_count}건 | 활성 목표: ${(p.goals || []).length}건\n` +
-          `자동 제외: ${(p.excluded_tiers || []).join(", ")}\n` +
+          `버전: ${p.version} | 범위: 소유자 선택 카테고리\n` +
+          `포함 카테고리: ${catLabels}\n` +
+          `포함 승인 기억: ${p.included_count}건 | 활성 목표: ${(p.goals || []).length}건\n` +
+          `자동 차단: 비밀번호·계좌번호·카드번호·API키·미승인·철회 기억\n` +
           `정책: ${p.sync_policy}`;
         box.classList.remove("hidden");
-        showToast("최신 Shared Profile (non_sensitive)이 생성되었습니다.");
+        showToast("선택한 카테고리 기준으로 최신 Shared Profile을 생성했습니다.");
         return;
       }
+      showToast(`Shared Profile 생성 실패 (${res.data?.code || res.status})`);
+      return;
     }
     box.textContent =
-      `[합성 테스트] 버전: sp_demo_v1 | 접근 등급: non_sensitive\n` +
-      `자동 제외: personal, sensitive_personal, prohibited, pending, revoked\n` +
+      `[합성 테스트] 버전: sp_demo_v1 | 포함 카테고리: ${catLabels}\n` +
+      `자동 차단: 비밀번호·계좌번호·카드번호·API키·미승인·철회 기억\n` +
       `정책: 공식 앱 자동 동기화 미지원 · 소유자 승인 수동 전달 전용`;
     box.classList.remove("hidden");
     showToast("테스트 Shared Profile이 생성되었습니다.");
@@ -1564,6 +1856,7 @@ function wireEvents() {
     const taskTitle = $("m5TaskTitle")?.value.trim() || "M5 공식 AI 앱 맥락 공유 시나리오 테스트";
     const includeGoals = Boolean($("m5IncludeGoals")?.checked);
     const includeMemories = Boolean($("m5IncludeMemories")?.checked);
+    const includeCategories = getSelectedM5Categories();
     const box = $("m5PackagePreview");
 
     let copyText = "";
@@ -1575,15 +1868,17 @@ function wireEvents() {
           task_title: taskTitle,
           include_goals: includeGoals,
           include_memories: includeMemories,
+          include_categories: includeCategories,
           approved
         })
       });
       if (res.ok && res.data?.copy_text) {
         copyText = res.data.copy_text;
+        const catNames = (res.data.included_categories || []).map((c) => MEMORY_CATEGORY_LABEL_MAP[c] || c).join(", ") || "없음";
         box.textContent =
           `상태: ${approved ? "✅ 소유자 승인 완료" : "👀 미리보기 (승인 전)"}\n` +
-          `포함 필드: ${(res.data.included_fields || []).join(", ") || "없음"}\n` +
-          `제외 필드: ${(res.data.excluded_fields || []).join(", ")}\n` +
+          `포함 카테고리: ${catNames}\n` +
+          `자동 차단: 비밀번호·계좌번호·카드번호·API키·미승인·철회 기억\n` +
           `────────────────────\n${copyText}`;
         box.classList.remove("hidden");
       }
@@ -1591,13 +1886,14 @@ function wireEvents() {
 
     if (!copyText) {
       const appLabel = targetApp === "chatgpt_app" ? "ChatGPT 공식 앱" : "Gemini 공식 앱";
+      const catNames = includeCategories.map((c) => MEMORY_CATEGORY_LABEL_MAP[c] || c).join(", ") || "없음";
       copyText =
         `[SONSEO OS · Context Package (${appLabel})]\n` +
         `- 작업 주제: ${taskTitle}\n` +
-        `- 허용 접근 등급: non_sensitive 전용 (개인·민감·미승인·철회 기억 제외)\n` +
+        `- 포함 카테고리: ${catNames} (비밀번호·계좌번호·카드번호·API키·미승인·철회 기억 자동 차단)\n` +
         `${includeGoals ? "- 활성 목표: AI 의존 없이 안정적으로 작동하는 개인 비서 구축\n" : ""}` +
-        `${includeMemories ? "- 승인된 비민감 기억: Dust Mist UI(Light+Purple Dark) + Cloudflare Worker/D1 구조\n" : ""}` +
-        `\n[요청]\n위 승인된 맥락만 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.`;
+        `${includeMemories ? "- [카테고리별 승인 기억] Dust Mist UI(Light+Purple Dark) + 생활 지원 카테고리 반영\n" : ""}` +
+        `\n[요청]\n위 승인된 카테고리별 맥락을 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.`;
       box.textContent = `${approved ? "✅ 소유자 승인 완료 (테스트)" : "👀 미리보기 (승인 전)"}\n────────────────────\n${copyText}`;
       box.classList.remove("hidden");
     }

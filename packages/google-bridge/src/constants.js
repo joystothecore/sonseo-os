@@ -28,6 +28,25 @@ export const MEMORY_CATEGORIES = Object.freeze([
   "credentials"
 ]);
 
+export const SHAREABLE_LIFE_CATEGORIES = Object.freeze([
+  "project_dev",
+  "profile_preference",
+  "work_study_goal",
+  "health_medication",
+  "family_relationship",
+  "finance"
+]);
+
+export const MEMORY_CATEGORY_LABELS = Object.freeze({
+  project_dev: "프로젝트 · 개발",
+  profile_preference: "성향 · 취향",
+  work_study_goal: "업무 · 학습 · 목표",
+  health_medication: "건강 · 정신건강 · 복용약",
+  family_relationship: "가족 · 인간관계",
+  finance: "재정 (일반)",
+  credentials: "자격증명 (저장 금지)"
+});
+
 export const PROHIBITED_CATEGORIES = new Set(["credentials"]);
 
 export const SENSITIVITY_LEVELS = Object.freeze([

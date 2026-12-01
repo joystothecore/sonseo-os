@@ -18,7 +18,8 @@ import {
   MEMORY_CORE_SHEETS,
   PROHIBITED_CATEGORIES,
   RETRIEVAL_LIMITS,
-  SENSITIVITY_RANK
+  SENSITIVITY_RANK,
+  SHAREABLE_LIFE_CATEGORIES
 } from "./constants.js";
 import {
   hasFormulaInjection,
@@ -910,6 +911,89 @@ export function createLiveGoogleMemoryCore({
     };
   }
 
+  async function listMemories({
+    category = null,
+    categories: allowedCategories = null,
+    query = "",
+    limit = 200,
+    excludeOpenConflicts = false,
+    excludeStale = false
+  } = {}) {
+    const memories = await loadNormalizedMemories();
+    const catFilter = category && category !== "all" ? String(category).trim().toLowerCase() : null;
+    if (catFilter && !SHAREABLE_LIFE_CATEGORIES.includes(catFilter)) {
+      return { ok: false, status: 400, code: "INVALID_CATEGORY", categories: {}, total_count: 0, items: [] };
+    }
+    const allowedCatSet = Array.isArray(allowedCategories)
+      ? new Set(allowedCategories.map((c) => String(c || "").trim().toLowerCase()).filter(Boolean))
+      : null;
+
+    let openConflictKeys = null;
+    if (excludeOpenConflicts) {
+      const conflicts = await listConflicts({ status: "open" });
+      openConflictKeys = new Set(conflicts.map((c) => String(c.memory_key || "").trim()).filter(Boolean));
+    }
+
+    const qText = String(query ?? "").trim().toLowerCase();
+    const rawTokens = tokenize(qText);
+    const tokens = rawTokens.length > 0 ? rawTokens : qText ? [qText] : [];
+    const safeLimit = Math.min(Math.max(1, Math.floor(Number(limit) || 200)), 500);
+    const nowMs = now();
+    const staleThresholdMs = RETRIEVAL_LIMITS.STALE_DAYS * 86400_000;
+
+    const categories = Object.create(null);
+    for (const c of SHAREABLE_LIFE_CATEGORIES) categories[c] = 0;
+
+    const active = [];
+    for (const m of memories) {
+      if (m.confirmation_status !== "confirmed" || m.is_revoked) continue;
+      if (!SHAREABLE_LIFE_CATEGORIES.includes(m.category)) continue;
+      if (m.sensitivity_level === "prohibited") continue;
+      if (hasFormulaInjection(m.value) || hasSecretContent(m.value) || hasFormulaInjection(m.key) || hasSecretContent(m.key)) {
+        continue;
+      }
+      if (openConflictKeys && (openConflictKeys.has(m.key) || openConflictKeys.has(m.memory_id))) {
+        continue;
+      }
+      const verifiedMs = Date.parse(m.last_verified_at || "");
+      const isStale = Number.isFinite(verifiedMs) && nowMs - verifiedMs > staleThresholdMs;
+      if (excludeStale && isStale) continue;
+      categories[m.category] = (categories[m.category] || 0) + 1;
+      active.push({ ...m, stale: isStale });
+    }
+
+    const filtered = [];
+    for (const m of active) {
+      if (catFilter && m.category !== catFilter) continue;
+      if (allowedCatSet && !allowedCatSet.has(m.category)) continue;
+      if (tokens.length > 0) {
+        const hay = `${m.category} ${m.subject} ${m.attribute} ${m.key} ${m.value} ${m.source_label}`.toLowerCase();
+        if (!tokens.some((tok) => hay.includes(tok))) continue;
+      }
+      filtered.push({
+        memory_id: m.memory_id,
+        category: m.category,
+        key: cleanUntrusted(m.key),
+        value: cleanUntrusted(m.value),
+        sensitivity_level: m.sensitivity_level,
+        version: m.version,
+        stale: m.stale,
+        last_verified_at: m.last_verified_at,
+        source_label: cleanUntrusted(m.source_label)
+      });
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      code: "OK",
+      categories,
+      total_count: active.length,
+      count: Math.min(filtered.length, safeLimit),
+      items: filtered.slice(0, safeLimit)
+    };
+  }
+
   function resolveCandidateStatus(r) {
     const raw = String(r.review_status || r.status || "").trim().toLowerCase();
     if (raw) return raw;
@@ -923,7 +1007,16 @@ export function createLiveGoogleMemoryCore({
     return rows
       .filter((r) => {
         const rowStatus = resolveCandidateStatus(r);
-        return !target || target === "all" || rowStatus === target;
+        if (target && target !== "all" && rowStatus !== target) return false;
+        const cat = String(r.category || "").trim().toLowerCase();
+        const sens = String(r.sensitivity_level || "").trim().toLowerCase();
+        const rawVal = String(r.proposed_value ?? r.value ?? "");
+        const rawKey = String(r.key ?? "");
+        if (PROHIBITED_CATEGORIES.has(cat) || sens === "prohibited") return false;
+        if (hasFormulaInjection(rawVal) || hasSecretContent(rawVal) || hasFormulaInjection(rawKey) || hasSecretContent(rawKey)) {
+          return false;
+        }
+        return true;
       })
       .map((r) => {
         const rowStatus = resolveCandidateStatus(r);
@@ -1066,7 +1159,14 @@ export function createLiveGoogleMemoryCore({
     return { ok: true, status: 200, code: "IMPORT_BATCH_PROCESSED", imported, rejected };
   }
 
-  async function reviewCandidate({ candidateId, decision, approvalId = null, reason = "" } = {}) {
+  async function reviewCandidate({
+    candidateId,
+    decision,
+    approvalId = null,
+    reason = "",
+    editedValue = null,
+    editedCategory = null
+  } = {}) {
     if (!candidateId || !decision) {
       return { ok: false, status: 400, code: "INVALID_REVIEW_PARAMS" };
     }
@@ -1091,15 +1191,76 @@ export function createLiveGoogleMemoryCore({
     const attr = String(
       candRow.attribute || candRow.sub_category || (candRow.key ? String(candRow.key).split(".").slice(1).join(".") : "note")
     ).trim();
+    const origCategory = String(candRow.category || "project_dev").trim().toLowerCase();
+    const origSens = String(candRow.sensitivity_level || "").trim().toLowerCase();
+    let finalCategory = origCategory;
+    let finalValue = String(candRow.proposed_value ?? candRow.value ?? "").trim();
+    let categoryChanged = false;
+
+    const candKey = String(candRow.key || `${candRow.subject || "self"}.${attr}`).trim();
+    const candSourceLabel = String(candRow.source_label || candRow.source_id || "Approved Candidate").trim();
+
+    if (act === "approve") {
+      if (origSens === "prohibited" || PROHIBITED_CATEGORIES.has(origCategory)) {
+        return { ok: false, status: 400, code: "CREDENTIALS_HARD_BLOCKED" };
+      }
+      if (editedCategory !== null && editedCategory !== undefined && String(editedCategory).trim() !== "") {
+        const nextCat = String(editedCategory).trim().toLowerCase();
+        if (PROHIBITED_CATEGORIES.has(nextCat)) {
+          return { ok: false, status: 400, code: "CREDENTIALS_HARD_BLOCKED" };
+        }
+        if (!SHAREABLE_LIFE_CATEGORIES.includes(nextCat)) {
+          return { ok: false, status: 400, code: "INVALID_CATEGORY" };
+        }
+        categoryChanged = nextCat !== origCategory;
+        finalCategory = nextCat;
+      }
+      if (PROHIBITED_CATEGORIES.has(finalCategory)) {
+        return { ok: false, status: 400, code: "CREDENTIALS_HARD_BLOCKED" };
+      }
+      if (!SHAREABLE_LIFE_CATEGORIES.includes(finalCategory)) {
+        return { ok: false, status: 400, code: "INVALID_CATEGORY" };
+      }
+      if (editedValue !== null && editedValue !== undefined) {
+        const cleanEdit = String(editedValue).trim();
+        if (!cleanEdit || cleanEdit.length > 4000) {
+          return { ok: false, status: 400, code: "INVALID_MEMORY_VALUE" };
+        }
+        if (hasFormulaInjection(cleanEdit)) {
+          return { ok: false, status: 400, code: "FORMULA_INJECTION_BLOCKED" };
+        }
+        if (hasSecretContent(cleanEdit)) {
+          return { ok: false, status: 400, code: "SECRET_CONTENT_BLOCKED" };
+        }
+        finalValue = cleanEdit;
+      }
+      if (!finalValue || finalValue.length > 4000) {
+        return { ok: false, status: 400, code: "INVALID_MEMORY_VALUE" };
+      }
+      if (hasFormulaInjection(finalValue) || hasFormulaInjection(candKey) || hasFormulaInjection(candSourceLabel)) {
+        return { ok: false, status: 400, code: "FORMULA_INJECTION_BLOCKED" };
+      }
+      if (hasSecretContent(finalValue) || hasSecretContent(candKey) || hasSecretContent(candSourceLabel)) {
+        return { ok: false, status: 400, code: "SECRET_CONTENT_BLOCKED" };
+      }
+    }
+
+    const defaultSensForCat = CATEGORY_DEFAULT_SENSITIVITY[finalCategory] || "personal";
+    const resolvedSens = categoryChanged
+      ? defaultSensForCat
+      : ALLOWED_RETRIEVAL_TIERS.has(origSens)
+        ? origSens
+        : defaultSensForCat;
+
     const cand = {
       candidate_id: String(candRow.candidate_id || candRow.id || ""),
-      category: String(candRow.category || "project_dev").trim().toLowerCase(),
+      category: finalCategory,
       subject: String(candRow.subject || "self").trim(),
       attribute: attr,
-      key: String(candRow.key || `${candRow.subject || "self"}.${attr}`).trim(),
-      value: String(candRow.proposed_value ?? candRow.value ?? "").trim(),
-      sensitivity_level: String(candRow.sensitivity_level || "personal").trim().toLowerCase(),
-      source_label: String(candRow.source_label || candRow.source_id || "Approved Candidate").trim(),
+      key: candKey,
+      value: finalValue,
+      sensitivity_level: resolvedSens,
+      source_label: candSourceLabel,
       created_at: String(candRow.created_at || candRow.recorded_at || "")
     };
     const nowIso = new Date(now()).toISOString();
@@ -1110,6 +1271,10 @@ export function createLiveGoogleMemoryCore({
       candTable.headers,
       candRow,
       {
+        category: cand.category,
+        proposed_value: cand.value,
+        value: cand.value,
+        sensitivity_level: cand.sensitivity_level,
         review_status: nextStatus,
         status: nextStatus,
         reviewed_at: nowIso,
@@ -1187,13 +1352,38 @@ export function createLiveGoogleMemoryCore({
     return { ok: true, status: 200, code: "CANDIDATE_REJECTED", candidate_id: candidateId };
   }
 
-  async function correctMemory({ memoryId, newValue, expectedVersion = null, reason = "", approved = false, approvalId = null } = {}) {
+  async function correctMemory({
+    memoryId,
+    newValue,
+    newCategory = null,
+    expectedVersion = null,
+    reason = "",
+    approved = false,
+    approvalId = null
+  } = {}) {
     if (!approved) {
       return { ok: false, status: 403, code: "APPROVAL_REQUIRED" };
     }
     const cleanVal = String(newValue ?? "").trim();
-    if (!cleanVal || hasFormulaInjection(cleanVal) || hasSecretContent(cleanVal)) {
+    if (!cleanVal || cleanVal.length > 4000) {
       return { ok: false, status: 400, code: "INVALID_MEMORY_VALUE" };
+    }
+    if (hasFormulaInjection(cleanVal)) {
+      return { ok: false, status: 400, code: "FORMULA_INJECTION_BLOCKED" };
+    }
+    if (hasSecretContent(cleanVal)) {
+      return { ok: false, status: 400, code: "SECRET_CONTENT_BLOCKED" };
+    }
+    let nextCategory = null;
+    if (newCategory !== null && newCategory !== undefined && String(newCategory).trim() !== "") {
+      const cat = String(newCategory).trim().toLowerCase();
+      if (PROHIBITED_CATEGORIES.has(cat)) {
+        return { ok: false, status: 400, code: "CREDENTIALS_HARD_BLOCKED" };
+      }
+      if (!SHAREABLE_LIFE_CATEGORIES.includes(cat)) {
+        return { ok: false, status: 400, code: "INVALID_CATEGORY" };
+      }
+      nextCategory = cat;
     }
     const safeReason = validateSafeMetadata(reason || "owner_correction");
     const safeApprovalId = validateSafeMetadata(approvalId || "");
@@ -1206,12 +1396,28 @@ export function createLiveGoogleMemoryCore({
     if (!existing) {
       return { ok: false, status: 404, code: "MEMORY_NOT_FOUND" };
     }
+    if (existing.is_revoked) {
+      return { ok: false, status: 409, code: "MEMORY_ALREADY_REVOKED" };
+    }
+    if (existing.confirmation_status !== "confirmed") {
+      return { ok: false, status: 409, code: "MEMORY_NOT_CONFIRMED" };
+    }
     if (expectedVersion !== null && expectedVersion !== undefined && Number(expectedVersion) !== existing.version) {
       return { ok: false, status: 409, code: "VERSION_CONFLICT", current_version: existing.version };
     }
 
     const nowIso = new Date(now()).toISOString();
     const nextVersion = existing.version + 1;
+    const categoryChanged = Boolean(nextCategory && nextCategory !== existing.category);
+    const finalCategory = nextCategory || existing.category;
+    const existingSensRank = SENSITIVITY_RANK[existing.sensitivity_level] ?? 1;
+    const targetCatSens = CATEGORY_DEFAULT_SENSITIVITY[finalCategory] || existing.sensitivity_level;
+    const targetCatRank = SENSITIVITY_RANK[targetCatSens] ?? 1;
+    const finalSens = categoryChanged
+      ? targetCatRank > existingSensRank
+        ? targetCatSens
+        : existing.sensitivity_level
+      : existing.sensitivity_level;
 
     await appendTabRow("PRIVATE_VERSIONS", [
       generateId("ver"),
@@ -1227,7 +1433,9 @@ export function createLiveGoogleMemoryCore({
       existing.__headers,
       existing.__rawRow,
       {
+        category: finalCategory,
         value: cleanVal,
+        sensitivity_level: finalSens,
         version: String(nextVersion),
         last_verified_at: nowIso,
         updated_at: nowIso,
@@ -1236,13 +1444,13 @@ export function createLiveGoogleMemoryCore({
       },
       [
         existing.memory_id,
-        existing.category,
+        finalCategory,
         existing.subject,
         existing.attribute,
         existing.key,
         cleanVal,
         existing.confirmation_status,
-        existing.sensitivity_level,
+        finalSens,
         existing.is_revoked ? "TRUE" : "FALSE",
         String(nextVersion),
         existing.entity_id || "",
@@ -1257,7 +1465,7 @@ export function createLiveGoogleMemoryCore({
       ok: true,
       status: 200,
       code: "MEMORY_CORRECTED",
-      memory: { ...existing, value: cleanVal, version: nextVersion, last_verified_at: nowIso }
+      memory: { ...existing, category: finalCategory, sensitivity_level: finalSens, value: cleanVal, version: nextVersion, last_verified_at: nowIso }
     };
   }
 
@@ -1323,6 +1531,7 @@ export function createLiveGoogleMemoryCore({
   return {
     backend: "google_live_sheets",
     retrieveContext,
+    listMemories,
     listCandidates,
     listConflicts,
     createCandidate,

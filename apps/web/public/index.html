@@ -268,36 +268,52 @@
         <section id="tab-memory" class="tab-panel" aria-label="기억">
           <form id="memorySearchForm" class="search-bar-form">
             <span class="search-glyph" aria-hidden="true">🔍</span>
-            <input id="memorySearchInput" type="search" placeholder="확정 기억 키워드 검색 (₩0 결정론 검색)" autocomplete="off" />
+            <input id="memorySearchInput" type="search" placeholder="확정 기억 키워드 검색 (카테고리 내 필터 · ₩0)" autocomplete="off" />
             <button class="btn primary sm" type="submit">검색</button>
           </form>
 
           <section class="section-block">
             <div class="section-head">
-              <h3>승인 대기 후보</h3>
-              <span id="candidateCount" class="micro-label accent-rose-text">PENDING: 0</span>
+              <h3>카테고리별 확정 기억</h3>
+              <span id="memoryTotalCount" class="pill ok">총 0건 · 직접 열람·수정 가능</span>
             </div>
-            <div id="candidateList" class="stack-list"></div>
+            <p class="body-muted" style="margin:0;">일반 건강·정신건강·복용약·인간관계·재정 정보는 생활 지원 핵심 기억으로 정상 활용되며, 비밀번호·계좌번호·카드번호·API키만 영구 차단됩니다.</p>
+            <div id="memoryCategoryTabs" class="mem-cat-tabs" role="tablist" aria-label="기억 카테고리"></div>
+            <div id="memoryResults" class="stack-list"></div>
           </section>
 
           <section class="section-block">
             <div class="section-head">
-              <h3>확정된 기억 (Memory Core)</h3>
-              <span class="pill ok">미승인·철회 자동 제외</span>
+              <h3>승인 대기 후보 (수정 후 반영 가능)</h3>
+              <span id="candidateCount" class="micro-label accent-rose-text">PENDING: 0</span>
             </div>
-            <div id="memoryResults" class="stack-list"></div>
+            <p class="body-muted" style="margin:0;">내용이나 카테고리가 틀렸으면 바로 고친 뒤 [승인 반영]을 누르세요.</p>
+            <div id="candidateList" class="stack-list"></div>
           </section>
 
           <!-- M5: Official AI App Context Sharing Test Scenario Panel -->
           <section class="section-block">
             <div class="section-head">
-              <h3>M5 · 공식 AI 앱 맥락 공유 (테스트)</h3>
-              <span class="pill">수동 승인 · non_sensitive 전용</span>
+              <h3>M5 · 공식 AI 앱 맥락 공유</h3>
+              <span class="pill">카테고리 선택 · 보안정보 자동 차단</span>
             </div>
 
             <article class="card m5-card">
+              <div class="micro-label accent-rose-text">포함할 기억 카테고리 선택 (AI에게 카테고리별로 구분 전달)</div>
+              <p class="body-muted">비밀번호·계좌번호·카드번호·API키·미승인·철회 기억은 항상 자동 차단됩니다. 아래에서 전달할 생활·업무 카테고리를 고르세요.</p>
+              <div id="m5CategoryChecks" class="m5-cat-grid">
+                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="project_dev" checked /> 프로젝트·개발</label>
+                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="profile_preference" checked /> 성향·취향</label>
+                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="work_study_goal" checked /> 업무·학습·목표</label>
+                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="health_medication" checked /> 건강·정신건강·약</label>
+                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="family_relationship" checked /> 가족·인간관계</label>
+                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="finance" checked /> 재정 (일반)</label>
+              </div>
+            </article>
+
+            <article class="card m5-card">
               <div class="micro-label accent-rose-text">STEP 1 · M5-01 SHARED PROFILE</div>
-              <p class="body-muted">개인·민감·미승인·철회 기억을 자동 제외하고, 승인된 비민감 기억과 활성 목표로 최신 Shared Profile을 만듭니다.</p>
+              <p class="body-muted">선택한 카테고리의 승인 기억과 활성 목표로 최신 Shared Profile을 카테고리별로 정리해 생성합니다.</p>
               <button id="btnM5GenerateProfile" class="btn secondary sm" type="button">Shared Profile 생성·갱신</button>
               <div id="m5ProfileSummary" class="m5-preview-box hidden"></div>
             </article>
@@ -319,7 +335,7 @@
               </div>
               <div class="m5-check-row">
                 <label><input id="m5IncludeGoals" type="checkbox" checked /> 활성 목표 포함</label>
-                <label><input id="m5IncludeMemories" type="checkbox" checked /> 비민감 기억 포함</label>
+                <label><input id="m5IncludeMemories" type="checkbox" checked /> 선택한 카테고리 기억 포함</label>
               </div>
               <div class="btn-row">
                 <button id="btnM5PreviewPkg" class="btn outline" type="button">포함/제외 미리보기</button>
@@ -586,6 +602,38 @@
           <button id="btnSubmitAbortReason" class="btn primary" type="button">기록</button>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Memory Edit -->
+  <dialog id="memoryEditModal" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>확정 기억 수정</h3>
+        <button class="icon-btn" data-close-modal="memoryEditModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p id="memoryEditMeta" class="modal-sub"></p>
+      <form id="memoryEditForm" class="stack-list">
+        <label class="m5-field">
+          <span class="micro-label">카테고리</span>
+          <select id="memoryEditCategory" class="select-input">
+            <option value="project_dev">프로젝트 · 개발</option>
+            <option value="profile_preference">성향 · 취향</option>
+            <option value="work_study_goal">업무 · 학습 · 목표</option>
+            <option value="health_medication">건강 · 정신건강 · 복용약</option>
+            <option value="family_relationship">가족 · 인간관계</option>
+            <option value="finance">재정 (일반)</option>
+          </select>
+        </label>
+        <label class="m5-field">
+          <span class="micro-label">기억 내용 (비밀번호·계좌번호·카드번호·API키는 자동 차단)</span>
+          <textarea id="memoryEditValue" rows="4" maxlength="1000" required></textarea>
+        </label>
+        <div class="btn-row">
+          <button class="btn primary" type="submit">수정 저장</button>
+          <button class="btn outline" data-close-modal="memoryEditModal" type="button">취소</button>
+        </div>
+      </form>
     </div>
   </dialog>
 

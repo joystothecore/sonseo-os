@@ -24,11 +24,22 @@ const SECRET_VALUE_PATTERNS = [
   /\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b/,
   /\bAIza[0-9A-Za-z_-]{30,}\b/,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{25,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\b1\/\/0[0-9A-Za-z_-]{20,}\b/,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   /\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(?:password|passwd|pin|cvv|otp|secret_key)\s*[:=]\s*\S+/i,
-  /(?:비밀번호|패스워드|계좌번호|카드번호|주민등록번호|인증번호|보안코드)\s*(?:[:=는은이가]|\s)\s*[0-9A-Za-z*#-]{4,}/,
-  /\b\d{6}-[1-4]\d{6}\b/
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
+  /\b(?:password|passwd|pwd|pin|cvv|otp|secret_key|api[_-]?key|apikey|(?:access|refresh|auth|api)[_-]?token|client[_-]?secret|private[_-]?key)\s*(?:[:=]\s*|\s+)\S{4,}/i,
+  /(?:비밀번호|비번|패스워드|카드번호|주민등록번호|인증번호|보안코드|핀번호)(?:\s*[:=는은이가]|\s)\s*\S{4,}/,
+  /(?:계좌번호|계좌)(?:\s*[:=는은이가]|\s)\s*[\d*#](?:[\d*#-\s]{4,}[\d*#])/,
+  /\b\d{6}-[1-4]\d{6}\b/,
+  /\b(?:\d{4}[-\s]){3}\d{4}\b/,
+  /\b\d{16}\b/,
+  /\b\d{3}-\d{4,6}-\d{2,4}-\d{2,3}\b/,
+  /\b\d{6}-\d{2}-\d{6}\b/,
+  /\b(?!01[016789]-)\d{3,4}-\d{2,6}-\d{5,7}\b/,
+  /\b(?!01[016789]-)(?!19\d\d-|20\d\d-)\d{4}-\d{4}-\d{4}\b/
 ];
 
 const RESERVED_TAG_PATTERNS = [

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {
   createGoogleOAuthClient,
   createLiveGoogleCalendarTasks,
-  createLiveGoogleMemoryCore
+  createLiveGoogleMemoryCore,
+  hasSecretContent
 } from "../src/index.js";
 
 test("M4-08 P0: Google OAuth client caches token, deduplicates refresh, and fails closed on invalid_grant", async () => {
@@ -281,4 +282,163 @@ test("M4-01 live retrieveContext returns verified_items/needs_confirmation_items
   assert.equal(res.verified_items[0].memory_id, "mem_fresh");
   assert.equal(res.needs_confirmation_items.length, 1);
   assert.equal(res.needs_confirmation_items[0].memory_id, "mem_stale");
+});
+
+test("P0 secret filter blocks Korean bank accounts & 16-digit cards while allowing general life finance/health/phone", () => {
+  assert.equal(hasSecretContent("신한 계좌번호 110-123-456789 입금"), true);
+  assert.equal(hasSecretContent("카카오뱅크 3333-01-1234567"), true);
+  assert.equal(hasSecretContent("국민은행 123456-01-123456"), true);
+  assert.equal(hasSecretContent("농협 301-1234-5678-11"), true);
+  assert.equal(hasSecretContent("기업은행 123-123456-01-012"), true);
+  assert.equal(hasSecretContent("토스뱅크 1000-1234-5678"), true);
+  assert.equal(hasSecretContent("계좌 110123456789"), true);
+  assert.equal(hasSecretContent("법인카드 1234-5678-9012-3456"), true);
+  assert.equal(hasSecretContent("신한카드 4111111111111111"), true);
+  assert.equal(hasSecretContent("비밀번호: P@ssw0rd!"), true);
+  assert.equal(hasSecretContent("집 현관 비번 5678"), true);
+  assert.equal(hasSecretContent("api_key=abc1234567890"), true);
+  assert.equal(hasSecretContent("Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature123"), true);
+
+  assert.equal(hasSecretContent("월 생활비 예산 80만원, 비상금 200만원 목표"), false);
+  assert.equal(hasSecretContent("비상금 계좌 따로 만들어서 매달 저축하기"), false);
+  assert.equal(hasSecretContent("아침 식후 처방약 1정 복용, 수면 패턴 기록 중"), false);
+  assert.equal(hasSecretContent("가족과 주말 저녁 식사 예정"), false);
+  assert.equal(hasSecretContent("연락처 예시 010-1234-5678, 날짜 2026-12-02"), false);
+});
+
+test("Candidate edit-before-approve, category browse listMemories, and category correction work on live v4 sheet", async () => {
+  const candHeaders = [
+    "candidate_id", "idempotency_key", "target_memory_id", "expected_base_version", "action_type",
+    "category", "sub_category", "key", "proposed_value", "entity_id", "source_id", "recorded_at",
+    "valid_from", "valid_until", "sensitivity_level", "proposed_policy_id", "review_status",
+    "conflict_id", "created_at", "reviewed_at", "reviewer_note"
+  ];
+  const memHeaders = [
+    "memory_id", "category", "sub_category", "key", "value", "entity_id", "source_id",
+    "recorded_at", "valid_from", "valid_until", "confirmation_status", "version",
+    "storage_allowed", "sensitivity_level", "access_policy_id", "is_revoked",
+    "updated_at", "updated_by", "notes"
+  ];
+  const candRows = [
+    candHeaders,
+    ["cand_edit_1", "idk_e1", "", "", "create", "profile_preference", "", "self.med", "저녁 약 2정", "", "src_1", "2026-12-02T00:00:00Z", "", "", "personal", "", "pending", "", "2026-12-02T00:00:00Z", "", ""]
+  ];
+  const memRows = [
+    memHeaders,
+    ["mem_fin_1", "finance", "", "self.budget", "월 생활비 80만원 유지", "", "src_1", "2026-12-01T00:00:00Z", "", "", "confirmed", "1", "TRUE", "sensitive_personal", "POL_1", "FALSE", "2026-12-01T00:00:00Z", "owner", ""]
+  ];
+
+  const oauthClient = { async getAccessToken() { return "tok_test"; }, invalidate() {} };
+  const fetchFn = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || "GET").toUpperCase();
+    if (method === "GET" && u.includes("CANDIDATES")) {
+      return new Response(JSON.stringify({ values: candRows }), { status: 200 });
+    }
+    if (method === "GET" && u.includes("MEMORIES")) {
+      return new Response(JSON.stringify({ values: memRows }), { status: 200 });
+    }
+    if (method === "PUT" && u.includes("CANDIDATES")) {
+      const body = JSON.parse(init.body);
+      candRows[1] = body.values[0];
+      return new Response(JSON.stringify({ updatedRows: 1 }), { status: 200 });
+    }
+    if (method === "PUT" && u.includes("MEMORIES")) {
+      const body = JSON.parse(init.body);
+      memRows[1] = body.values[0];
+      return new Response(JSON.stringify({ updatedRows: 1 }), { status: 200 });
+    }
+    if (method === "POST" && u.includes("MEMORIES") && u.includes("append")) {
+      const body = JSON.parse(init.body);
+      memRows.push(body.values[0]);
+      return new Response(JSON.stringify({ updates: { updatedRows: 1 } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ values: [] }), { status: 200 });
+  };
+
+  const core = createLiveGoogleMemoryCore({
+    oauthClient,
+    spreadsheetId: "1234567890abcdef_test",
+    fetchFn,
+    now: () => Date.parse("2026-12-02T01:00:00Z")
+  });
+
+  // 1. Secret editedValue & credentials editedCategory are strictly blocked
+  const blockedSecret = await core.reviewCandidate({
+    candidateId: "cand_edit_1",
+    decision: "approve",
+    editedValue: "신한 110-123-456789"
+  });
+  assert.equal(blockedSecret.ok, false);
+  assert.equal(blockedSecret.code, "SECRET_CONTENT_BLOCKED");
+
+  const blockedCred = await core.reviewCandidate({
+    candidateId: "cand_edit_1",
+    decision: "approve",
+    editedCategory: "credentials"
+  });
+  assert.equal(blockedCred.ok, false);
+  assert.equal(blockedCred.code, "CREDENTIALS_HARD_BLOCKED");
+
+  // 2. Valid edit-before-approve updates both CANDIDATES and MEMORIES with new value + category
+  const approved = await core.reviewCandidate({
+    candidateId: "cand_edit_1",
+    decision: "approve",
+    editedValue: "아침 식후 처방약 1정 복용",
+    editedCategory: "health_medication"
+  });
+  assert.equal(approved.ok, true);
+  assert.equal(candRows[1][5], "health_medication");
+  assert.equal(candRows[1][8], "아침 식후 처방약 1정 복용");
+  assert.equal(candRows[1][16], "approved");
+  assert.equal(memRows.length, 3);
+  assert.equal(memRows[2][1], "health_medication");
+  assert.equal(memRows[2][4], "아침 식후 처방약 1정 복용");
+
+  // 3. listMemories returns category counts and category filter
+  const allListed = await core.listMemories();
+  assert.equal(allListed.ok, true);
+  assert.equal(allListed.total_count, 2);
+  assert.equal(allListed.categories.health_medication, 1);
+  assert.equal(allListed.categories.finance, 1);
+
+  const healthOnly = await core.listMemories({ category: "health_medication" });
+  assert.equal(healthOnly.count, 1);
+  assert.equal(healthOnly.items[0].value, "아침 식후 처방약 1정 복용");
+
+  // 4. correctMemory updates both value and category WITHOUT silently downgrading sensitivity_level (HIGH-3)
+  const corrected = await core.correctMemory({
+    memoryId: "mem_fin_1",
+    newValue: "월 생활비 90만원, 비상금 저축 중",
+    newCategory: "work_study_goal",
+    expectedVersion: 1,
+    approved: true
+  });
+  assert.equal(corrected.ok, true);
+  assert.equal(memRows[1][1], "work_study_goal");
+  assert.equal(memRows[1][4], "월 생활비 90만원, 비상금 저축 중");
+  assert.equal(memRows[1][13], "sensitive_personal", "Must never silently downgrade existing sensitivity_level");
+
+  // 5. reviewCandidate writes updated sensitivity_level when category changes (HIGH-2)
+  assert.equal(candRows[1][14], "sensitive_personal");
+  assert.equal(memRows[2][13], "sensitive_personal");
+
+  // 6. Existing credentials/prohibited row in CANDIDATES cannot be approved even without editedCategory (HIGH-2)
+  candRows.push([
+    "cand_cred_raw", "idk_c", "", "", "create", "credentials", "", "self.login", "내부 메모", "", "src_1",
+    "2026-12-02T00:00:00Z", "", "", "prohibited", "", "pending", "", "2026-12-02T00:00:00Z", "", ""
+  ]);
+  const credApprove = await core.reviewCandidate({ candidateId: "cand_cred_raw", decision: "approve" });
+  assert.equal(credApprove.ok, false);
+  assert.equal(credApprove.code, "CREDENTIALS_HARD_BLOCKED");
+
+  // 7. Revoked memory cannot be overwritten via correctMemory (MEDIUM-5)
+  memRows[1][15] = "TRUE";
+  const editRevoked = await core.correctMemory({
+    memoryId: "mem_fin_1",
+    newValue: "수정 시도",
+    approved: true
+  });
+  assert.equal(editRevoked.ok, false);
+  assert.equal(editRevoked.code, "MEMORY_ALREADY_REVOKED");
 });

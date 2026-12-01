@@ -1015,7 +1015,7 @@ body {
   color: var(--accent-primary);
 }
 
-/* Memory Search */
+/* Memory Search & Category Browser */
 .search-bar-form {
   display: flex;
   align-items: center;
@@ -1029,6 +1029,130 @@ body {
   border: none;
   background: transparent;
   padding: 6px 4px;
+}
+
+.mem-cat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mem-cat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.mem-cat-tab:hover {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+.mem-cat-tab.active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #fff;
+}
+.mem-cat-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.mem-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 2px 2px;
+  margin-top: 6px;
+  border-bottom: 1px solid var(--border-default);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-primary);
+}
+
+.mem-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mem-card-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cand-edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cand-cat-select {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-sub);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cand-edit-input {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-sub);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.cand-edit-input:focus,
+.cand-cat-select:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+.cand-edited-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  color: var(--ok);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.m5-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.m5-cat-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sub);
+  border: 1px solid var(--border-default);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.m5-cat-chip input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent-primary);
 }
 
 /* Status Tab & Theme Picker (Figma 05 · 상태) */
