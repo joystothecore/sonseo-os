@@ -99,6 +99,26 @@ function parseBool(val) {
   return s === "true" || s === "1" || s === "yes";
 }
 
+function columnLetter(colCount) {
+  let n = Math.max(1, Math.min(26, Math.floor(Number(colCount) || 13)));
+  return String.fromCharCode(64 + n);
+}
+
+function buildRowFromHeaders(headers, existingRow, patchFields, fallbackArray) {
+  if (!Array.isArray(headers) || headers.length === 0) {
+    return fallbackArray;
+  }
+  return headers.map((h) => {
+    if (Object.prototype.hasOwnProperty.call(patchFields, h)) {
+      return patchFields[h] === null || patchFields[h] === undefined ? "" : String(patchFields[h]);
+    }
+    if (existingRow && Object.prototype.hasOwnProperty.call(existingRow, h)) {
+      return existingRow[h] === null || existingRow[h] === undefined ? "" : String(existingRow[h]);
+    }
+    return "";
+  });
+}
+
 function rowsToObjects(values) {
   if (!Array.isArray(values) || values.length < 2) return [];
   const headers = values[0].map((h) => String(h ?? "").trim().toLowerCase());
@@ -562,11 +582,11 @@ export function createLiveGoogleMemoryCore({
     }
   }
 
-  async function readTabRows(tabName, { optional = false } = {}) {
+  async function readTabTable(tabName, { optional = false } = {}) {
     assertSpreadsheetId();
     const cached = sheetCache.get(tabName);
     if (cached && now() - cached.at < cacheTtlMs) {
-      return cached.rows;
+      return { headers: cached.headers || [], rows: cached.rows };
     }
 
     const range = encodeURIComponent(`${tabName}!A1:Z500`);
@@ -578,7 +598,7 @@ export function createLiveGoogleMemoryCore({
 
     if (!res.ok) {
       if (optional && (res.status === 400 || res.status === 404)) {
-        return [];
+        return { headers: [], rows: [] };
       }
       const err = new Error(`Google Sheets read failed (${tabName}: ${res.status}).`);
       err.code = res.status === 403 ? "GOOGLE_SHEETS_FORBIDDEN" : "GOOGLE_SHEETS_READ_FAILED";
@@ -586,9 +606,18 @@ export function createLiveGoogleMemoryCore({
     }
 
     const data = await res.json().catch(() => ({}));
-    const rows = rowsToObjects(data?.values || []);
-    sheetCache.set(tabName, { at: now(), rows });
-    return rows;
+    const rawValues = Array.isArray(data?.values) ? data.values : [];
+    const headers = Array.isArray(rawValues[0])
+      ? rawValues[0].map((h) => String(h ?? "").trim().toLowerCase())
+      : [];
+    const rows = rowsToObjects(rawValues);
+    sheetCache.set(tabName, { at: now(), headers, rows });
+    return { headers, rows };
+  }
+
+  async function readTabRows(tabName, opts = {}) {
+    const table = await readTabTable(tabName, opts);
+    return table.rows;
   }
 
   async function appendTabRow(tabName, valuesArray) {
@@ -618,7 +647,8 @@ export function createLiveGoogleMemoryCore({
       err.code = "INVALID_SHEET_ROW_NUMBER";
       throw err;
     }
-    const range = encodeURIComponent(`${tabName}!A${safeRow}:M${safeRow}`);
+    const endCol = columnLetter(Math.max(13, valuesArray.length));
+    const range = encodeURIComponent(`${tabName}!A${safeRow}:${endCol}${safeRow}`);
     // P0: ALWAYS valueInputOption=RAW so Google Sheets NEVER evaluates formulas
     const url = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(safeSheetId)}/values/${range}?valueInputOption=RAW`;
     const res = await googleApiFetch(oauthClient, fetchFn, url, {
@@ -645,11 +675,12 @@ export function createLiveGoogleMemoryCore({
 
   async function loadNormalizedMemories() {
     let sourceTab = "MEMORIES";
-    let rawRows = await readTabRows("MEMORIES", { optional: true });
-    if (rawRows.length === 0) {
+    let table = await readTabTable("MEMORIES", { optional: true });
+    if (table.rows.length === 0) {
       sourceTab = "M4_APPROVED_EXPORT";
-      rawRows = await readTabRows("M4_APPROVED_EXPORT", { optional: true });
+      table = await readTabTable("M4_APPROVED_EXPORT", { optional: true });
     }
+    const rawRows = table.rows;
     const seenIds = new Set();
     const normalized = [];
 
@@ -657,7 +688,9 @@ export function createLiveGoogleMemoryCore({
       const memoryId = String(row.memory_id || row.id || "").trim();
       const category = String(row.category || "project_dev").trim().toLowerCase();
       const subject = String(row.subject || "self").trim();
-      const attribute = String(row.attribute || "note").trim();
+      const attribute = String(
+        row.attribute || row.sub_category || (row.key ? String(row.key).split(".").slice(1).join(".") : "note")
+      ).trim();
       const key = String(row.key || `${subject}.${attribute}`).trim();
       const value = String(row.value ?? row.content ?? "").trim();
       const status = String(row.confirmation_status || row.status || "").trim().toLowerCase();
@@ -690,10 +723,12 @@ export function createLiveGoogleMemoryCore({
         is_revoked: isRevoked,
         version: Math.max(1, Number(row.version) || 1),
         entity_id: row.entity_id || null,
-        last_verified_at: row.last_verified_at || null,
-        source_label: String(row.source_label || "Google Memory Core"),
+        last_verified_at: row.last_verified_at || row.updated_at || row.recorded_at || null,
+        source_label: String(row.source_label || row.source_id || "Google Memory Core"),
         __rowNumber: row.__rowNumber,
-        __tabName: sourceTab
+        __tabName: sourceTab,
+        __headers: table.headers,
+        __rawRow: row
       });
     }
     return normalized;
@@ -836,37 +871,56 @@ export function createLiveGoogleMemoryCore({
     };
   }
 
+  function resolveCandidateStatus(r) {
+    const raw = String(r.review_status || r.status || "").trim().toLowerCase();
+    if (raw) return raw;
+    if (String(r.reviewed_at || "").trim()) return "reviewed";
+    return "pending";
+  }
+
   async function listCandidates({ status = "pending" } = {}) {
     const rows = await readTabRows("CANDIDATES", { optional: true });
     const target = String(status || "pending").trim().toLowerCase();
     return rows
-      .filter((r) => !target || target === "all" || String(r.status || "pending").trim().toLowerCase() === target)
-      .map((r) => ({
-        candidate_id: String(r.candidate_id || r.id || ""),
-        category: String(r.category || "project_dev"),
-        subject: String(r.subject || "self"),
-        attribute: String(r.attribute || "note"),
-        key: cleanUntrusted(String(r.key || `${r.subject || "self"}.${r.attribute || "note"}`)),
-        value: cleanUntrusted(String(r.value || "")),
-        sensitivity_level: String(r.sensitivity_level || "personal"),
-        status: String(r.status || "pending"),
-        source_label: cleanUntrusted(String(r.source_label || "Google Sheets")),
-        created_at: String(r.created_at || "")
-      }));
+      .filter((r) => {
+        const rowStatus = resolveCandidateStatus(r);
+        return !target || target === "all" || rowStatus === target;
+      })
+      .map((r) => {
+        const rowStatus = resolveCandidateStatus(r);
+        const attr = String(
+          r.attribute || r.sub_category || (r.key ? String(r.key).split(".").slice(1).join(".") : "note")
+        );
+        return {
+          candidate_id: String(r.candidate_id || r.id || ""),
+          category: String(r.category || "project_dev"),
+          subject: String(r.subject || "self"),
+          attribute: attr,
+          key: cleanUntrusted(String(r.key || `${r.subject || "self"}.${attr}`)),
+          value: cleanUntrusted(String(r.proposed_value ?? r.value ?? "")),
+          sensitivity_level: String(r.sensitivity_level || "personal"),
+          status: rowStatus,
+          source_label: cleanUntrusted(String(r.source_label || r.source_id || "Google Sheets")),
+          created_at: String(r.created_at || r.recorded_at || "")
+        };
+      });
   }
 
   async function listConflicts({ status = "open" } = {}) {
     const rows = await readTabRows("CONFLICTS", { optional: true });
     const target = String(status || "open").trim().toLowerCase();
     return rows
-      .filter((r) => !target || target === "all" || String(r.status || "open").trim().toLowerCase() === target)
+      .filter((r) => {
+        const rowStatus = String(r.resolution_status || r.status || "open").trim().toLowerCase();
+        return !target || target === "all" || rowStatus === target;
+      })
       .map((r) => ({
         conflict_id: String(r.conflict_id || r.id || ""),
-        memory_key: cleanUntrusted(String(r.memory_key || r.key || "")),
+        memory_key: cleanUntrusted(String(r.memory_key || r.key || r.memory_id || "")),
         existing_value: cleanUntrusted(String(r.existing_value || "")),
         proposed_value: cleanUntrusted(String(r.proposed_value || "")),
-        status: String(r.status || "open"),
-        created_at: String(r.created_at || "")
+        status: String(r.resolution_status || r.status || "open"),
+        created_at: String(r.created_at || r.proposed_recorded_at || "")
       }));
   }
 
@@ -901,7 +955,8 @@ export function createLiveGoogleMemoryCore({
       created_at: nowIso
     };
 
-    await appendTabRow("CANDIDATES", [
+    const candTable = await readTabTable("CANDIDATES", { optional: true });
+    const fallbackRow = [
       candidate.candidate_id,
       candidate.category,
       candidate.subject,
@@ -912,7 +967,41 @@ export function createLiveGoogleMemoryCore({
       candidate.status,
       candidate.source_label,
       candidate.created_at
-    ]);
+    ];
+    const rowValues = buildRowFromHeaders(
+      candTable.headers,
+      null,
+      {
+        candidate_id: candidate.candidate_id,
+        idempotency_key: idemKey || candidate.candidate_id,
+        target_memory_id: "",
+        expected_base_version: "",
+        action_type: "create",
+        category: candidate.category,
+        sub_category: candidate.attribute,
+        subject: candidate.subject,
+        attribute: candidate.attribute,
+        key: candidate.key,
+        proposed_value: candidate.value,
+        value: candidate.value,
+        entity_id: "",
+        source_id: candidate.source_label,
+        source_label: candidate.source_label,
+        recorded_at: nowIso,
+        valid_from: "",
+        valid_until: "",
+        sensitivity_level: candidate.sensitivity_level,
+        proposed_policy_id: "",
+        review_status: "pending",
+        status: "pending",
+        conflict_id: "",
+        created_at: nowIso,
+        reviewed_at: "",
+        reviewer_note: ""
+      },
+      fallbackRow
+    );
+    await appendTabRow("CANDIDATES", rowValues);
 
     if (idemKey) idemMap.set(idemKey, candidate);
     return { ok: true, status: 201, code: "CANDIDATE_CREATED", deduplicated: false, candidate };
@@ -952,59 +1041,104 @@ export function createLiveGoogleMemoryCore({
       return { ok: false, status: 400, code: "INVALID_AUDIT_METADATA" };
     }
 
-    const rawRows = await readTabRows("CANDIDATES", { optional: true });
-    const candRow = rawRows.find(
-      (r) => String(r.candidate_id || r.id || "") === candidateId && String(r.status || "pending").trim().toLowerCase() === "pending"
+    const candTable = await readTabTable("CANDIDATES", { optional: true });
+    const candRow = candTable.rows.find(
+      (r) => String(r.candidate_id || r.id || "") === candidateId && resolveCandidateStatus(r) === "pending"
     );
     if (!candRow) {
       return { ok: false, status: 404, code: "CANDIDATE_NOT_FOUND" };
     }
 
+    const attr = String(
+      candRow.attribute || candRow.sub_category || (candRow.key ? String(candRow.key).split(".").slice(1).join(".") : "note")
+    ).trim();
     const cand = {
       candidate_id: String(candRow.candidate_id || candRow.id || ""),
       category: String(candRow.category || "project_dev").trim().toLowerCase(),
       subject: String(candRow.subject || "self").trim(),
-      attribute: String(candRow.attribute || "note").trim(),
-      key: String(candRow.key || `${candRow.subject || "self"}.${candRow.attribute || "note"}`).trim(),
-      value: String(candRow.value || "").trim(),
+      attribute: attr,
+      key: String(candRow.key || `${candRow.subject || "self"}.${attr}`).trim(),
+      value: String(candRow.proposed_value ?? candRow.value ?? "").trim(),
       sensitivity_level: String(candRow.sensitivity_level || "personal").trim().toLowerCase(),
-      source_label: String(candRow.source_label || "Approved Candidate").trim(),
-      created_at: String(candRow.created_at || "")
+      source_label: String(candRow.source_label || candRow.source_id || "Approved Candidate").trim(),
+      created_at: String(candRow.created_at || candRow.recorded_at || "")
     };
     const nowIso = new Date(now()).toISOString();
     const nextStatus = act === "approve" ? "approved" : "rejected";
 
-    // H-1: Update CANDIDATES row status so it cannot be re-approved repeatedly
-    await updateTabRow("CANDIDATES", candRow.__rowNumber, [
-      cand.candidate_id,
-      cand.category,
-      cand.subject,
-      cand.attribute,
-      cand.key,
-      cand.value,
-      cand.sensitivity_level,
-      nextStatus,
-      cand.source_label,
-      cand.created_at
-    ]);
-
-    if (act === "approve") {
-      const memoryId = generateId("mem");
-      await appendTabRow("MEMORIES", [
-        memoryId,
+    // H-1: Update CANDIDATES row status (header-aware so 21-col v4 sheets keep all columns intact)
+    const updatedCandRow = buildRowFromHeaders(
+      candTable.headers,
+      candRow,
+      {
+        review_status: nextStatus,
+        status: nextStatus,
+        reviewed_at: nowIso,
+        reviewer_note: safeReason || nextStatus
+      },
+      [
+        cand.candidate_id,
         cand.category,
         cand.subject,
         cand.attribute,
         cand.key,
         cand.value,
-        "confirmed",
         cand.sensitivity_level,
-        "FALSE",
-        "1",
-        "",
-        nowIso,
-        cand.source_label
-      ]);
+        nextStatus,
+        cand.source_label,
+        cand.created_at
+      ]
+    );
+    await updateTabRow("CANDIDATES", candRow.__rowNumber, updatedCandRow);
+
+    if (act === "approve") {
+      const memoryId = generateId("mem");
+      const memTable = await readTabTable("MEMORIES", { optional: true });
+      const newMemRow = buildRowFromHeaders(
+        memTable.headers,
+        null,
+        {
+          memory_id: memoryId,
+          category: cand.category,
+          sub_category: cand.attribute,
+          subject: cand.subject,
+          attribute: cand.attribute,
+          key: cand.key,
+          value: cand.value,
+          entity_id: String(candRow.entity_id || ""),
+          source_id: cand.source_label,
+          source_label: cand.source_label,
+          recorded_at: nowIso,
+          valid_from: String(candRow.valid_from || ""),
+          valid_until: String(candRow.valid_until || ""),
+          confirmation_status: "confirmed",
+          version: "1",
+          storage_allowed: "TRUE",
+          sensitivity_level: cand.sensitivity_level,
+          access_policy_id: String(candRow.proposed_policy_id || ""),
+          is_revoked: "FALSE",
+          last_verified_at: nowIso,
+          updated_at: nowIso,
+          updated_by: "owner_web",
+          notes: safeReason || "approved_candidate"
+        },
+        [
+          memoryId,
+          cand.category,
+          cand.subject,
+          cand.attribute,
+          cand.key,
+          cand.value,
+          "confirmed",
+          cand.sensitivity_level,
+          "FALSE",
+          "1",
+          "",
+          nowIso,
+          cand.source_label
+        ]
+      );
+      await appendTabRow("MEMORIES", newMemRow);
       await appendTabRow("AUDIT_LOG", [nowIso, "CANDIDATE_APPROVED", candidateId, memoryId, safeApprovalId, safeReason]);
       invalidateCache("MEMORIES");
       return { ok: true, status: 200, code: "CANDIDATE_APPROVED", memory_id: memoryId, candidate_id: candidateId };
@@ -1049,22 +1183,35 @@ export function createLiveGoogleMemoryCore({
       safeReason,
       safeApprovalId
     ]);
-    // H-1: Update target row in MEMORIES so corrected value is immediately active
-    await updateTabRow(existing.__tabName || "MEMORIES", existing.__rowNumber, [
-      existing.memory_id,
-      existing.category,
-      existing.subject,
-      existing.attribute,
-      existing.key,
-      cleanVal,
-      existing.confirmation_status,
-      existing.sensitivity_level,
-      existing.is_revoked ? "TRUE" : "FALSE",
-      String(nextVersion),
-      existing.entity_id || "",
-      nowIso,
-      existing.source_label
-    ]);
+    // H-1: Update target row in MEMORIES (header-aware so 19-col v4 sheets keep all columns intact)
+    const correctedRow = buildRowFromHeaders(
+      existing.__headers,
+      existing.__rawRow,
+      {
+        value: cleanVal,
+        version: String(nextVersion),
+        last_verified_at: nowIso,
+        updated_at: nowIso,
+        updated_by: "owner_web",
+        notes: safeReason || existing.__rawRow?.notes || ""
+      },
+      [
+        existing.memory_id,
+        existing.category,
+        existing.subject,
+        existing.attribute,
+        existing.key,
+        cleanVal,
+        existing.confirmation_status,
+        existing.sensitivity_level,
+        existing.is_revoked ? "TRUE" : "FALSE",
+        String(nextVersion),
+        existing.entity_id || "",
+        nowIso,
+        existing.source_label
+      ]
+    );
+    await updateTabRow(existing.__tabName || "MEMORIES", existing.__rowNumber, correctedRow);
     await appendTabRow("AUDIT_LOG", [nowIso, "MEMORY_CORRECTED", existing.memory_id, String(nextVersion), safeApprovalId, safeReason]);
     invalidateCache(existing.__tabName || "MEMORIES");
     return {
@@ -1100,22 +1247,35 @@ export function createLiveGoogleMemoryCore({
       `REVOKED:${safeReason}`,
       safeApprovalId
     ]);
-    // H-1: Update target row in MEMORIES with is_revoked=TRUE so revoked memory NEVER leaks
-    await updateTabRow(existing.__tabName || "MEMORIES", existing.__rowNumber, [
-      existing.memory_id,
-      existing.category,
-      existing.subject,
-      existing.attribute,
-      existing.key,
-      existing.value,
-      existing.confirmation_status,
-      existing.sensitivity_level,
-      "TRUE",
-      String(existing.version),
-      existing.entity_id || "",
-      nowIso,
-      existing.source_label
-    ]);
+    // H-1: Update target row in MEMORIES with is_revoked=TRUE (header-aware for 19-col v4 sheets)
+    const revokedRow = buildRowFromHeaders(
+      existing.__headers,
+      existing.__rawRow,
+      {
+        is_revoked: "TRUE",
+        confirmation_status: "revoked",
+        last_verified_at: nowIso,
+        updated_at: nowIso,
+        updated_by: "owner_web",
+        notes: safeReason || existing.__rawRow?.notes || ""
+      },
+      [
+        existing.memory_id,
+        existing.category,
+        existing.subject,
+        existing.attribute,
+        existing.key,
+        existing.value,
+        existing.confirmation_status,
+        existing.sensitivity_level,
+        "TRUE",
+        String(existing.version),
+        existing.entity_id || "",
+        nowIso,
+        existing.source_label
+      ]
+    );
+    await updateTabRow(existing.__tabName || "MEMORIES", existing.__rowNumber, revokedRow);
     await appendTabRow("AUDIT_LOG", [nowIso, "MEMORY_REVOKED", existing.memory_id, "", safeApprovalId, safeReason]);
     invalidateCache(existing.__tabName || "MEMORIES");
     return { ok: true, status: 200, code: "MEMORY_REVOKED", memory: { ...existing, is_revoked: true } };

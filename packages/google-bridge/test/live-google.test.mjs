@@ -175,3 +175,82 @@ test("M4-03 & M4-08 P0: Live Calendar/Tasks enforces approvalId + single-shot no
   assert.equal(uncertain.code, "PROVIDER_WRITE_UNCERTAIN_NO_RETRY");
   assert.equal(postCalls, 1, "Must NEVER auto-retry uncertain 5xx external writes");
 });
+
+
+test("M4-01 v4 schema: CANDIDATES reads review_status & proposed_value, hides already-approved rows, and writes header-aligned 21-col rows", async () => {
+  const v4CandHeaders = [
+    "candidate_id", "idempotency_key", "target_memory_id", "expected_base_version", "action_type",
+    "category", "sub_category", "key", "proposed_value", "entity_id",
+    "source_id", "recorded_at", "valid_from", "valid_until", "sensitivity_level",
+    "proposed_policy_id", "review_status", "conflict_id", "created_at", "reviewed_at", "reviewer_note"
+  ];
+  const v4MemHeaders = [
+    "memory_id", "category", "sub_category", "key", "value", "entity_id", "source_id",
+    "recorded_at", "valid_from", "valid_until", "confirmation_status", "version",
+    "storage_allowed", "sensitivity_level", "access_policy_id", "is_revoked",
+    "updated_at", "updated_by", "notes"
+  ];
+  const candRows = [
+    v4CandHeaders,
+    [
+      "cand_old_approved", "idem_1", "mem_1", "1", "create",
+      "project_dev", "arch", "self.arch", "이미 승인된 과거 기억", "",
+      "src_v4", "2026-11-26T00:00:00Z", "", "", "non_sensitive",
+      "POL_DEV", "approved", "", "2026-11-26T00:00:00Z", "2026-11-26T01:00:00Z", "ok"
+    ],
+    [
+      "cand_new_pending", "idem_2", "", "", "create",
+      "profile_preference", "coffee", "self.coffee", "아침엔 따뜻한 아메리카노 선호", "",
+      "src_web", "2026-12-01T00:00:00Z", "", "", "personal",
+      "POL_PERSONAL", "pending", "", "2026-12-01T00:00:00Z", "", ""
+    ]
+  ];
+  const updatedPayloads = [];
+  const appendedMemRows = [];
+
+  const oauthClient = { async getAccessToken() { return "tok_test"; }, invalidate() {} };
+  const fetchFn = async (url, init = {}) => {
+    const u = String(url);
+    if (init.method === "GET" && u.includes("CANDIDATES")) {
+      return new Response(JSON.stringify({ values: candRows }), { status: 200 });
+    }
+    if (init.method === "GET" && u.includes("MEMORIES")) {
+      return new Response(JSON.stringify({ values: [v4MemHeaders] }), { status: 200 });
+    }
+    if (init.method === "PUT" && u.includes("CANDIDATES")) {
+      updatedPayloads.push({ url: u, row: JSON.parse(init.body).values[0] });
+      return new Response(JSON.stringify({ updatedRows: 1 }), { status: 200 });
+    }
+    if (init.method === "POST" && u.includes("MEMORIES")) {
+      appendedMemRows.push(JSON.parse(init.body).values[0]);
+      return new Response(JSON.stringify({ updates: { updatedRows: 1 } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const core = createLiveGoogleMemoryCore({
+    oauthClient,
+    spreadsheetId: "1234567890abcdef_test",
+    fetchFn,
+    now: () => Date.parse("2026-12-01T15:00:00Z")
+  });
+
+  const pending = await core.listCandidates({ status: "pending" });
+  assert.equal(pending.length, 1, "Already-approved v4 rows must not appear as pending");
+  assert.equal(pending[0].candidate_id, "cand_new_pending");
+  assert.equal(pending[0].value, "아침엔 따뜻한 아메리카노 선호");
+
+  const res = await core.reviewCandidate({ candidateId: "cand_new_pending", decision: "approve" });
+  assert.equal(res.ok, true);
+  assert.equal(updatedPayloads.length, 1);
+  assert.equal(updatedPayloads[0].row.length, 21, "Must preserve all 21 v4 columns");
+  assert.equal(updatedPayloads[0].row[8], "아침엔 따뜻한 아메리카노 선호");
+  assert.equal(updatedPayloads[0].row[16], "approved");
+  assert.match(updatedPayloads[0].url, /A3%3AU3|A3:U3/);
+
+  assert.equal(appendedMemRows.length, 1);
+  assert.equal(appendedMemRows[0].length, 19, "Must align to 19 v4 MEMORIES columns");
+  assert.equal(appendedMemRows[0][4], "아침엔 따뜻한 아메리카노 선호");
+  assert.equal(appendedMemRows[0][10], "confirmed");
+  assert.equal(appendedMemRows[0][15], "FALSE");
+});
