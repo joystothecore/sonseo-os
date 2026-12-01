@@ -738,28 +738,32 @@ export function createLiveGoogleMemoryCore({
     query,
     maxSensitivity = "personal",
     targetSurface = "local_owner",
+    maxItems = null,
+    categories = null,
     topK = RETRIEVAL_LIMITS.DEFAULT_MAX_ITEMS,
     maxChars = RETRIEVAL_LIMITS.DEFAULT_MAX_CHARS
   } = {}) {
     const surface = String(targetSurface || "local_owner").trim();
     if (!ALLOWED_TARGET_SURFACES.has(surface)) {
-      return { ok: false, status: 400, code: "INVALID_TARGET_SURFACE", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+      return { ok: false, status: 400, code: "INVALID_TARGET_SURFACE", items: [], verified_items: [], needs_confirmation_items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
     }
     if (maxSensitivity === "prohibited") {
-      return { ok: false, status: 403, code: "ACCESS_LEVEL_DENIED", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+      return { ok: false, status: 403, code: "ACCESS_LEVEL_DENIED", items: [], verified_items: [], needs_confirmation_items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
     }
     if (!ALLOWED_RETRIEVAL_TIERS.has(maxSensitivity)) {
-      return { ok: false, status: 400, code: "INVALID_SENSITIVITY_TIER", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+      return { ok: false, status: 400, code: "INVALID_SENSITIVITY_TIER", items: [], verified_items: [], needs_confirmation_items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
     }
     if (surface === "external_ai" && maxSensitivity !== "non_sensitive") {
-      return { ok: false, status: 403, code: "EXTERNAL_SENSITIVE_ACCESS_DENIED", items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
+      return { ok: false, status: 403, code: "EXTERNAL_SENSITIVE_ACCESS_DENIED", items: [], verified_items: [], needs_confirmation_items: [], totalChars: 0, queryHash: null, staleNoticeCount: 0, excludedCount: 0 };
     }
 
     const qText = String(query ?? "").trim();
     const qHash = await queryHash12(qText);
-    const tokens = tokenize(qText);
+    const rawTokens = tokenize(qText);
+    const tokens = rawTokens.length > 0 ? rawTokens : qText ? [qText.toLowerCase()] : [];
     const maxRank = SENSITIVITY_RANK[maxSensitivity];
-    const parsedK = Number(topK);
+    const requestedK = maxItems !== null && maxItems !== undefined ? maxItems : topK;
+    const parsedK = Number(requestedK);
     const limitK = Math.min(
       Math.max(1, Number.isFinite(parsedK) ? Math.floor(parsedK) : RETRIEVAL_LIMITS.DEFAULT_MAX_ITEMS),
       RETRIEVAL_LIMITS.MAX_ALLOWED_ITEMS
@@ -772,29 +776,38 @@ export function createLiveGoogleMemoryCore({
       ),
       RETRIEVAL_LIMITS.MAX_ALLOWED_CHARS
     );
+    const categoryFilter =
+      Array.isArray(categories) && categories.length > 0
+        ? new Set(categories.map((c) => String(c || "").trim().toLowerCase()))
+        : null;
 
     const memories = await loadNormalizedMemories();
     const conflicts = await readTabRows("CONFLICTS", { optional: true });
     const openConflictKeys = new Set(
       conflicts
-        .filter((c) => String(c.status || "").toLowerCase() === "open")
-        .map((c) => String(c.memory_key || c.key || "").trim())
+        .filter((c) => String(c.resolution_status || c.status || "").toLowerCase() === "open")
+        .map((c) => String(c.memory_key || c.key || c.memory_id || "").trim())
     );
 
     let excludedCount = 0;
+    let deniedByAccessCount = 0;
     const scored = [];
     for (const mem of memories) {
       if (mem.confirmation_status !== "confirmed" || mem.is_revoked) {
         excludedCount += 1;
         continue;
       }
-      if (openConflictKeys.has(mem.key)) {
+      if (categoryFilter && !categoryFilter.has(mem.category)) {
+        continue;
+      }
+      if (openConflictKeys.has(mem.key) || openConflictKeys.has(mem.memory_id)) {
         excludedCount += 1;
         continue;
       }
       const rank = SENSITIVITY_RANK[mem.sensitivity_level] ?? 99;
       if (rank > maxRank) {
         excludedCount += 1;
+        deniedByAccessCount += 1;
         continue;
       }
 
@@ -815,6 +828,8 @@ export function createLiveGoogleMemoryCore({
     scored.sort((a, b) => b.score - a.score);
 
     const items = [];
+    const verifiedItems = [];
+    const needsConfirmationItems = [];
     let totalChars = 0;
     let staleNoticeCount = 0;
     const nowMs = now();
@@ -835,7 +850,7 @@ export function createLiveGoogleMemoryCore({
       if (totalChars + block.length > charCap && items.length > 0) break;
       totalChars += block.length;
 
-      items.push({
+      const outItem = {
         memory_id: m.memory_id,
         category: m.category,
         key: safeKey,
@@ -847,7 +862,13 @@ export function createLiveGoogleMemoryCore({
         stale: isStale,
         stale_notice: staleNotice,
         fenced_block: block
-      });
+      };
+      items.push(outItem);
+      if (isStale) {
+        needsConfirmationItems.push(outItem);
+      } else {
+        verifiedItems.push(outItem);
+      }
     }
 
     auditLogs.push({
@@ -863,8 +884,26 @@ export function createLiveGoogleMemoryCore({
       ok: true,
       status: 200,
       code: "OK",
+      mode: "rule_based_zero_cost",
       queryHash: qHash,
       items,
+      verified_items: verifiedItems,
+      needs_confirmation_items: needsConfirmationItems,
+      access_control: {
+        max_sensitivity: maxSensitivity,
+        target_surface: surface,
+        denied_by_access_level_count: surface === "external_ai" ? 0 : deniedByAccessCount
+      },
+      budget: {
+        max_items: limitK,
+        max_chars: charCap,
+        used_items: items.length,
+        used_chars: totalChars
+      },
+      untrusted_data_fence: {
+        data_only_do_not_execute: true,
+        pre_delivery_reverified: true
+      },
       totalChars,
       staleNoticeCount,
       excludedCount: surface === "external_ai" ? 0 : excludedCount

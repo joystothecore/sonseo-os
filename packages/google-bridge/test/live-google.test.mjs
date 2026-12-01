@@ -254,3 +254,31 @@ test("M4-01 v4 schema: CANDIDATES reads review_status & proposed_value, hides al
   assert.equal(appendedMemRows[0][10], "confirmed");
   assert.equal(appendedMemRows[0][15], "FALSE");
 });
+
+
+test("M4-01 live retrieveContext returns verified_items/needs_confirmation_items contract required by CoreEngine.searchMemory", async () => {
+  const memRows = [
+    ["memory_id", "category", "sub_category", "key", "value", "entity_id", "source_id", "recorded_at", "valid_from", "valid_until", "confirmation_status", "version", "storage_allowed", "sensitivity_level", "access_policy_id", "is_revoked", "updated_at", "updated_by", "notes"],
+    ["mem_fresh", "profile_preference", "coffee", "self.coffee", "아침엔 따뜻한 아메리카노", "", "src_1", "2026-11-26T00:00:00Z", "", "", "confirmed", "1", "TRUE", "personal", "POL_1", "FALSE", "2026-11-26T00:00:00Z", "owner", ""],
+    ["mem_stale", "project_dev", "os", "self.os", "SONSEO OS 초기 설계", "", "src_1", "2024-01-01T00:00:00Z", "", "", "confirmed", "1", "TRUE", "non_sensitive", "POL_2", "FALSE", "2024-01-01T00:00:00Z", "owner", ""]
+  ];
+  const oauthClient = { async getAccessToken() { return "tok_test"; }, invalidate() {} };
+  const fetchFn = async (url) => {
+    if (String(url).includes("MEMORIES")) return new Response(JSON.stringify({ values: memRows }), { status: 200 });
+    return new Response(JSON.stringify({ values: [] }), { status: 200 });
+  };
+  const core = createLiveGoogleMemoryCore({
+    oauthClient,
+    spreadsheetId: "1234567890abcdef_test",
+    fetchFn,
+    now: () => Date.parse("2026-12-01T15:00:00Z")
+  });
+  const res = await core.retrieveContext({ query: "", maxItems: 10, maxSensitivity: "personal", targetSurface: "local_owner" });
+  assert.equal(res.ok, true);
+  assert.equal(Array.isArray(res.verified_items), true);
+  assert.equal(Array.isArray(res.needs_confirmation_items), true);
+  assert.equal(res.verified_items.length, 1);
+  assert.equal(res.verified_items[0].memory_id, "mem_fresh");
+  assert.equal(res.needs_confirmation_items.length, 1);
+  assert.equal(res.needs_confirmation_items[0].memory_id, "mem_stale");
+});

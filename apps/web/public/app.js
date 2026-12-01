@@ -957,15 +957,16 @@ function renderMemoryTab() {
   const resBox = $("memoryResults");
   resBox.innerHTML = "";
   if (state.memories.length === 0) {
-    resBox.innerHTML = `<div class="item-row">검색어를 입력해 승인된 기억을 조회하세요.</div>`;
+    resBox.innerHTML = `<div class="item-row">${state.memorySearched ? "일치하는 승인 기억이 없습니다. 다른 키워드나 빈 칸으로 검색해 보세요." : "검색어를 입력해 승인된 기억을 조회하세요. (빈 칸 검색 시 최근 기억 표시)"}</div>`;
   } else {
     for (const m of state.memories) {
       const card = document.createElement("div");
       card.className = "card";
+      const badgeText = m.stale ? "재확인 필요" : "CONFIRMED";
       card.innerHTML = `
-        <div class="micro-label">${escapeHtml(String(m.category || "MEMORY").toUpperCase())} · CONFIRMED</div>
+        <div class="micro-label">${escapeHtml(String(m.category || "MEMORY").toUpperCase())} · ${badgeText}</div>
         <strong>${escapeHtml(m.value)}</strong>
-        <div class="slot-meta">v${escapeHtml(m.version)} · ${escapeHtml(m.sensitivity_level)}</div>
+        <div class="slot-meta">${m.key ? `${escapeHtml(m.key)} · ` : ""}v${escapeHtml(m.version)} · ${escapeHtml(m.sensitivity_level)}</div>
       `;
       resBox.appendChild(card);
     }
@@ -1482,10 +1483,20 @@ function wireEvents() {
       renderMemoryTab();
       return;
     }
-    const res = await apiFetch(`/api/memory/search?q=${encodeURIComponent(q)}`);
-    if (res.ok) {
-      state.memories = res.data.verified_items || [];
+    const res = await apiFetch(
+      `/api/memory/search?q=${encodeURIComponent(q)}&maxSensitivity=sensitive_personal&maxItems=20`
+    );
+    if (res.ok && !res.data?.degraded) {
+      const verified = Array.isArray(res.data.verified_items) ? res.data.verified_items : [];
+      const needsCheck = Array.isArray(res.data.needs_confirmation_items) ? res.data.needs_confirmation_items : [];
+      state.memories = [...verified, ...needsCheck];
+      state.memorySearched = true;
       renderMemoryTab();
+      if (state.memories.length === 0) {
+        showToast(`"${q || "전체"}"와 일치하는 승인 기억이 없습니다.`);
+      }
+    } else {
+      showToast(`기억 검색 실패 (${res.data?.code || res.status})`);
     }
   });
 
