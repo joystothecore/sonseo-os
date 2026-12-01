@@ -923,8 +923,13 @@ async function syncWithBackend() {
 
     state.liveConnected = true;
     state.lastSyncError = null;
-    $("connectionBadge").textContent = "LIVE";
-    $("connectionBadge").className = "conn-badge live";
+    for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
+      const el = $(id);
+      if (el) {
+        el.textContent = "LIVE";
+        el.className = "conn-badge live";
+      }
+    }
     updateTelegramNotifBadge({
       configured: Boolean(readiness.data?.checks?.live_telegram_configured),
       sendEnabled: Boolean(readiness.data?.checks?.telegram_send_enabled),
@@ -1003,8 +1008,13 @@ async function syncWithBackend() {
     if (!state.lastSyncError) state.lastSyncError = err?.message || "offline";
   }
   state.liveConnected = false;
-  $("connectionBadge").textContent = "합성";
-  $("connectionBadge").className = "conn-badge demo";
+  for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
+    const el = $(id);
+    if (el) {
+      el.textContent = "합성";
+      el.className = "conn-badge demo";
+    }
+  }
   renderStatus(null);
   return false;
 }
