@@ -692,15 +692,21 @@ function renderMemoryTab() {
   }
 }
 
-function updateTelegramNotifBadge(configured = false) {
+function updateTelegramNotifBadge({ configured = false, sendEnabled = false, killSwitch = false } = {}) {
   const badge = $("tgNotifBadge");
   if (!badge) return;
-  if (configured) {
-    badge.textContent = "텔레그램 연결됨";
-    badge.className = "pill ok";
-  } else {
+  if (killSwitch) {
+    badge.textContent = "긴급 차단 활성";
+    badge.className = "pill";
+  } else if (!configured) {
     badge.textContent = "시크릿 설정 대기";
     badge.className = "pill";
+  } else if (!sendEnabled) {
+    badge.textContent = "텔레그램 발송 OFF";
+    badge.className = "pill";
+  } else {
+    badge.textContent = "텔레그램 발송 가능";
+    badge.className = "pill ok";
   }
 }
 
@@ -709,55 +715,99 @@ function renderNotifications() {
   const countEl = $("notifCount");
   if (!listEl) return;
   const active = state.notifications.filter((n) => n.status === "scheduled" || n.status === "snoozed");
-  if (countEl) countEl.textContent = `${active.length}건`;
+  const pendingCount = active.filter((n) => (n.delivery_state ?? "pending") === "pending").length;
+  const attentionCount = active.length - pendingCount;
+  if (countEl) countEl.textContent = `대기 ${pendingCount}건 · 확인 ${attentionCount}건`;
   listEl.innerHTML = "";
   if (active.length === 0) {
-    listEl.innerHTML = `<div class="item-row">예약된 텔레그램 알림이 없습니다. 위에서 알림을 예약하면 Cloudflare Cron이 자동 발송합니다.</div>`;
+    listEl.innerHTML = `<div class="item-row">대기 중이거나 확인이 필요한 알림이 없습니다.</div>`;
     return;
   }
   for (const n of active) {
+    const deliveryState = n.delivery_state ?? "pending";
+    const canModify = deliveryState === "pending";
+    const canAcknowledge = deliveryState === "failed" || deliveryState === "uncertain";
+
+    const labels = {
+      dispatching: "발송 처리 중 · 결과 미확인 (10분 후 확인 가능)",
+      delivered: "발송 완료",
+      failed: "발송 실패",
+      uncertain: "발송 결과 확인 필요",
+      legacy_unverified: "과거 발송 기록 · 미검증"
+    };
+
+    const statusLabel =
+      deliveryState === "pending"
+        ? n.channel === "web"
+          ? "웹 전용 · 자동 발송 없음"
+          : n.status === "snoozed"
+            ? "연기됨"
+            : "발송 대기"
+        : labels[deliveryState] ?? "상태 확인 필요";
     const at = n.scheduled_at ? new Date(n.scheduled_at).toTimeString().slice(0, 5) : "";
     const row = document.createElement("div");
     row.className = "timer-hist-item";
+    const actionButtonsHtml = canAcknowledge
+      ? `<button class="btn secondary sm" data-nact="acknowledge" type="button">확인 완료 (목록 정리)</button>`
+      : `<button class="btn outline sm" data-nact="snooze" type="button" ${canModify ? "" : "disabled"}>10분 연기</button>
+        <button class="btn outline sm" data-nact="cancel" type="button" ${canModify ? "" : "disabled"}>해제</button>`;
     row.innerHTML = `
       <div class="timer-hist-top">
         <strong>${escapeHtml(n.title)}</strong>
-        <span class="pill">${escapeHtml(n.status === "snoozed" ? `연기됨 · ${at}` : at)}</span>
+        <span class="pill">${escapeHtml(statusLabel + (at ? ` · ${at}` : ""))}</span>
       </div>
       <div class="btn-row" style="margin-top:4px;">
-        <button class="btn outline sm" data-nact="snooze" type="button">10분 연기</button>
-        <button class="btn outline sm" data-nact="cancel" type="button">해제</button>
+        ${actionButtonsHtml}
       </div>
     `;
-    row.querySelector('[data-nact="snooze"]').addEventListener("click", async () => {
+    row.querySelector('[data-nact="snooze"]')?.addEventListener("click", async () => {
       if (state.liveConnected) {
         const res = await apiFetch(`/api/notifications/${n.id}/snooze`, {
           method: "POST",
           body: JSON.stringify({ minutes: 10 })
         });
+        await syncWithBackend();
         if (res.ok) {
-          await syncWithBackend();
           showToast("알림을 10분 연기했습니다.");
-          return;
+        } else {
+          showToast(`알림 연기 불가 (${res.data?.code || res.status}). 최신 상태로 새로고침했습니다.`);
         }
+        return;
       }
       n.status = "snoozed";
       n.scheduled_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
       renderNotifications();
       showToast("알림을 10분 연기했습니다.");
     });
-    row.querySelector('[data-nact="cancel"]').addEventListener("click", async () => {
+    row.querySelector('[data-nact="cancel"]')?.addEventListener("click", async () => {
       if (state.liveConnected) {
         const res = await apiFetch(`/api/notifications/${n.id}/cancel`, { method: "POST" });
+        await syncWithBackend();
         if (res.ok) {
-          await syncWithBackend();
           showToast("예약 알림을 해제했습니다.");
-          return;
+        } else {
+          showToast(`알림 해제 불가 (${res.data?.code || res.status}). 최신 상태로 새로고침했습니다.`);
         }
+        return;
       }
       n.status = "cancelled";
       renderNotifications();
       showToast("예약 알림을 해제했습니다.");
+    });
+    row.querySelector('[data-nact="acknowledge"]')?.addEventListener("click", async () => {
+      if (state.liveConnected) {
+        const res = await apiFetch(`/api/notifications/${n.id}/acknowledge`, { method: "POST" });
+        await syncWithBackend();
+        if (res.ok) {
+          showToast("알림 상태를 확인하고 목록에서 정리했습니다.");
+        } else {
+          showToast(`확인 처리 실패 (${res.data?.code || res.status}). 최신 상태로 새로고침했습니다.`);
+        }
+        return;
+      }
+      n.status = "cancelled";
+      renderNotifications();
+      showToast("알림 상태를 확인하고 목록에서 정리했습니다.");
     });
     listEl.appendChild(row);
   }
@@ -875,7 +925,11 @@ async function syncWithBackend() {
     state.lastSyncError = null;
     $("connectionBadge").textContent = "LIVE";
     $("connectionBadge").className = "conn-badge live";
-    updateTelegramNotifBadge(Boolean(readiness.data?.checks?.live_telegram_configured));
+    updateTelegramNotifBadge({
+      configured: Boolean(readiness.data?.checks?.live_telegram_configured),
+      sendEnabled: Boolean(readiness.data?.checks?.telegram_send_enabled),
+      killSwitch: Boolean(readiness.data?.checks?.emergency_kill_switch_active)
+    });
 
     const brief = await apiFetch("/api/briefing");
     if (brief.ok) {
@@ -916,7 +970,7 @@ async function syncWithBackend() {
     if (pkgHist.ok) {
       state.m5PkgHistory = pkgHist.data.items || [];
     }
-    const nList = await apiFetch("/api/notifications");
+    const nList = await apiFetch("/api/notifications?status=active");
     if (nList.ok) {
       state.notifications = nList.data.notifications || nList.data.items || [];
     }
@@ -1335,7 +1389,11 @@ function wireEvents() {
     }
     const res = await apiFetch("/api/notifications/telegram/test", { method: "POST" });
     if (res.ok) {
-      setTgNotifStatusMsg("✅ 텔레그램으로 테스트 알림을 발송했습니다! 스마트폰/PC 텔레그램을 확인해 보세요.");
+      setTgNotifStatusMsg("✅ 텔레그램으로 고정 안내 테스트 알림을 발송했습니다! 스마트폰/PC 텔레그램을 확인해 보세요.");
+    } else if (res.data?.code === "KILL_SWITCH_ACTIVE") {
+      setTgNotifStatusMsg("긴급 차단 스위치(EMERGENCY_KILL_SWITCH=true)가 활성화되어 발송이 차단되었습니다.");
+    } else if (res.data?.code === "TELEGRAM_SEND_BLOCKED") {
+      setTgNotifStatusMsg("텔레그램 발송이 기본 차단(TELEGRAM_SEND_ENABLED=false) 상태입니다.");
     } else if (res.data?.code === "TELEGRAM_NOT_CONFIGURED") {
       setTgNotifStatusMsg("아직 TELEGRAM_BOT_TOKEN / TELEGRAM_OWNER_CHAT_ID 시크릿이 등록되지 않았습니다.");
     } else {
@@ -1350,7 +1408,11 @@ function wireEvents() {
     }
     const res = await apiFetch("/api/notifications/telegram/briefing", { method: "POST" });
     if (res.ok) {
-      setTgNotifStatusMsg("☀️ 오늘 일일 브리핑을 텔레그램으로 발송했습니다!");
+      setTgNotifStatusMsg("☀️ 텔레그램으로 브리핑 확인 안내 알림을 발송했습니다!");
+    } else if (res.data?.code === "KILL_SWITCH_ACTIVE") {
+      setTgNotifStatusMsg("긴급 차단 스위치가 활성화되어 브리핑 발송이 차단되었습니다.");
+    } else if (res.data?.code === "TELEGRAM_SEND_BLOCKED") {
+      setTgNotifStatusMsg("텔레그램 발송이 기본 차단(TELEGRAM_SEND_ENABLED=false) 상태입니다.");
     } else {
       setTgNotifStatusMsg(`브리핑 발송 실패 (${res.data?.code || res.status})`);
     }
@@ -1375,16 +1437,19 @@ function wireEvents() {
       if (res.ok) {
         $("notifTitleInput").value = "";
         await syncWithBackend();
-        setTgNotifStatusMsg(`✅ ${delayMin}분 뒤 텔레그램 알림을 예약했습니다. (Cloudflare Cron 자동 발송)`);
-        return;
+        setTgNotifStatusMsg(`✅ ${delayMin}분 뒤 텔레그램 알림을 예약했습니다. (발송 정책 허용 시 자동 발송)`);
+      } else {
+        setTgNotifStatusMsg(`알림 예약 실패 (${res.data?.code || res.status})`);
       }
+      return;
     }
     state.notifications.unshift({
       id: `ntf_local_${Date.now()}`,
       title,
       body: `${delayMin}분 전 예약된 알림입니다.`,
       scheduled_at: scheduledAt,
-      status: "scheduled"
+      status: "scheduled",
+      delivery_state: "pending"
     });
     $("notifTitleInput").value = "";
     renderNotifications();

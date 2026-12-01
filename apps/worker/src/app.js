@@ -164,6 +164,7 @@ export function createWorkerApp(deps = {}) {
       }));
 
     const externalSendEnabled = String(env.EXTERNAL_SEND_ENABLED ?? "false").trim() === "true";
+    const telegramSendEnabled = String(env.TELEGRAM_SEND_ENABLED ?? "false").trim() === "true";
     const emergencyKillSwitch = String(env.EMERGENCY_KILL_SWITCH ?? "false").trim().toLowerCase() === "true";
 
     const adapters = {
@@ -225,54 +226,159 @@ export function createWorkerApp(deps = {}) {
       now: nowFn
     });
 
-    return { store, memoryCore, calendarTasks, usageLimiter, aiRouter, core, externalSendEnabled, emergencyKillSwitch };
+    return {
+      store,
+      memoryCore,
+      calendarTasks,
+      usageLimiter,
+      aiRouter,
+      core,
+      externalSendEnabled,
+      telegramSendEnabled,
+      emergencyKillSwitch
+    };
   }
 
-  async function sendTelegramText(env = {}, text = "") {
+
+  const SAFE_TELEGRAM_TEXT =
+    "🔔 [SONSEO OS] 확인이 필요한 알림이 있습니다. 자세한 내용은 SONSEO OS에서 확인해 주세요.";
+
+  function telegramSendPolicy(env = {}) {
+    if (
+      String(env.EMERGENCY_KILL_SWITCH ?? "false")
+        .trim().toLowerCase() === "true"
+    ) {
+      return {
+        ok: false,
+        status: 503,
+        code: "KILL_SWITCH_ACTIVE"
+      };
+    }
+
+    if (
+      String(env.TELEGRAM_SEND_ENABLED ?? "false")
+        .trim() !== "true"
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        code: "TELEGRAM_SEND_BLOCKED"
+      };
+    }
+
+    return { ok: true };
+  }
+
+  async function sendTelegramText(
+    env = {}, _ignoredText = "", notificationId = null
+  ) {
+    const policy = telegramSendPolicy(env);
+    if (!policy.ok) return policy;
+
+    // Never forward notification titles, bodies,
+    // calendar details, or arbitrary caller text.
+    const cleanText = SAFE_TELEGRAM_TEXT;
+
     if (telegramSender) {
-      await telegramSender({ text: String(text) });
-      return { ok: true, code: "TELEGRAM_SENT_MOCK" };
-    }
-    if (!isConfiguredValue(env.TELEGRAM_BOT_TOKEN) || !isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)) {
-      return { ok: false, status: 400, code: "TELEGRAM_NOT_CONFIGURED" };
-    }
-    const botToken = String(env.TELEGRAM_BOT_TOKEN).trim();
-    const chatId = String(env.TELEGRAM_OWNER_CHAT_ID).trim();
-    const cleanText = String(text || "").trim().slice(0, 3800);
-    if (!cleanText) {
-      return { ok: false, status: 400, code: "EMPTY_TELEGRAM_TEXT" };
-    }
-    try {
-      const res = await fetchFn(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
-        method: "POST",
-        redirect: "error",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, text: cleanText }),
-        signal: AbortSignal.timeout(10000)
+      const result = await telegramSender({
+        id: notificationId,
+        channel: "telegram",
+        text: cleanText
       });
+
+      return result?.ok === true
+        ? { ok: true, code: "TELEGRAM_SENT_MOCK" }
+        : { ok: false, code: "TELEGRAM_MOCK_FAILED" };
+    }
+
+    if (
+      !isConfiguredValue(env.TELEGRAM_BOT_TOKEN) ||
+      !isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: "TELEGRAM_NOT_CONFIGURED"
+      };
+    }
+
+    const botToken =
+      String(env.TELEGRAM_BOT_TOKEN).trim();
+
+    const chatId =
+      String(env.TELEGRAM_OWNER_CHAT_ID).trim();
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 10000) : null;
+    try {
+      const res = await fetchFn(
+        `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
+        {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: cleanText
+          }),
+          ...(controller ? { signal: controller.signal } : {})
+        }
+      );
+
       if (!res.ok) {
-        return { ok: false, status: 502, code: "TELEGRAM_SEND_FAILED" };
+        return {
+          ok: false,
+          status: 502,
+          code: "TELEGRAM_SEND_FAILED"
+        };
       }
-      return { ok: true, status: 200, code: "TELEGRAM_SENT" };
+
+      const result = await res.json();
+
+      if (result?.ok !== true) {
+        return {
+          ok: false,
+          status: 502,
+          code: "TELEGRAM_SEND_FAILED"
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        code: "TELEGRAM_SENT"
+      };
     } catch {
-      return { ok: false, status: 502, code: "TELEGRAM_SEND_FAILED" };
+      return {
+        ok: false,
+        status: 502,
+        code: "TELEGRAM_SEND_FAILED"
+      };
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
     }
   }
 
   function makeNotificationSender(env = {}) {
-    if (telegramSender) return telegramSender;
     return async (notif) => {
-      const msg = `🔔 [SONSEO OS] ${notif.title}${notif.body ? `\n${notif.body}` : ""}`;
-      const sent = await sendTelegramText(env, msg);
-      if (!sent.ok) {
-        const err = new Error(sent.code);
-        err.code = sent.code;
-        throw err;
+      if (notif.channel !== "telegram") {
+        return {
+          ok: false,
+          code: "NOTIFICATION_CHANNEL_BLOCKED"
+        };
       }
+
+      return sendTelegramText(env, "", notif.id);
     };
   }
 
   async function scheduled(_event, env = {}) {
+    const policy = telegramSendPolicy(env);
+    if (!policy.ok) {
+      return { ok: true, code: policy.code, dispatchedCount: 0 };
+    }
     if (!isConfiguredValue(env.OWNER_ALLOWED_EMAIL)) return { ok: false, code: "AUTH_OWNER_NOT_CONFIGURED" };
     const runtime = resolveRuntime(env);
     const ownerId = String(env.OWNER_ALLOWED_EMAIL).trim().toLowerCase();
@@ -302,7 +408,7 @@ export function createWorkerApp(deps = {}) {
       });
     }
 
-    const dispatched = await runtime.core.dispatchDueNotifications({ ownerId, senderFn });
+    const dispatched = await runtime.core.dispatchDueNotifications({ ownerId, senderFn, channel: "telegram" });
     const count = Number(dispatched.dispatched_count ?? (dispatched.items || dispatched.dispatched || []).length);
     return { ok: true, dispatchedCount: count };
   }
@@ -362,7 +468,15 @@ export function createWorkerApp(deps = {}) {
 
       const runtime = resolveRuntime(env);
       store = runtime.store;
-      const { memoryCore, usageLimiter, aiRouter, core, externalSendEnabled, emergencyKillSwitch } = runtime;
+      const {
+        memoryCore,
+        usageLimiter,
+        aiRouter,
+        core,
+        externalSendEnabled,
+        telegramSendEnabled,
+        emergencyKillSwitch
+      } = runtime;
 
       // 1. Minimal non-sensitive health endpoint
       if (pathname === "/health" || pathname === "/api/health") {
@@ -381,6 +495,7 @@ export function createWorkerApp(deps = {}) {
             guardrails: {
               authEnforced: true,
               externalSendEnabled,
+              telegramSendEnabled,
               emergencyKillSwitch,
               freeGeminiPiiBlocked: true
             },
@@ -964,20 +1079,11 @@ export function createWorkerApp(deps = {}) {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
-        const brief = await core.buildDailyBriefing({ ownerId });
-        const evtLines = (brief.events || [])
-          .slice(0, 5)
-          .map((e) => `  - ${e.start}~${e.end} ${e.summary}`)
-          .join("\n");
-        const msg = [
-          `☀️ [SONSEO OS · ${brief.date_kst} 일일 브리핑]`,
-          brief.headline || "오늘은 핵심 1개만 끝내도 충분해요.",
-          `• 일정 ${(brief.events || []).length}건 / 할 일 ${(brief.tasks || []).length}건`,
-          evtLines ? `\n[오늘 일정]\n${evtLines}` : ""
-        ]
-          .filter(Boolean)
-          .join("\n");
-        const sent = await sendTelegramText(env, msg);
+        const policy = telegramSendPolicy(env);
+        if (!policy.ok) {
+          return jsonResponse({ ...policy, request_id: requestId }, { status: policy.status, requestId });
+        }
+        const sent = await sendTelegramText(env, "");
         return jsonResponse({ ...sent, request_id: requestId }, { status: sent.ok ? 200 : sent.status || 400, requestId });
       }
 
@@ -985,18 +1091,23 @@ export function createWorkerApp(deps = {}) {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
+        const policy = telegramSendPolicy(env);
+        if (!policy.ok) {
+          return jsonResponse({ ...policy, request_id: requestId }, { status: policy.status, requestId });
+        }
         const senderFn =
           telegramSender || (isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID))
             ? makeNotificationSender(env)
             : null;
         const dispatched = await core.dispatchDueNotifications({
           ownerId,
-          senderFn
+          senderFn,
+          channel: "telegram"
         });
         return jsonResponse({ ...dispatched, request_id: requestId }, { status: 200, requestId });
       }
 
-      const notifActionMatch = pathname.match(/^\/(?:api\/)?notifications\/([^/]+)\/(snooze|cancel)$/);
+      const notifActionMatch = pathname.match(/^\/(?:api\/)?notifications\/([^/]+)\/(snooze|cancel|acknowledge)$/);
       if (notifActionMatch) {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -1018,6 +1129,10 @@ export function createWorkerApp(deps = {}) {
             }
           }
           const res = await core.snoozeNotification({ ownerId, notificationId, minutes });
+          return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
+        }
+        if (verb === "acknowledge") {
+          const res = await core.acknowledgeNotification({ ownerId, notificationId });
           return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
         }
         const res = await core.cancelNotification({ ownerId, notificationId });
@@ -1503,6 +1618,9 @@ export function createWorkerApp(deps = {}) {
                 isConfiguredValue(env.CF_ACCESS_AUD) && isConfiguredValue(env.CF_ACCESS_TEAM_DOMAIN),
               owner_email_configured: isConfiguredValue(env.OWNER_ALLOWED_EMAIL),
               external_send_default_off: !externalSendEnabled,
+              telegram_send_default_off: !telegramSendEnabled,
+              telegram_send_enabled: telegramSendEnabled,
+              emergency_kill_switch_active: emergencyKillSwitch,
               free_gemini_pii_permanently_blocked: true,
               openai_budget_within_hard_cap: Number.isFinite(budgetUsd) && budgetUsd <= 2,
               openai_api_key_configured: isConfiguredValue(env.OPENAI_API_KEY),

@@ -124,7 +124,7 @@ test("M2-04: Worker notification schedule, snooze, cancel, and once-only dispatc
       return { ok: true };
     }
   });
-  const env = makeEnv();
+  const env = { ...makeEnv(), TELEGRAM_SEND_ENABLED: "true" };
   const headers = await makeOwnerHeaders(env, clockMs);
 
   const c1 = await app.fetch(

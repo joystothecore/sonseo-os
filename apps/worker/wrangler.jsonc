@@ -20,6 +20,7 @@
     "AI_DAILY_LIMIT": "30",
     "AI_MONTHLY_BUDGET_USD": "2",
     "EXTERNAL_SEND_ENABLED": "false",
+    "TELEGRAM_SEND_ENABLED": "false",
     "EMERGENCY_KILL_SWITCH": "false"
   },
   "env": {
@@ -45,6 +46,7 @@
         "AI_DAILY_LIMIT": "30",
         "AI_MONTHLY_BUDGET_USD": "2",
         "EXTERNAL_SEND_ENABLED": "false",
+        "TELEGRAM_SEND_ENABLED": "false",
         "EMERGENCY_KILL_SWITCH": "false"
       }
     }

@@ -15,6 +15,7 @@ import {
 
 const KST_OFFSET_MS = 9 * 3600 * 1000;
 const APPROVAL_TTL_MS = 10 * 60 * 1000; // 10-minute one-time approval TTL
+const STALE_DISPATCHING_MS = 10 * 60 * 1000; // Reconcile crashed dispatching rows to uncertain (never auto-retry)
 
 function toKstDate(nowMs) {
   return new Date(nowMs + KST_OFFSET_MS).toISOString().slice(0, 10);
@@ -140,6 +141,7 @@ export function createInMemoryNotificationStore() {
         body: String(body).slice(0, 500),
         scheduled_at: scheduledAtIso,
         status: "scheduled",
+        delivery_state: "pending",
         idempotency_key: idempotencyKey,
         snooze_count: 0,
         sent_at: null,
@@ -154,16 +156,28 @@ export function createInMemoryNotificationStore() {
       const out = [];
       for (const item of byId.values()) {
         if (item.owner_id !== ownerId) continue;
-        if (status && item.status !== status) continue;
+        if (status === "active") {
+          if (item.status !== "scheduled" && item.status !== "snoozed") continue;
+        } else if (status && item.status !== status) {
+          continue;
+        }
         out.push(structuredClone(item));
       }
-      return out.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
+      out.sort((a, b) => {
+        if (!status) {
+          const rankA = a.status === "scheduled" || a.status === "snoozed" ? 0 : 1;
+          const rankB = b.status === "scheduled" || b.status === "snoozed" ? 0 : 1;
+          if (rankA !== rankB) return rankA - rankB;
+        }
+        return a.scheduled_at.localeCompare(b.scheduled_at);
+      });
+      return out.slice(0, 50);
     },
     async snoozeNotification({ notificationId, ownerId, nextScheduledAtIso, nowIso }) {
       const item = byId.get(notificationId);
       if (!item) return { ok: false, status: 404, code: "NOTIFICATION_NOT_FOUND", notification: null };
       if (item.owner_id !== ownerId) return { ok: false, status: 403, code: "NOTIFICATION_FORBIDDEN", notification: null };
-      if (item.status === "sent" || item.status === "cancelled") {
+      if (item.delivery_state !== "pending" || item.status === "sent" || item.status === "cancelled") {
         return { ok: false, status: 409, code: "NOTIFICATION_NOT_MODIFIABLE", notification: structuredClone(item) };
       }
       item.status = "snoozed";
@@ -179,24 +193,82 @@ export function createInMemoryNotificationStore() {
       if (item.status === "sent") {
         return { ok: false, status: 409, code: "NOTIFICATION_ALREADY_SENT", notification: structuredClone(item) };
       }
+      if (item.status === "cancelled") {
+        return { ok: true, status: 200, code: "NOTIFICATION_ALREADY_CANCELLED", notification: structuredClone(item) };
+      }
+      if (item.delivery_state !== "pending") {
+        return { ok: false, status: 409, code: "NOTIFICATION_NOT_MODIFIABLE", notification: structuredClone(item) };
+      }
       item.status = "cancelled";
       item.updated_at = nowIso;
       return { ok: true, status: 200, code: "NOTIFICATION_CANCELLED", notification: structuredClone(item) };
     },
-    async claimDueNotifications({ ownerId, nowIso }) {
+    async claimDueNotifications({ ownerId, nowIso, channel = null }) {
       const nowMs = Date.parse(nowIso);
       const claimed = [];
       for (const item of byId.values()) {
         if (item.owner_id !== ownerId) continue;
+        if (channel !== null && item.channel !== channel) continue;
+        if (item.delivery_state !== "pending") continue;
         if (item.status !== "scheduled" && item.status !== "snoozed") continue;
         if (Date.parse(item.scheduled_at) <= nowMs) {
-          item.status = "sent";
-          item.sent_at = nowIso;
+          item.delivery_state = "dispatching";
           item.updated_at = nowIso;
           claimed.push(structuredClone(item));
         }
       }
       return claimed;
+    },
+
+    async finishNotificationDelivery({
+      ownerId, notificationId, deliveryState, nowIso
+    }) {
+      if (!["delivered", "failed", "uncertain"].includes(deliveryState)) {
+        return false;
+      }
+      const item = byId.get(notificationId);
+      if (!item || item.owner_id !== ownerId ||
+          item.delivery_state !== "dispatching") return false;
+      item.delivery_state = deliveryState;
+      if (deliveryState === "delivered") {
+        item.status = "sent";
+        item.sent_at = nowIso;
+      }
+      item.updated_at = nowIso;
+      return true;
+    },
+
+    async reconcileStaleDispatchingNotifications({ ownerId, staleBeforeIso, nowIso }) {
+      const staleMs = Date.parse(staleBeforeIso);
+      let count = 0;
+      for (const item of byId.values()) {
+        if (item.owner_id !== ownerId) continue;
+        if (item.delivery_state !== "dispatching") continue;
+        if (Date.parse(item.updated_at) <= staleMs) {
+          item.delivery_state = "uncertain";
+          item.updated_at = nowIso;
+          count += 1;
+        }
+      }
+      return count;
+    },
+
+    async acknowledgeNotification({ notificationId, ownerId, nowIso }) {
+      const item = byId.get(notificationId);
+      if (!item) return { ok: false, status: 404, code: "NOTIFICATION_NOT_FOUND", notification: null };
+      if (item.owner_id !== ownerId) return { ok: false, status: 403, code: "NOTIFICATION_FORBIDDEN", notification: null };
+      if (item.status === "cancelled" && (item.delivery_state === "failed" || item.delivery_state === "uncertain")) {
+        return { ok: true, status: 200, code: "NOTIFICATION_ALREADY_ACKNOWLEDGED", notification: structuredClone(item) };
+      }
+      if (
+        (item.status !== "scheduled" && item.status !== "snoozed") ||
+        (item.delivery_state !== "failed" && item.delivery_state !== "uncertain")
+      ) {
+        return { ok: false, status: 409, code: "NOTIFICATION_NOT_ACKNOWLEDGEABLE", notification: structuredClone(item) };
+      }
+      item.status = "cancelled";
+      item.updated_at = nowIso;
+      return { ok: true, status: 200, code: "NOTIFICATION_ACKNOWLEDGED", notification: structuredClone(item) };
     }
   };
 }
@@ -493,7 +565,16 @@ export function createCoreEngine({
     return { status: res.ok ? (res.deduplicated ? 200 : 201) : 409, ...res };
   }
 
+  async function reconcileStaleDispatching({ ownerId, staleThresholdMs = STALE_DISPATCHING_MS }) {
+    if (typeof notifications.reconcileStaleDispatchingNotifications !== "function") return 0;
+    const currentMs = now();
+    const nowIso = new Date(currentMs).toISOString();
+    const staleBeforeIso = new Date(currentMs - Math.max(0, Number(staleThresholdMs) || STALE_DISPATCHING_MS)).toISOString();
+    return notifications.reconcileStaleDispatchingNotifications({ ownerId, staleBeforeIso, nowIso });
+  }
+
   async function listNotifications({ ownerId, status = null }) {
+    await reconcileStaleDispatching({ ownerId });
     const items = await notifications.listNotifications({ ownerId, status });
     return { ok: true, count: items.length, items };
   }
@@ -511,28 +592,90 @@ export function createCoreEngine({
     return notifications.cancelNotification({ notificationId, ownerId, nowIso });
   }
 
-  async function dispatchDueNotifications({ ownerId, senderFn = null }) {
+  async function acknowledgeNotification({ ownerId, notificationId }) {
+    if (typeof notifications.acknowledgeNotification !== "function") {
+      return { ok: false, status: 501, code: "NOTIFICATION_ACK_UNSUPPORTED", notification: null };
+    }
+    await reconcileStaleDispatching({ ownerId });
     const nowIso = new Date(now()).toISOString();
-    const claimed = await notifications.claimDueNotifications({ ownerId, nowIso });
+    return notifications.acknowledgeNotification({ notificationId, ownerId, nowIso });
+  }
+
+
+  async function dispatchDueNotifications({
+    ownerId, senderFn = null, channel = null
+  }) {
+    if (typeof senderFn !== "function") {
+      return {
+        ok: false,
+        code: "NOTIFICATION_SENDER_NOT_CONFIGURED",
+        dispatched_count: 0,
+        deliveries: []
+      };
+    }
+
+    await reconcileStaleDispatching({ ownerId });
+    const nowIso = new Date(now()).toISOString();
+    const claimed = await notifications.claimDueNotifications({
+      ownerId, nowIso, channel
+    });
     const deliveries = [];
+
     for (const notif of claimed) {
-      let deliveryStatus = "synthetic_delivered";
-      if (typeof senderFn === "function") {
-        try {
-          const sent = await senderFn(notif);
-          deliveryStatus = sent?.ok ? "delivered" : sent?.code || "delivery_failed";
-        } catch {
-          deliveryStatus = "delivery_exception";
+      let deliveryStatus = "delivery_failed";
+      let deliveryState = "uncertain";
+
+      try {
+        const sent = await senderFn(notif);
+
+        if (sent?.ok === true) {
+          deliveryStatus = "delivered";
+          deliveryState = "delivered";
+        } else {
+          deliveryStatus = sent?.code || "delivery_failed";
+          if ([
+            "TELEGRAM_NOT_CONFIGURED",
+            "EMPTY_TELEGRAM_TEXT",
+            "NOTIFICATION_CHANNEL_BLOCKED",
+            "KILL_SWITCH_ACTIVE",
+            "TELEGRAM_SEND_BLOCKED"
+          ].includes(deliveryStatus)) {
+            deliveryState = "failed";
+          }
         }
+      } catch {
+        deliveryStatus = "delivery_exception";
       }
+
+      const finishedAt = new Date(now()).toISOString();
+
+      try {
+        const saved = await notifications.finishNotificationDelivery({
+          ownerId,
+          notificationId: notif.id,
+          deliveryState,
+          nowIso: finishedAt
+        });
+
+        if (!saved) {
+          deliveryStatus = "delivery_record_failed";
+          deliveryState = "uncertain";
+        }
+      } catch {
+        deliveryStatus = "delivery_record_failed";
+        deliveryState = "uncertain";
+      }
+
       deliveries.push({
         notification_id: notif.id,
         channel: notif.channel,
         title: notif.title,
         status: deliveryStatus,
-        sent_at: notif.sent_at
+        delivery_state: deliveryState,
+        sent_at: deliveryState === "delivered" ? finishedAt : null
       });
     }
+
     return { ok: true, dispatched_count: deliveries.length, deliveries };
   }
 
@@ -1047,7 +1190,9 @@ export function createCoreEngine({
     if (intent === "notification_cancel") {
       let targetId = classified.notificationId;
       if (!targetId) {
-        const open = (await listNotifications({ ownerId, status: "scheduled" })).items;
+        const open = (await listNotifications({ ownerId, status: "active" })).items.filter(
+          (n) => (n.delivery_state ?? "pending") === "pending"
+        );
         targetId = open[0]?.id || null;
       }
       if (!targetId) {
@@ -1077,7 +1222,9 @@ export function createCoreEngine({
     if (intent === "notification_snooze") {
       let targetId = classified.notificationId;
       if (!targetId) {
-        const open = (await listNotifications({ ownerId, status: "scheduled" })).items;
+        const open = (await listNotifications({ ownerId, status: "active" })).items.filter(
+          (n) => (n.delivery_state ?? "pending") === "pending"
+        );
         targetId = open[0]?.id || null;
       }
       if (!targetId) {
@@ -1488,6 +1635,8 @@ export function createCoreEngine({
     listNotifications,
     snoozeNotification,
     cancelNotification,
+    acknowledgeNotification,
+    reconcileStaleDispatching,
     dispatchDueNotifications,
     createGoal,
     listGoals,

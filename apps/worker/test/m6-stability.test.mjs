@@ -217,23 +217,25 @@ test("M6-04: Storage failure fails closed without leaking internals; backup expo
 });
 
 test("M4-04: Telegram push test, briefing send, and Cloudflare Cron scheduled() once-only dispatch", async () => {
+  const telegramEnv = { ...BASE_ENV, TELEGRAM_SEND_ENABLED: "true" };
   const sentMessages = [];
   const app = createWorkerApp({
     telegramSender: async (msg) => {
       sentMessages.push(msg.text || msg.title || "");
+      return { ok: true };
     }
   });
   const headers = await makeHeaders();
 
   const t1 = await app.fetch(
     new Request("https://worker.test/api/notifications/telegram/test", { method: "POST", headers }),
-    BASE_ENV
+    telegramEnv
   );
   assert.equal(t1.status, 200);
 
   const b1 = await app.fetch(
     new Request("https://worker.test/api/notifications/telegram/briefing", { method: "POST", headers }),
-    BASE_ENV
+    telegramEnv
   );
   assert.equal(b1.status, 200);
 
@@ -249,15 +251,15 @@ test("M4-04: Telegram push test, briefing send, and Cloudflare Cron scheduled() 
         channel: "telegram"
       })
     }),
-    BASE_ENV
+    telegramEnv
   );
 
-  const cron1 = await app.scheduled({}, BASE_ENV);
+  const cron1 = await app.scheduled({}, telegramEnv);
   assert.equal(cron1.ok, true);
   assert.equal(cron1.dispatchedCount, 1);
 
   // Second Cron tick must NOT resend the same notification
-  const cron2 = await app.scheduled({}, BASE_ENV);
+  const cron2 = await app.scheduled({}, telegramEnv);
   assert.equal(cron2.dispatchedCount, 0);
   assert.equal(sentMessages.length, 3);
 });
