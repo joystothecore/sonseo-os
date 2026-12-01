@@ -9,6 +9,62 @@ const DEFAULT_API_BASE =
     ? ""
     : "http://127.0.0.1:8787";
 
+const KST_OFFSET_MS = 9 * 3600 * 1000;
+const KO_WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+
+function getTodayKstString() {
+  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function addDaysKst(ymd, deltaDays) {
+  const ms = Date.parse(`${ymd}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return getTodayKstString();
+  return new Date(ms + deltaDays * 86400_000).toISOString().slice(0, 10);
+}
+
+function addMonthsKst(ymd, deltaMonths) {
+  const parts = String(ymd || getTodayKstString()).split("-").map(Number);
+  const year = parts[0] || 2026;
+  const monthIdx = (parts[1] || 1) - 1 + deltaMonths;
+  const day = parts[2] || 1;
+  const targetFirst = new Date(Date.UTC(year, monthIdx, 1));
+  const lastDay = new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth() + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, lastDay);
+  return new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth(), clampedDay)).toISOString().slice(0, 10);
+}
+
+function getWeekdayKo(ymd) {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  return KO_WEEKDAYS[d.getUTCDay()] || "";
+}
+
+function getWeekRangeKst(ymd) {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  const dow = d.getUTCDay(); // 0=Sun..6=Sat
+  const offsetToMon = dow === 0 ? -6 : 1 - dow;
+  const start = addDaysKst(ymd, offsetToMon);
+  const days = [];
+  for (let i = 0; i < 7; i += 1) days.push(addDaysKst(start, i));
+  return { start, end: days[6], days };
+}
+
+function getMonthRangeKst(ymd) {
+  const [y, m] = String(ymd || getTodayKstString()).split("-").map(Number);
+  const first = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-01`;
+  const lastDateNum = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const last = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(lastDateNum).padStart(2, "0")}`;
+  const firstDow = new Date(`${first}T00:00:00Z`).getUTCDay();
+  const lead = firstDow === 0 ? 6 : firstDow - 1;
+  const gridStart = addDaysKst(first, -lead);
+  const totalCells = lead + lastDateNum > 35 ? 42 : 35;
+  const gridDays = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const cur = addDaysKst(gridStart, i);
+    gridDays.push({ ymd: cur, inMonth: cur.slice(0, 7) === first.slice(0, 7) });
+  }
+  return { year: y, month: m, start: first, end: last, gridDays };
+}
+
 const ENERGY_COPY = {
   normal: "오늘은 핵심 1개만 끝내도 충분해요",
   low: "저에너지 모드 · 5분 워밍업 1개만 가볍게 해봐요",
@@ -23,6 +79,11 @@ const state = {
   liveConnected: false,
   sessionId: null,
   activeTab: "today",
+  calendarView: "day", // "day" | "week" | "month"
+  selectedDateKst: getTodayKstString(),
+  scheduleEvents: [],
+  scheduleError: null,
+  scheduleLoading: false,
   selectedEvent: null,
   nowActiveEventId: null,
   memosByEvent: {},
@@ -219,8 +280,247 @@ function categoryBadgeLabel(cat, isFocus) {
   return "PLAN";
 }
 
+function getEventsForDate(ymd) {
+  const today = getTodayKstString();
+  const source = state.liveConnected ? state.scheduleEvents : state.events;
+  return source
+    .filter((e) => {
+      const d = !e.dateKst || e.dateKst === "today" ? today : String(e.dateKst).slice(0, 10);
+      return d === ymd;
+    })
+    .sort((a, b) => parseHHMMToMinutes(a.start, 0) - parseHHMMToMinutes(b.start, 0));
+}
+
+function getCurrentCalendarPeriod() {
+  const sel = state.selectedDateKst || getTodayKstString();
+  if (state.calendarView === "week") {
+    const w = getWeekRangeKst(sel);
+    return {
+      start: w.start,
+      end: w.end,
+      label: `${w.start.slice(5)} (${getWeekdayKo(w.start)}) ~ ${w.end.slice(5)} (${getWeekdayKo(w.end)})`,
+      title: "주간 일정",
+      week: w
+    };
+  }
+  if (state.calendarView === "month") {
+    const mo = getMonthRangeKst(sel);
+    return {
+      start: mo.start,
+      end: mo.end,
+      label: `${mo.year}년 ${mo.month}월`,
+      title: "월간 캘린더",
+      month: mo
+    };
+  }
+  const isToday = sel === getTodayKstString();
+  return {
+    start: sel,
+    end: sel,
+    label: `${sel} (${getWeekdayKo(sel)})${isToday ? " · 오늘" : ""}`,
+    title: isToday ? "오늘의 24시간 타임테이블" : "일간 24시간 타임테이블"
+  };
+}
+
+function updateCalendarChrome(period) {
+  const titleEl = $("scheduleSectionTitle");
+  if (titleEl) titleEl.textContent = period.title;
+  const labelEl = $("calPeriodLabel");
+  if (labelEl) labelEl.textContent = period.label;
+
+  document.querySelectorAll("#calendarViewToggle [data-cal-view]").forEach((btn) => {
+    const active = btn.dataset.calView === state.calendarView;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+
+  $("btnScrollNow")?.classList.toggle("hidden", state.calendarView !== "day");
+  $("timetableScroll")?.classList.toggle("hidden", state.calendarView !== "day");
+  $("weekCalendarView")?.classList.toggle("hidden", state.calendarView !== "week");
+  $("monthCalendarView")?.classList.toggle("hidden", state.calendarView !== "month");
+
+  const noteEl = $("calendarStatusNote");
+  if (noteEl) {
+    if (state.scheduleLoading) {
+      noteEl.textContent = `${period.label} 일정을 불러오는 중...`;
+      noteEl.className = "cal-status-note";
+    } else if (state.scheduleError) {
+      noteEl.textContent = `구글 캘린더 연결 점검 필요 (${state.scheduleError}). Google OAuth 토큰 만료 또는 Calendar API 권한을 확인해 주세요.`;
+      noteEl.className = "cal-status-note warn";
+    } else if (state.liveConnected) {
+      const count =
+        state.calendarView === "day"
+          ? getEventsForDate(state.selectedDateKst).length
+          : state.scheduleEvents.length;
+      if (count === 0) {
+        noteEl.textContent = `${period.label} 등록된 구글 일정이 없습니다.`;
+        noteEl.className = "cal-status-note";
+      } else {
+        noteEl.className = "cal-status-note hidden";
+      }
+    } else {
+      noteEl.className = "cal-status-note hidden";
+    }
+  }
+}
+
+async function loadScheduleForCurrentView() {
+  const period = getCurrentCalendarPeriod();
+  if (!state.liveConnected) {
+    state.scheduleError = null;
+    state.scheduleLoading = false;
+    renderCalendarViews();
+    return;
+  }
+
+  state.scheduleLoading = true;
+  updateCalendarChrome(period);
+  try {
+    const res = await apiFetch(
+      `/api/schedule?start=${encodeURIComponent(period.start)}&end=${encodeURIComponent(period.end)}`
+    );
+    if (res.ok) {
+      state.scheduleEvents = Array.isArray(res.data?.events) ? res.data.events : [];
+      state.scheduleError = res.data?.degraded ? res.data?.error_code || "GOOGLE_CALENDAR_UNAVAILABLE" : null;
+      if (state.calendarView === "day" && state.selectedDateKst === getTodayKstString()) {
+        state.events = state.scheduleEvents;
+      }
+    } else {
+      state.scheduleError = res.data?.code || `HTTP_${res.status}`;
+    }
+  } catch (err) {
+    state.scheduleError = err?.message || "SCHEDULE_FETCH_FAILED";
+  } finally {
+    state.scheduleLoading = false;
+  }
+  renderCalendarViews();
+}
+
+function renderWeekView(period) {
+  const wrap = $("weekCalendarView");
+  if (!wrap || !period.week) return;
+  const today = getTodayKstString();
+  wrap.innerHTML = "";
+  for (const ymd of period.week.days) {
+    const dayEvents = getEventsForDate(ymd);
+    const card = document.createElement("div");
+    card.className = `week-day-card${ymd === today ? " is-today" : ""}${ymd === state.selectedDateKst ? " is-selected" : ""}`;
+
+    const headBtn = document.createElement("button");
+    headBtn.type = "button";
+    headBtn.className = "week-day-head";
+    headBtn.innerHTML = `<span>${escapeHtml(ymd.slice(5))} (${escapeHtml(getWeekdayKo(ymd))})${ymd === today ? " · 오늘" : ""}</span><span class="pill">${dayEvents.length}건</span>`;
+    headBtn.addEventListener("click", () => {
+      state.selectedDateKst = ymd;
+      state.calendarView = "day";
+      loadScheduleForCurrentView();
+    });
+    card.appendChild(headBtn);
+
+    const list = document.createElement("div");
+    list.className = "week-day-events";
+    if (dayEvents.length === 0) {
+      list.innerHTML = `<div class="week-empty-note">일정 없음</div>`;
+    } else {
+      for (const evt of dayEvents) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "week-evt-chip";
+        const timeText = evt.isAllDay ? "종일" : `${evt.start}-${evt.end}`;
+        chip.innerHTML = `<span class="week-evt-time">${escapeHtml(timeText)}</span><strong>${escapeHtml(evt.summary)}</strong>`;
+        chip.addEventListener("click", () => openEventModal(evt));
+        list.appendChild(chip);
+      }
+    }
+    card.appendChild(list);
+    wrap.appendChild(card);
+  }
+}
+
+function renderMonthView(period) {
+  const grid = $("monthGrid");
+  const detail = $("monthDayDetail");
+  if (!grid || !detail || !period.month) return;
+  const today = getTodayKstString();
+  grid.innerHTML = "";
+
+  for (const cellInfo of period.month.gridDays) {
+    const dayEvents = getEventsForDate(cellInfo.ymd);
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = `month-cell${cellInfo.inMonth ? "" : " other-month"}${cellInfo.ymd === today ? " is-today" : ""}${cellInfo.ymd === state.selectedDateKst ? " is-selected" : ""}`;
+
+    const previewHtml = dayEvents
+      .slice(0, 2)
+      .map((e) => `<div class="month-evt-pill">${escapeHtml(e.summary)}</div>`)
+      .join("");
+    const moreHtml = dayEvents.length > 2 ? `<span class="month-evt-more">+${dayEvents.length - 2}건</span>` : "";
+
+    cell.innerHTML = `
+      <span class="month-day-num">${Number(cellInfo.ymd.slice(8, 10))}</span>
+      ${previewHtml}
+      ${moreHtml}
+    `;
+    cell.addEventListener("click", () => {
+      state.selectedDateKst = cellInfo.ymd;
+      if (!cellInfo.inMonth) {
+        loadScheduleForCurrentView();
+      } else {
+        renderCalendarViews();
+      }
+    });
+    grid.appendChild(cell);
+  }
+
+  const selEvents = getEventsForDate(state.selectedDateKst);
+  detail.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "month-detail-head";
+  head.innerHTML = `<strong>${escapeHtml(state.selectedDateKst)} (${escapeHtml(getWeekdayKo(state.selectedDateKst))}) · ${selEvents.length}건</strong>`;
+  const openDayBtn = document.createElement("button");
+  openDayBtn.type = "button";
+  openDayBtn.className = "btn outline sm";
+  openDayBtn.textContent = "일간 타임테이블로 보기";
+  openDayBtn.addEventListener("click", () => {
+    state.calendarView = "day";
+    loadScheduleForCurrentView();
+  });
+  head.appendChild(openDayBtn);
+  detail.appendChild(head);
+
+  if (selEvents.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "week-empty-note";
+    empty.textContent = "선택한 날짜에 등록된 일정이 없습니다.";
+    detail.appendChild(empty);
+  } else {
+    for (const evt of selEvents) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "week-evt-chip";
+      const timeText = evt.isAllDay ? "종일" : `${evt.start} ~ ${evt.end}`;
+      chip.innerHTML = `<span class="week-evt-time">${escapeHtml(timeText)}${evt.location ? ` · 📍 ${escapeHtml(evt.location)}` : ""}</span><strong>${escapeHtml(evt.summary)}</strong>`;
+      chip.addEventListener("click", () => openEventModal(evt));
+      detail.appendChild(chip);
+    }
+  }
+}
+
+function renderCalendarViews() {
+  const period = getCurrentCalendarPeriod();
+  updateCalendarChrome(period);
+  if (state.calendarView === "week") {
+    renderWeekView(period);
+  } else if (state.calendarView === "month") {
+    renderMonthView(period);
+  } else {
+    renderTimetable();
+  }
+}
+
 function findNowActiveEvent(nowMin) {
-  for (const evt of state.events) {
+  const todayEvents = getEventsForDate(getTodayKstString());
+  for (const evt of todayEvents) {
     const s = parseHHMMToMinutes(evt.start, 0);
     const e = Math.max(s + 30, parseHHMMToMinutes(evt.end, s + 60));
     if (nowMin >= s && nowMin < e) return evt;
@@ -241,8 +541,10 @@ function renderTimetable() {
   container.innerHTML = "";
 
   const nowMin = getCurrentKstMinutes();
+  const isToday = state.selectedDateKst === getTodayKstString();
   const activeEvt = findNowActiveEvent(nowMin);
   state.nowActiveEventId = activeEvt?.id || null;
+  const dayEvents = getEventsForDate(state.selectedDateKst);
 
   // 1. Render all 24 hours (00:00 ~ 23:00)
   for (let h = 0; h < 24; h += 1) {
@@ -254,25 +556,27 @@ function renderTimetable() {
     container.appendChild(row);
   }
 
-  // 2. Render current time indicator line
-  const nowLine = document.createElement("div");
-  nowLine.id = "nowTimeLine";
-  nowLine.className = "now-time-line";
-  nowLine.style.top = `${(nowMin / 60) * HOUR_HEIGHT_PX}px`;
-  nowLine.innerHTML = `
-    <span class="now-time-tag">${formatHHMMFromMinutes(nowMin)}</span>
-    <span class="now-time-dot" aria-hidden="true"></span>
-    <span class="now-time-bar" aria-hidden="true"></span>
-  `;
-  container.appendChild(nowLine);
+  // 2. Render current time indicator line (only on today)
+  if (isToday) {
+    const nowLine = document.createElement("div");
+    nowLine.id = "nowTimeLine";
+    nowLine.className = "now-time-line";
+    nowLine.style.top = `${(nowMin / 60) * HOUR_HEIGHT_PX}px`;
+    nowLine.innerHTML = `
+      <span class="now-time-tag">${formatHHMMFromMinutes(nowMin)}</span>
+      <span class="now-time-dot" aria-hidden="true"></span>
+      <span class="now-time-bar" aria-hidden="true"></span>
+    `;
+    container.appendChild(nowLine);
+  }
 
   // 3. Render positioned event blocks
-  for (const evt of state.events) {
+  for (const evt of dayEvents) {
     const startMin = parseHHMMToMinutes(evt.start, 540);
     const endMin = Math.max(startMin + 30, parseHHMMToMinutes(evt.end, startMin + 60));
     const topPx = (startMin / 60) * HOUR_HEIGHT_PX;
     const heightPx = Math.max(42, ((endMin - startMin) / 60) * HOUR_HEIGHT_PX - 4);
-    const isNow = activeEvt && activeEvt.id === evt.id;
+    const isNow = isToday && activeEvt && activeEvt.id === evt.id;
 
     const btn = document.createElement("button");
     btn.type = "button";
@@ -281,7 +585,7 @@ function renderTimetable() {
     btn.style.height = `${heightPx}px`;
 
     const todos = state.subTodosByEvent[evt.id] || [];
-    const metaParts = [`${evt.start}-${evt.end}`];
+    const metaParts = [evt.isAllDay ? "종일" : `${evt.start}-${evt.end}`];
     if (evt.location) metaParts.push(`🚌 ${evt.location}`);
     if (todos.length > 0) metaParts.push(`태스크 ${todos.filter((t) => t.done).length}/${todos.length}`);
 
@@ -943,9 +1247,6 @@ async function syncWithBackend() {
       if (brief.data.goals?.[0]) {
         $("heroGoal").textContent = `본질 목표: ${brief.data.goals[0].title}`;
       }
-      if (Array.isArray(brief.data.events) && brief.data.events.length > 0) {
-        state.events = brief.data.events;
-      }
       if (brief.data.paused_recovery) {
         state.recovery = brief.data.paused_recovery;
       }
@@ -996,7 +1297,7 @@ async function syncWithBackend() {
     }
     $("networkBanner")?.classList.add("hidden");
     renderStatus(health.data);
-    renderTimetable();
+    await loadScheduleForCurrentView();
     renderApprovals();
     renderRecovery();
     renderTimerHistory();
@@ -1355,8 +1656,52 @@ function wireEvents() {
     showToast("테스트 환류 완료! 위 '승인 대기 후보'에 추가되었습니다.");
   });
 
-  // 24h Timetable & NOW Active Event Floating Sheet handlers
-  $("btnScrollNow")?.addEventListener("click", () => scrollTimetableToNow(true));
+  // 24h Timetable, Day/Week/Month Toggle & Date Navigation handlers
+  $("btnScrollNow")?.addEventListener("click", () => {
+    state.selectedDateKst = getTodayKstString();
+    if (state.calendarView !== "day") {
+      state.calendarView = "day";
+    }
+    loadScheduleForCurrentView().then(() => scrollTimetableToNow(true));
+  });
+
+  document.querySelectorAll("#calendarViewToggle [data-cal-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextView = btn.dataset.calView;
+      if (!["day", "week", "month"].includes(nextView)) return;
+      state.calendarView = nextView;
+      loadScheduleForCurrentView();
+    });
+  });
+
+  $("btnCalPrev")?.addEventListener("click", () => {
+    if (state.calendarView === "month") {
+      state.selectedDateKst = addMonthsKst(state.selectedDateKst, -1);
+    } else if (state.calendarView === "week") {
+      state.selectedDateKst = addDaysKst(state.selectedDateKst, -7);
+    } else {
+      state.selectedDateKst = addDaysKst(state.selectedDateKst, -1);
+    }
+    loadScheduleForCurrentView();
+  });
+
+  $("btnCalNext")?.addEventListener("click", () => {
+    if (state.calendarView === "month") {
+      state.selectedDateKst = addMonthsKst(state.selectedDateKst, 1);
+    } else if (state.calendarView === "week") {
+      state.selectedDateKst = addDaysKst(state.selectedDateKst, 7);
+    } else {
+      state.selectedDateKst = addDaysKst(state.selectedDateKst, 1);
+    }
+    loadScheduleForCurrentView();
+  });
+
+  $("btnCalToday")?.addEventListener("click", () => {
+    state.selectedDateKst = getTodayKstString();
+    loadScheduleForCurrentView().then(() => {
+      if (state.calendarView === "day") scrollTimetableToNow(true);
+    });
+  });
 
   // M6-01: Online/Offline auto-reconnect banner
   function updateNetworkBanner(isOnline) {
@@ -1642,7 +1987,7 @@ if ("serviceWorker" in navigator) {
 
 applyTheme("light");
 wireEvents();
-renderTimetable();
+renderCalendarViews();
 scrollTimetableToNow(false);
 renderApprovals();
 renderChat();
@@ -1655,4 +2000,6 @@ renderMemoryTab();
 renderStatus(null);
 loadWeather();
 syncWithBackend();
-setInterval(() => renderTimetable(), 60_000);
+setInterval(() => {
+  if (state.calendarView === "day") renderTimetable();
+}, 60_000);

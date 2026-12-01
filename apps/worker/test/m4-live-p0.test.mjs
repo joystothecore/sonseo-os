@@ -184,3 +184,74 @@ test("M5-01 ~ M5-05: Shared Profile (non_sensitive only), Context Package previe
   assert.equal(tData.summary.completion_rate_pct, 50);
   assert.equal(tData.summary.top_abort_reasons[0].reason, "피곤해서 집중이 안 됨");
 });
+
+
+test("M4-03: GET /api/schedule supports day/week/month ranges, rejects >45d span, and surfaces degraded error codes", async () => {
+  const calendarTasks = {
+    backend: "synthetic_range",
+    async listTodayEvents() {
+      return [];
+    },
+    async listEventsInRange(start, end) {
+      if (start === "2026-12-10") {
+        const err = new Error("OAuth expired");
+        err.code = "GOOGLE_OAUTH_REAUTH_REQUIRED";
+        throw err;
+      }
+      return [
+        { id: "e1", dateKst: start, start: "09:00", end: "10:00", isAllDay: false, summary: "범위 시작 일정" },
+        { id: "e2", dateKst: end, start: "00:00", end: "23:59", isAllDay: true, summary: "범위 종료 종일 일정" }
+      ];
+    },
+    async listOpenTasks() {
+      return [];
+    },
+    async listActiveGoals() {
+      return [];
+    },
+    async getPausedTask() {
+      return null;
+    }
+  };
+  const app = createWorkerApp({ calendarTasks });
+  const env = {
+    APP_ENV: "development",
+    OWNER_ALLOWED_EMAIL: OWNER,
+    DEV_JWT_HS256_SECRET: DEV_HS256,
+    CF_ACCESS_AUD: "aud_pages_app",
+    CF_ACCESS_TEAM_DOMAIN: "sonseo.cloudflareaccess.com"
+  };
+  const headers = await makeOwnerHeaders("aud_pages_app");
+
+  // Valid week range
+  const weekRes = await app.fetch(
+    new Request("https://worker.test/api/schedule?start=2026-12-01&end=2026-12-07", { headers }),
+    env
+  );
+  assert.equal(weekRes.status, 200);
+  const weekData = await weekRes.json();
+  assert.equal(weekData.ok, true);
+  assert.equal(weekData.degraded, false);
+  assert.equal(weekData.count, 2);
+  assert.equal(weekData.start_date, "2026-12-01");
+  assert.equal(weekData.end_date, "2026-12-07");
+
+  // Span > 45 days rejected with 400
+  const badSpan = await app.fetch(
+    new Request("https://worker.test/api/schedule?start=2026-01-01&end=2026-03-01", { headers }),
+    env
+  );
+  assert.equal(badSpan.status, 400);
+  assert.equal((await badSpan.json()).code, "INVALID_DATE_RANGE");
+
+  // Degraded Google error surfaces code without crashing
+  const degRes = await app.fetch(
+    new Request("https://worker.test/api/schedule?date=2026-12-10", { headers }),
+    env
+  );
+  assert.equal(degRes.status, 200);
+  const degData = await degRes.json();
+  assert.equal(degData.degraded, true);
+  assert.equal(degData.error_code, "GOOGLE_OAUTH_REAUTH_REQUIRED");
+  assert.equal(degData.count, 0);
+});

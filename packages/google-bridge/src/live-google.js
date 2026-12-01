@@ -55,6 +55,25 @@ function resolveDateKst(dateKst, nowMs) {
   return toKstDateString(nowMs);
 }
 
+function addDaysYmd(ymd, deltaDays) {
+  const ms = Date.parse(`${ymd}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return ymd;
+  return new Date(ms + deltaDays * 86400_000).toISOString().slice(0, 10);
+}
+
+async function fetchWithTimeout(fetchFn, url, init = {}, timeoutMs = 12000) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetchFn(url, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 function toKstHHMM(isoString) {
   if (!isoString) return "09:00";
   const ms = Date.parse(isoString);
@@ -139,16 +158,21 @@ export function createGoogleOAuthClient({
       grant_type: "refresh_token"
     });
 
-    const response = await fetchFn(GOOGLE_OAUTH_TOKEN_URL, {
-      method: "POST",
-      redirect: "error",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+    const response = await fetchWithTimeout(
+      fetchFn,
+      GOOGLE_OAUTH_TOKEN_URL,
+      {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: body.toString()
+      },
+      timeoutMs
+    );
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data?.access_token) {
+      console.error("GOOGLE_OAUTH_REFRESH_ERROR", response.status, String(data?.error || "unknown").slice(0, 60));
       if (data?.error === "invalid_grant" || response.status === 400 || response.status === 401) {
         reauthRequired = true;
         cachedAccessToken = null;
@@ -198,17 +222,21 @@ async function googleApiFetch(oauthClient, fetchFn, url, opts = {}) {
 
   async function attempt(forceRefresh) {
     const token = await oauthClient.getAccessToken({ forceRefresh });
-    return fetchFn(url, {
-      method: opts.method || "GET",
-      redirect: "error",
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(opts.body ? { "content-type": "application/json" } : {}),
-        ...(opts.headers || {})
+    return fetchWithTimeout(
+      fetchFn,
+      url,
+      {
+        method: opts.method || "GET",
+        redirect: "error",
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(opts.body ? { "content-type": "application/json" } : {}),
+          ...(opts.headers || {})
+        },
+        body: opts.body ? JSON.stringify(opts.body) : undefined
       },
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+      timeoutMs
+    );
   }
 
   let res = await attempt(false);
@@ -234,17 +262,20 @@ export function createLiveGoogleCalendarTasks({
   const eventIdemMap = new Map();
   const taskIdemMap = new Map();
 
-  async function listEventsByDate(dateKst = "today") {
-    const targetDate = resolveDateKst(dateKst, now());
-    const timeMin = encodeURIComponent(`${targetDate}T00:00:00+09:00`);
-    const timeMax = encodeURIComponent(`${targetDate}T23:59:59+09:00`);
-    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events?singleEvents=true&orderBy=startTime&maxResults=30&timeMin=${timeMin}&timeMax=${timeMax}`;
+  async function listEventsInRange(startDateKst = "today", endDateKst = startDateKst) {
+    const startDate = resolveDateKst(startDateKst, now());
+    const rawEnd = resolveDateKst(endDateKst, now());
+    const endDate = rawEnd < startDate ? startDate : rawEnd;
+    const timeMin = encodeURIComponent(`${startDate}T00:00:00+09:00`);
+    const timeMax = encodeURIComponent(`${endDate}T23:59:59+09:00`);
+    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${timeMin}&timeMax=${timeMax}`;
 
     const res = await googleApiFetch(oauthClient, fetchFn, url, {
       method: "GET",
       allowSingleAuthRetry: true
     });
     if (!res.ok) {
+      console.error("GOOGLE_CALENDAR_READ_ERROR", res.status);
       const err = new Error(`Google Calendar read failed (${res.status}).`);
       err.code = res.status === 403 ? "GOOGLE_CALENDAR_FORBIDDEN" : "GOOGLE_CALENDAR_READ_FAILED";
       throw err;
@@ -252,20 +283,61 @@ export function createLiveGoogleCalendarTasks({
 
     const data = await res.json().catch(() => ({}));
     const items = Array.isArray(data?.items) ? data.items : [];
-    return items.map((item) => {
+    const mapped = [];
+    for (const item of items) {
+      if (item?.status === "cancelled") continue;
       const isAllDay = Boolean(item?.start?.date && !item?.start?.dateTime);
-      return {
-        id: String(item.id || generateId("evt")),
-        dateKst: targetDate,
-        start: isAllDay ? "00:00" : toKstHHMM(item?.start?.dateTime),
-        end: isAllDay ? "23:59" : toKstHHMM(item?.end?.dateTime),
-        summary: cleanUntrusted(item?.summary || "(제목 없음)").slice(0, 160),
-        category: "general",
-        isFocus: false,
-        location: item?.location ? cleanUntrusted(item.location).slice(0, 120) : null,
-        visibility: String(item?.visibility || "default")
-      };
-    });
+      const summary = cleanUntrusted(item?.summary || "(제목 없음)").slice(0, 160);
+      const location = item?.location ? cleanUntrusted(item.location).slice(0, 120) : null;
+      const visibility = String(item?.visibility || "default");
+      const baseId = String(item.id || generateId("evt"));
+
+      if (isAllDay) {
+        const rawStart = String(item.start.date).slice(0, 10);
+        const rawExclusiveEnd = String(item?.end?.date || addDaysYmd(rawStart, 1)).slice(0, 10);
+        const lastInclusive = addDaysYmd(rawExclusiveEnd, -1);
+        const clampStart = rawStart < startDate ? startDate : rawStart;
+        const clampEnd = lastInclusive > endDate ? endDate : lastInclusive;
+        let cur = clampStart;
+        for (let step = 0; step < 45 && cur <= clampEnd; step += 1) {
+          mapped.push({
+            id: cur === rawStart ? baseId : `${baseId}_${cur}`,
+            dateKst: cur,
+            start: "00:00",
+            end: "23:59",
+            isAllDay: true,
+            summary,
+            category: "general",
+            isFocus: false,
+            location,
+            visibility
+          });
+          cur = addDaysYmd(cur, 1);
+        }
+      } else {
+        const startMs = Date.parse(item?.start?.dateTime || "");
+        const eventDate = Number.isFinite(startMs) ? toKstDateString(startMs) : startDate;
+        if (eventDate < startDate || eventDate > endDate) continue;
+        mapped.push({
+          id: baseId,
+          dateKst: eventDate,
+          start: toKstHHMM(item?.start?.dateTime),
+          end: toKstHHMM(item?.end?.dateTime),
+          isAllDay: false,
+          summary,
+          category: "general",
+          isFocus: false,
+          location,
+          visibility
+        });
+      }
+    }
+    return mapped;
+  }
+
+  async function listEventsByDate(dateKst = "today") {
+    const targetDate = resolveDateKst(dateKst, now());
+    return listEventsInRange(targetDate, targetDate);
   }
 
   async function listTodayEvents() {
@@ -446,6 +518,7 @@ export function createLiveGoogleCalendarTasks({
     backend: "google_live_workspace",
     listTodayEvents,
     listEventsByDate,
+    listEventsInRange,
     listOpenTasks,
     async listActiveGoals() {
       return [];

@@ -107,15 +107,42 @@
           </article>
 
           <section class="section-block">
-            <div class="section-head">
-              <h3>오늘의 24시간 타임테이블</h3>
+            <div class="section-head cal-head-row">
+              <div class="cal-head-left">
+                <h3 id="scheduleSectionTitle">일정 · 24시간 타임테이블</h3>
+                <div id="calendarViewToggle" class="cal-seg-pill" role="tablist" aria-label="일정 보기 전환">
+                  <button type="button" class="cal-seg-btn active" data-cal-view="day" role="tab" aria-selected="true">일간</button>
+                  <button type="button" class="cal-seg-btn" data-cal-view="week" role="tab" aria-selected="false">주간</button>
+                  <button type="button" class="cal-seg-btn" data-cal-view="month" role="tab" aria-selected="false">월간</button>
+                </div>
+              </div>
               <div class="section-head-actions">
                 <button id="btnScrollNow" class="btn outline sm" type="button">현재 시각</button>
                 <button id="btnAddM5Schedule" class="btn outline sm" type="button">+ M5 일정</button>
               </div>
             </div>
+
+            <div id="calendarNavBar" class="cal-nav-bar">
+              <button id="btnCalPrev" class="btn outline sm cal-nav-btn" type="button" aria-label="이전 기간">◀</button>
+              <strong id="calPeriodLabel" class="cal-period-label">오늘</strong>
+              <button id="btnCalNext" class="btn outline sm cal-nav-btn" type="button" aria-label="다음 기간">▶</button>
+              <button id="btnCalToday" class="btn secondary sm" type="button">오늘</button>
+            </div>
+
+            <div id="calendarStatusNote" class="cal-status-note hidden" role="status"></div>
+
             <div id="timetableScroll" class="timetable-scroll">
               <div id="timetableList" class="timetable-24h"></div>
+            </div>
+
+            <div id="weekCalendarView" class="week-calendar-view hidden"></div>
+
+            <div id="monthCalendarView" class="month-calendar-view hidden">
+              <div class="month-weekdays">
+                <span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span><span>일</span>
+              </div>
+              <div id="monthGrid" class="month-grid"></div>
+              <div id="monthDayDetail" class="month-day-detail"></div>
             </div>
           </section>
 

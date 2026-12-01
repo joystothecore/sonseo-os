@@ -88,6 +88,19 @@ export function createSyntheticCalendarTasks() {
       // If querying a specific ISO date with no exact custom events, include default synthetic baseline if it's today
       return structuredClone(matched);
     },
+    async listEventsInRange(startDateKst = "today", endDateKst = startDateKst) {
+      const start = String(startDateKst || "today").trim();
+      const end = String(endDateKst || start).trim();
+      const todayKst = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+      const out = [];
+      for (const e of syntheticEvents) {
+        const d = e.dateKst === "today" ? todayKst : String(e.dateKst);
+        if (d >= start && d <= end) {
+          out.push({ ...structuredClone(e), dateKst: d });
+        }
+      }
+      return out;
+    },
     async listOpenTasks() {
       return structuredClone(syntheticTasks);
     },
