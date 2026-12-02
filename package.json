@@ -14,7 +14,10 @@
     "test:p0": "node --test apps/worker/test/p0-security.test.mjs apps/worker/test/m2-worker-p0.test.mjs",
     "dev:worker": "npm --workspace @sonseo/worker run dev",
     "dev:web": "npm --workspace @sonseo/web run dev",
-    "db:migrate:local": "npm --workspace @sonseo/worker run db:migrate:local"
+    "db:migrate:local": "npm --workspace @sonseo/worker run db:migrate:local",
+    "check:web-deploy": "node scripts/deploy-web.mjs",
+    "deploy:web": "node scripts/deploy-web.mjs",
+    "verify:web-deploy": "node scripts/verify-web-deploy.mjs"
   },
   "engines": {
     "node": ">=20.0.0"
