@@ -72,13 +72,14 @@ const ENERGY_COPY = {
 };
 
 const MEMORY_CATEGORIES_META = [
-  { id: "project_dev", label: "프로젝트 · 개발", shortLabel: "프로젝트·개발" },
-  { id: "profile_preference", label: "성향 · 취향", shortLabel: "성향·취향" },
-  { id: "work_study_goal", label: "업무 · 학습 · 목표", shortLabel: "업무·목표" },
-  { id: "health_medication", label: "건강 · 정신건강 · 복용약", shortLabel: "건강·정신건강·약" },
-  { id: "family_relationship", label: "가족 · 인간관계", shortLabel: "가족·인간관계" },
-  { id: "finance", label: "재정 (일반)", shortLabel: "재정(일반)" }
+  { id: "project_dev", icon: "💻", label: "프로젝트 · 개발", shortLabel: "프로젝트·개발", desc: "진행 중인 개발·기술 스택" },
+  { id: "profile_preference", icon: "✨", label: "성향 · 취향", shortLabel: "성향·취향", desc: "선호·생활 스타일·습관" },
+  { id: "work_study_goal", icon: "🎯", label: "업무 · 학습 · 목표", shortLabel: "업무·목표", desc: "업무 계획·장기 목표" },
+  { id: "health_medication", icon: "💊", label: "건강 · 정신건강 · 복용약", shortLabel: "건강·정신건강·약", desc: "컨디션·복용약·수면·케어" },
+  { id: "family_relationship", icon: "🤝", label: "가족 · 인간관계", shortLabel: "가족·인간관계", desc: "소중한 사람·관계 메모" },
+  { id: "finance", icon: "💰", label: "재정 (일반)", shortLabel: "재정(일반)", desc: "예산·생활비·저축 목표" }
 ];
+const MEMORY_CATEGORY_MAP = Object.fromEntries(MEMORY_CATEGORIES_META.map((c) => [c.id, c]));
 const MEMORY_CATEGORY_LABEL_MAP = Object.fromEntries(MEMORY_CATEGORIES_META.map((c) => [c.id, c.label]));
 
 const state = {
@@ -156,6 +157,8 @@ const state = {
   memoryTotalCount: 0,
   selectedMemoryCategory: "all",
   memorySearchQuery: "",
+  activeMemoryModal: null, // { mode: "category", categoryId } | { mode: "search", query }
+  memoryModalFilter: "",
   editingMemory: null,
   candidateVisibleLimit: 20,
   candidates: [],
@@ -1004,6 +1007,7 @@ async function revokeMemoryItem(mem) {
   if (!state.liveConnected) {
     state.memories = state.memories.filter((item) => item.memory_id !== mem.memory_id);
     renderMemoryTab();
+    if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
     showToast("합성 데모: 기억 철회 완료");
     return;
   }
@@ -1020,15 +1024,12 @@ async function revokeMemoryItem(mem) {
 }
 
 async function loadMemoryList() {
-  const category = state.selectedMemoryCategory || "all";
-  const query = state.memorySearchQuery || "";
   if (!state.liveConnected) {
     renderMemoryTab();
+    if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
     return;
   }
   const params = new URLSearchParams();
-  if (category && category !== "all") params.set("category", category);
-  if (query) params.set("q", query);
   params.set("limit", "300");
   const res = await apiFetch(`/api/memory/list?${params.toString()}`);
   if (res.ok && !res.data?.degraded) {
@@ -1037,6 +1038,7 @@ async function loadMemoryList() {
     state.memoryTotalCount = Number(res.data.total_count ?? state.memories.length);
     state.memorySearched = true;
     renderMemoryTab();
+    if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
   } else {
     showToast(`기억 불러오기 실패 (${res.data?.code || res.status})`);
   }
@@ -1063,69 +1065,135 @@ function createMemoryCardElement(m) {
   return card;
 }
 
-function renderMemoryTab() {
-  const tabsBox = $("memoryCategoryTabs");
-  if (tabsBox) {
-    tabsBox.innerHTML = "";
-    const allCount = state.memoryTotalCount || state.memories.length;
-    const allBtn = document.createElement("button");
-    allBtn.type = "button";
-    allBtn.className = `mem-cat-tab${state.selectedMemoryCategory === "all" ? " active" : ""}`;
-    allBtn.innerHTML = `전체 <span class="mem-cat-count">${escapeHtml(allCount)}</span>`;
-    allBtn.addEventListener("click", () => {
-      state.selectedMemoryCategory = "all";
-      loadMemoryList();
-    });
-    tabsBox.appendChild(allBtn);
+function openMemoryCategoryModal(categoryId) {
+  state.activeMemoryModal = { mode: "category", categoryId };
+  state.memoryModalFilter = "";
+  if ($("memoryCatModalFilter")) $("memoryCatModalFilter").value = "";
+  renderMemoryCategoryModal();
+  const dlg = $("memoryCategoryModal");
+  if (dlg && !dlg.open) dlg.showModal();
+}
 
-    for (const cat of MEMORY_CATEGORIES_META) {
-      const cnt = Number(state.memoryCategoryCounts?.[cat.id] || 0);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `mem-cat-tab${state.selectedMemoryCategory === cat.id ? " active" : ""}`;
-      btn.innerHTML = `${escapeHtml(cat.shortLabel)} <span class="mem-cat-count">${escapeHtml(cnt)}</span>`;
-      btn.addEventListener("click", () => {
-        state.selectedMemoryCategory = cat.id;
-        loadMemoryList();
-      });
-      tabsBox.appendChild(btn);
+function openMemorySearchModal(query) {
+  state.activeMemoryModal = { mode: "search", query: String(query || "").trim() };
+  state.memoryModalFilter = "";
+  if ($("memoryCatModalFilter")) $("memoryCatModalFilter").value = "";
+  renderMemoryCategoryModal();
+  const dlg = $("memoryCategoryModal");
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
+function renderMemoryCategoryModal() {
+  const modalCtx = state.activeMemoryModal;
+  const listEl = $("memoryCatModalList");
+  if (!modalCtx || !listEl) return;
+
+  const knownSet = new Set(MEMORY_CATEGORIES_META.map((c) => c.id));
+  const inlineFilter = String(state.memoryModalFilter || "").trim().toLowerCase();
+
+  let baseItems = [];
+  if (modalCtx.mode === "category") {
+    if (modalCtx.categoryId === "other") {
+      $("memoryCatModalIcon").textContent = "🗂️";
+      $("memoryCatModalTitle").textContent = "기타 기억";
+      $("memoryCatModalSub").textContent = "분류되지 않은 확정 기억";
+      baseItems = state.memories.filter((m) => !knownSet.has(m.category));
+    } else {
+      const meta = MEMORY_CATEGORY_MAP[modalCtx.categoryId] || { icon: "🗂️", label: modalCtx.categoryId, desc: "" };
+      $("memoryCatModalIcon").textContent = meta.icon;
+      $("memoryCatModalTitle").textContent = meta.label;
+      $("memoryCatModalSub").textContent = meta.desc || "확정된 기억을 직접 열람하고 수정·철회할 수 있습니다.";
+      baseItems = state.memories.filter((m) => m.category === modalCtx.categoryId);
     }
+  } else {
+    const q = modalCtx.query || "";
+    $("memoryCatModalIcon").textContent = "🔍";
+    $("memoryCatModalTitle").textContent = q ? `"${q}" 검색 결과` : "전체 확정 기억";
+    $("memoryCatModalSub").textContent = q ? "모든 카테고리에서 일치하는 확정 기억" : "카테고리별로 정리된 전체 확정 기억";
+    const qLower = q.toLowerCase();
+    baseItems = qLower
+      ? state.memories.filter((m) => `${m.category || ""} ${m.key || ""} ${m.value || ""}`.toLowerCase().includes(qLower))
+      : [...state.memories];
   }
 
-  if ($("memoryTotalCount")) {
-    $("memoryTotalCount").textContent = `총 ${state.memoryTotalCount || state.memories.length}건 · 직접 열람·수정 가능`;
+  const filtered = inlineFilter
+    ? baseItems.filter((m) => `${m.category || ""} ${m.key || ""} ${m.value || ""}`.toLowerCase().includes(inlineFilter))
+    : baseItems;
+
+  if ($("memoryCatModalCount")) {
+    $("memoryCatModalCount").textContent = `${filtered.length}건`;
   }
 
-  const resBox = $("memoryResults");
-  resBox.innerHTML = "";
-  if (state.memories.length === 0) {
-    resBox.innerHTML = `<div class="item-row">${state.memorySearchQuery ? `"${escapeHtml(state.memorySearchQuery)}"와 일치하는 확정 기억이 없습니다.` : "이 카테고리에 확정된 기억이 아직 없습니다. 아래 승인 대기 후보에서 승인해 보세요."}</div>`;
-  } else if (state.selectedMemoryCategory === "all") {
+  listEl.innerHTML = "";
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="item-row">${inlineFilter ? `"${escapeHtml(state.memoryModalFilter)}"와 일치하는 기억이 없습니다.` : "이 카테고리에 확정된 기억이 아직 없습니다. 아래 승인 대기 후보에서 승인해 보세요."}</div>`;
+    return;
+  }
+
+  if (modalCtx.mode === "search") {
     for (const cat of MEMORY_CATEGORIES_META) {
-      const groupItems = state.memories.filter((m) => m.category === cat.id);
+      const groupItems = filtered.filter((m) => m.category === cat.id);
       if (groupItems.length === 0) continue;
       const head = document.createElement("div");
       head.className = "mem-group-head";
-      head.innerHTML = `<span>${escapeHtml(cat.label)}</span><span>${groupItems.length}건</span>`;
-      resBox.appendChild(head);
+      head.innerHTML = `<span>${escapeHtml(cat.icon)} ${escapeHtml(cat.label)}</span><span>${groupItems.length}건</span>`;
+      listEl.appendChild(head);
       for (const m of groupItems) {
-        resBox.appendChild(createMemoryCardElement(m));
+        listEl.appendChild(createMemoryCardElement(m));
       }
     }
-    const knownSet = new Set(MEMORY_CATEGORIES_META.map((c) => c.id));
-    const otherItems = state.memories.filter((m) => !knownSet.has(m.category));
+    const otherItems = filtered.filter((m) => !knownSet.has(m.category));
     if (otherItems.length > 0) {
       const head = document.createElement("div");
       head.className = "mem-group-head";
-      head.innerHTML = `<span>기타</span><span>${otherItems.length}건</span>`;
-      resBox.appendChild(head);
+      head.innerHTML = `<span>🗂️ 기타</span><span>${otherItems.length}건</span>`;
+      listEl.appendChild(head);
       for (const m of otherItems) {
-        resBox.appendChild(createMemoryCardElement(m));
+        listEl.appendChild(createMemoryCardElement(m));
       }
     }
   } else {
-    for (const m of state.memories) {
-      resBox.appendChild(createMemoryCardElement(m));
+    for (const m of filtered) {
+      listEl.appendChild(createMemoryCardElement(m));
+    }
+  }
+}
+
+function renderMemoryTab() {
+  if ($("memoryTotalCount")) {
+    $("memoryTotalCount").textContent = `총 ${state.memoryTotalCount || state.memories.length}건 · 아이콘 눌러 열람`;
+  }
+
+  const gridBox = $("memoryCategoryGrid");
+  if (gridBox) {
+    gridBox.innerHTML = "";
+    const knownSet = new Set(MEMORY_CATEGORIES_META.map((c) => c.id));
+    const tiles = [...MEMORY_CATEGORIES_META];
+    const otherItems = state.memories.filter((m) => !knownSet.has(m.category));
+    if (otherItems.length > 0) {
+      tiles.push({ id: "other", icon: "🗂️", label: "기타", shortLabel: "기타", desc: "기타 확정 기억" });
+    }
+
+    for (const cat of tiles) {
+      const catItems =
+        cat.id === "other" ? otherItems : state.memories.filter((m) => m.category === cat.id);
+      const cnt = cat.id === "other" ? otherItems.length : Math.max(Number(state.memoryCategoryCounts?.[cat.id] || 0), catItems.length);
+      const previewText = catItems.length > 0 ? catItems[0].value : cat.desc;
+
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "mem-cat-tile";
+      tile.setAttribute("role", "listitem");
+      tile.innerHTML = `
+        <div class="mem-cat-tile-top">
+          <span class="mem-cat-icon-badge" aria-hidden="true">${escapeHtml(cat.icon)}</span>
+          <span class="mem-cat-tile-count">${escapeHtml(cnt)}건</span>
+        </div>
+        <div class="mem-cat-tile-title">${escapeHtml(cat.label)}</div>
+        <div class="mem-cat-tile-preview">${escapeHtml(previewText)}</div>
+      `;
+      tile.addEventListener("click", () => openMemoryCategoryModal(cat.id));
+      gridBox.appendChild(tile);
     }
   }
 
@@ -1713,22 +1781,36 @@ function wireEvents() {
     const q = $("memorySearchInput").value.trim();
     state.memorySearchQuery = q;
     if (!state.liveConnected) {
-      state.memories = [
-        {
-          memory_id: "mem_demo_1",
-          category: state.selectedMemoryCategory === "all" ? "project_dev" : state.selectedMemoryCategory,
-          value: `[합성 데모] "${q || "전체"}" 승인 기억 예시`,
-          version: 1
-        }
-      ];
+      if (state.memories.length === 0) {
+        state.memories = [
+          {
+            memory_id: "mem_demo_1",
+            category: "project_dev",
+            value: `[합성 데모] "${q || "전체"}" 승인 기억 예시`,
+            version: 1
+          }
+        ];
+      }
       renderMemoryTab();
+      openMemorySearchModal(q);
       return;
     }
-    await loadMemoryList();
     if (state.memories.length === 0) {
-      showToast(`"${q || "전체"}"와 일치하는 확정 기억이 없습니다.`);
+      await loadMemoryList();
     }
+    openMemorySearchModal(q);
   });
+
+  $("memoryCatModalFilter")?.addEventListener("input", (e) => {
+    state.memoryModalFilter = e.target.value || "";
+    renderMemoryCategoryModal();
+  });
+
+  for (const modalId of ["memoryCategoryModal", "memoryEditModal"]) {
+    $(modalId)?.addEventListener("click", (e) => {
+      if (e.target === $(modalId)) $(modalId).close();
+    });
+  }
 
   $("memoryEditForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1746,6 +1828,7 @@ function wireEvents() {
       mem.version = (Number(mem.version) || 1) + 1;
       $("memoryEditModal").close();
       renderMemoryTab();
+      if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
       showToast("합성 데모: 기억 수정 완료");
       return;
     }

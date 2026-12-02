@@ -268,18 +268,17 @@
         <section id="tab-memory" class="tab-panel" aria-label="기억">
           <form id="memorySearchForm" class="search-bar-form">
             <span class="search-glyph" aria-hidden="true">🔍</span>
-            <input id="memorySearchInput" type="search" placeholder="확정 기억 키워드 검색 (카테고리 내 필터 · ₩0)" autocomplete="off" />
+            <input id="memorySearchInput" type="search" placeholder="확정 기억 키워드 검색 (결과를 팝업으로 열기 · ₩0)" autocomplete="off" />
             <button class="btn primary sm" type="submit">검색</button>
           </form>
 
           <section class="section-block">
             <div class="section-head">
               <h3>카테고리별 확정 기억</h3>
-              <span id="memoryTotalCount" class="pill ok">총 0건 · 직접 열람·수정 가능</span>
+              <span id="memoryTotalCount" class="pill ok">총 0건 · 아이콘 눌러 열람</span>
             </div>
-            <p class="body-muted" style="margin:0;">일반 건강·정신건강·복용약·인간관계·재정 정보는 생활 지원 핵심 기억으로 정상 활용되며, 비밀번호·계좌번호·카드번호·API키만 영구 차단됩니다.</p>
-            <div id="memoryCategoryTabs" class="mem-cat-tabs" role="tablist" aria-label="기억 카테고리"></div>
-            <div id="memoryResults" class="stack-list"></div>
+            <p class="body-muted" style="margin:0;">원하는 카테고리 아이콘을 누르면 세부 기억 목록이 팝업으로 열리고 바로 수정·철회할 수 있습니다. (비밀번호·계좌번호·카드번호·API키만 영구 차단)</p>
+            <div id="memoryCategoryGrid" class="mem-cat-icon-grid" role="list" aria-label="기억 카테고리 아이콘 목록"></div>
           </section>
 
           <section class="section-block">
@@ -602,6 +601,30 @@
           <button id="btnSubmitAbortReason" class="btn primary" type="button">기록</button>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Memory Category Detail Popup -->
+  <dialog id="memoryCategoryModal" class="modal modal-wide">
+    <div class="modal-card mem-modal-card">
+      <div class="modal-head">
+        <div class="mem-modal-title-wrap">
+          <span id="memoryCatModalIcon" class="mem-modal-icon" aria-hidden="true">🗂️</span>
+          <div>
+            <h3 id="memoryCatModalTitle">카테고리 기억</h3>
+            <p id="memoryCatModalSub" class="modal-sub"></p>
+          </div>
+        </div>
+        <div class="mem-modal-head-right">
+          <span id="memoryCatModalCount" class="pill ok">0건</span>
+          <button class="icon-btn" data-close-modal="memoryCategoryModal" type="button" aria-label="닫기">✕</button>
+        </div>
+      </div>
+      <div class="search-bar-form">
+        <span class="search-glyph" aria-hidden="true">🔍</span>
+        <input id="memoryCatModalFilter" type="search" placeholder="이 팝업 안에서 키워드 필터..." autocomplete="off" />
+      </div>
+      <div id="memoryCatModalList" class="mem-modal-list stack-list"></div>
     </div>
   </dialog>
 
