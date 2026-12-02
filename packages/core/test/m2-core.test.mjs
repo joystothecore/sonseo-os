@@ -345,3 +345,27 @@ test("M2-07: access-level tier filtering and graceful search failure fallback", 
   assert.equal(batchRes.deliveries[0].status, "delivery_exception");
   assert.equal(batchRes.deliveries[1].status, "delivered");
 });
+
+test("M2-06 expanded 6-category auto-extraction routes health, finance, relationship, project, goal, preference to pending candidates", () => {
+  const health = extractMemoryCandidatesFromText("아침 식후 처방약 1정 복용 중이고 수면 부족이 심해");
+  assert.equal(health.length, 1);
+  assert.equal(health[0].category, "health_medication");
+  assert.equal(health[0].confirmation_status, "unconfirmed");
+
+  const finance = extractMemoryCandidatesFromText("월 생활비 예산 80만원 유지하고 비상금 200만원 모으기 목표");
+  assert.equal(finance.some((c) => c.category === "finance"), true);
+
+  const rel = extractMemoryCandidatesFromText("엄마 생일은 매운 음식을 싫어해 조심해서 챙겨야 해");
+  assert.equal(rel.some((c) => c.category === "family_relationship"), true);
+
+  const proj = extractMemoryCandidatesFromText("SONSEO 프로젝트는 Cloudflare Worker 구조로 운영 중");
+  assert.equal(proj.some((c) => c.category === "project_dev"), true);
+
+  const explicitHealth = extractMemoryCandidatesFromText("기억해둬: 저녁에 마그네슘 영양제 챙겨 먹기");
+  assert.equal(explicitHealth.length, 1);
+  assert.equal(explicitHealth[0].category, "health_medication");
+
+  // Pure questions must not create pending candidates
+  const question = extractMemoryCandidatesFromText("오늘 생활비 예산 얼마 남았어?");
+  assert.equal(question.length, 0);
+});

@@ -275,7 +275,10 @@
           <section class="section-block">
             <div class="section-head">
               <h3>카테고리별 확정 기억</h3>
-              <span id="memoryTotalCount" class="pill ok">총 0건 · 아이콘 눌러 열람</span>
+              <div class="mem-card-actions">
+                <span id="memoryTotalCount" class="pill ok">총 0건 · 아이콘 눌러 열람</span>
+                <button id="btnOpenMemoryAdd" class="btn primary sm" type="button">+ 기억 추가</button>
+              </div>
             </div>
             <p class="body-muted" style="margin:0;">원하는 카테고리 아이콘을 누르면 세부 기억 목록이 팝업으로 열리고 바로 수정·철회할 수 있습니다. (비밀번호·계좌번호·카드번호·API키만 영구 차단)</p>
             <div id="memoryCategoryGrid" class="mem-cat-icon-grid" role="list" aria-label="기억 카테고리 아이콘 목록"></div>
@@ -617,6 +620,7 @@
         </div>
         <div class="mem-modal-head-right">
           <span id="memoryCatModalCount" class="pill ok">0건</span>
+          <button id="btnCatModalAddMemory" class="btn primary sm" type="button">+ 추가</button>
           <button class="icon-btn" data-close-modal="memoryCategoryModal" type="button" aria-label="닫기">✕</button>
         </div>
       </div>
@@ -625,6 +629,42 @@
         <input id="memoryCatModalFilter" type="search" placeholder="이 팝업 안에서 키워드 필터..." autocomplete="off" />
       </div>
       <div id="memoryCatModalList" class="mem-modal-list stack-list"></div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Memory Add (Direct Owner Entry) -->
+  <dialog id="memoryAddModal" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>기억 직접 추가</h3>
+        <button class="icon-btn" data-close-modal="memoryAddModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p class="modal-sub">원하는 카테고리에 기억을 바로 등록할 수 있습니다. (비밀번호·계좌번호·카드번호·API키는 자동 차단)</p>
+      <form id="memoryAddForm" class="stack-list">
+        <label class="m5-field">
+          <span class="micro-label">카테고리</span>
+          <select id="memoryAddCategory" class="select-input">
+            <option value="project_dev">💻 프로젝트 · 개발</option>
+            <option value="profile_preference">✨ 성향 · 취향</option>
+            <option value="work_study_goal">🎯 업무 · 학습 · 목표</option>
+            <option value="health_medication">💊 건강 · 정신건강 · 복용약</option>
+            <option value="family_relationship">🤝 가족 · 인간관계</option>
+            <option value="finance">💰 재정 (일반)</option>
+          </select>
+        </label>
+        <label class="m5-field">
+          <span class="micro-label">기억 내용</span>
+          <textarea id="memoryAddValue" rows="4" maxlength="1000" placeholder="예: 아침 식후 처방약 1정 복용 중 / 월 생활비 예산 80만원" required></textarea>
+        </label>
+        <label class="m5-cat-chip">
+          <input id="memoryAddAutoApprove" type="checkbox" checked />
+          바로 확정 기억에 반영 (해제 시 승인 대기 후보로 등록)
+        </label>
+        <div class="btn-row">
+          <button id="btnSubmitMemoryAdd" class="btn primary" type="submit">기억 저장</button>
+          <button class="btn outline" data-close-modal="memoryAddModal" type="button">취소</button>
+        </div>
+      </form>
     </div>
   </dialog>
 

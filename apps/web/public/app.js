@@ -985,6 +985,15 @@ function buildCategorySelectOptionsHtml(selectedCategory) {
   ).join("");
 }
 
+function openMemoryAddModal(defaultCategory = "profile_preference") {
+  const safeCat = MEMORY_CATEGORY_LABEL_MAP[defaultCategory] ? defaultCategory : "profile_preference";
+  if ($("memoryAddCategory")) $("memoryAddCategory").value = safeCat;
+  if ($("memoryAddValue")) $("memoryAddValue").value = "";
+  if ($("memoryAddAutoApprove")) $("memoryAddAutoApprove").checked = true;
+  $("memoryAddModal")?.showModal();
+  $("memoryAddValue")?.focus();
+}
+
 function openMemoryEditModal(mem) {
   state.editingMemory = mem;
   const catLabel = MEMORY_CATEGORY_LABEL_MAP[mem.category] || mem.category || "성향 · 취향";
@@ -1806,7 +1815,113 @@ function wireEvents() {
     renderMemoryCategoryModal();
   });
 
-  for (const modalId of ["memoryCategoryModal", "memoryEditModal"]) {
+  $("btnOpenMemoryAdd")?.addEventListener("click", () => {
+    openMemoryAddModal("profile_preference");
+  });
+
+  $("btnCatModalAddMemory")?.addEventListener("click", () => {
+    const activeCat =
+      state.activeMemoryModal?.mode === "category" && MEMORY_CATEGORY_LABEL_MAP[state.activeMemoryModal.categoryId]
+        ? state.activeMemoryModal.categoryId
+        : "profile_preference";
+    openMemoryAddModal(activeCat);
+  });
+
+  $("memoryAddForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const category = $("memoryAddCategory")?.value || "profile_preference";
+    const value = $("memoryAddValue")?.value.trim() || "";
+    const autoApprove = Boolean($("memoryAddAutoApprove")?.checked);
+    if (!value) {
+      showToast("기억 내용을 입력해 주세요.");
+      return;
+    }
+
+    const submitBtn = $("btnSubmitMemoryAdd");
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      if (!state.liveConnected) {
+        if (autoApprove) {
+          state.memories.unshift({
+            memory_id: `mem_demo_${Date.now()}`,
+            category,
+            key: `self.manual_${Date.now().toString(36)}`,
+            value,
+            version: 1
+          });
+        } else {
+          state.candidates.unshift({
+            candidate_id: `cand_demo_${Date.now()}`,
+            category,
+            key: `self.manual_${Date.now().toString(36)}`,
+            value,
+            status: "pending"
+          });
+        }
+        $("memoryAddModal")?.close();
+        renderMemoryTab();
+        if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
+        showToast(autoApprove ? "합성 데모: 기억이 바로 저장되었습니다." : "합성 데모: 승인 대기 후보로 등록되었습니다.");
+        return;
+      }
+
+      const uniqueAttr = `manual_${Date.now().toString(36)}`;
+      const createRes = await apiFetch("/api/memory/candidates", {
+        method: "POST",
+        body: JSON.stringify({
+          category,
+          subject: "self",
+          attribute: uniqueAttr,
+          value,
+          source_label: "Owner Direct Web Entry"
+        })
+      });
+
+      if (!createRes.ok) {
+        const code = createRes.data?.code || createRes.status;
+        if (
+          code === "SECRET_CONTENT_BLOCKED" ||
+          code === "PROHIBITED_SECRET_CONTENT" ||
+          code === "CREDENTIALS_HARD_BLOCKED" ||
+          code === "PROHIBITED_CATEGORY"
+        ) {
+          showToast("비밀번호·계좌번호·카드번호·API키 등 보안정보는 저장할 수 없습니다.");
+        } else if (code === "FORMULA_INJECTION_BLOCKED") {
+          showToast("수식 문자(=, +, -, @)로 시작하는 내용은 저장할 수 없습니다.");
+        } else {
+          showToast(`기억 등록 실패 (${code})`);
+        }
+        return;
+      }
+
+      const candId = createRes.data?.candidate?.candidate_id;
+      if (autoApprove && candId) {
+        const approveRes = await apiFetch(`/api/memory/candidates/${encodeURIComponent(candId)}/review`, {
+          method: "POST",
+          body: JSON.stringify({ decision: "approve", reason: "owner_direct_add" })
+        });
+        $("memoryAddModal")?.close();
+        await syncWithBackend();
+        if (approveRes.ok) {
+          const catLabel = MEMORY_CATEGORY_LABEL_MAP[category] || category;
+          showToast(`[${catLabel}] 카테고리에 기억이 저장되었습니다.`);
+        } else if (approveRes.data?.code === "CONFLICT_RESOLUTION_REQUIRED") {
+          showToast("비슷한 기존 기억과 충돌이 있어 승인 대기 후보에 저장되었습니다.");
+        } else {
+          showToast("후보로 등록되었으나 즉시 확정 중 오류가 발생했습니다. 아래 승인 대기 후보에서 확인해 주세요.");
+        }
+      } else {
+        $("memoryAddModal")?.close();
+        await syncWithBackend();
+        showToast("승인 대기 후보로 등록되었습니다.");
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  for (const modalId of ["memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
     $(modalId)?.addEventListener("click", (e) => {
       if (e.target === $(modalId)) $(modalId).close();
     });

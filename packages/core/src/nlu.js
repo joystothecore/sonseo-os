@@ -351,74 +351,199 @@ export function classifyNaturalIntent(
 }
 
 /**
+ * Deterministic 6-category classifier for owner life/work memories (₩0).
+ */
+export function inferMemoryCategory(rawText) {
+  const text = String(rawText ?? "").trim();
+  if (!text) return "profile_preference";
+
+  if (
+    /(?:복용약|처방약|약\s*(?:먹|복용|바꿨|줄였|늘렸|끊|시작)|영양제|병원|진료|진단|증상|정신건강|우울|불안|공황|adhd|불면|수면\s*(?:패턴|시간|부족)|상담|치료|알레르기|부작용|두통|컨디션)/i.test(
+      text
+    )
+  ) {
+    return "health_medication";
+  }
+
+  if (
+    /(?:생활비|예산|저축|비상금|월세|고정비|식비|카드값|적금|청약|지출|수입|월급|재정|소비\s*습관|대출\s*상환|투자\s*목표)/i.test(
+      text
+    )
+  ) {
+    return "finance";
+  }
+
+  if (
+    /(?:엄마|어머니|아빠|아버지|부모님|동생|형|오빠|누나|언니|가족|친구|연인|남자친구|여자친구|배우자|동료|반려동물|강아지|고양이)/.test(
+      text
+    )
+  ) {
+    return "family_relationship";
+  }
+
+  if (
+    /(?:프로젝트|개발|코딩|cloudflare|worker|github|피그마|figma|sonseo|서버|배포|api|데이터베이스|시트\s*연동)/i.test(
+      text
+    )
+  ) {
+    return "project_dev";
+  }
+
+  if (/(?:목표|공부|자격증|시험|취업|이직|업무|포트폴리오|학습|마감|루틴)/.test(text)) {
+    return "work_study_goal";
+  }
+
+  return "profile_preference";
+}
+
+function buildAutoCandidate({ category, attribute, value, referenceLabel }) {
+  return {
+    category,
+    subject: "self",
+    attribute,
+    value: String(value || "").trim().slice(0, 300),
+    fact_type: "user_stated_fact",
+    confirmation_status: "unconfirmed",
+    source: {
+      provider: "user_manual",
+      surface: "sonseo_chat",
+      origin_type: "user_direct_statement",
+      reference_label: referenceLabel
+    }
+  };
+}
+
+/**
  * M2-06 Automatic Memory Candidate Extractor from Natural Conversation.
  * Always produces `confirmation_status: "unconfirmed"` candidates (pending review only).
+ * Covers all 6 life/work categories at ₩0 without external AI calls.
  */
 export function extractMemoryCandidatesFromText(rawText) {
   const text = String(rawText ?? "").trim();
   if (!text || text.startsWith("/") || text.length < 6) {
     return [];
   }
+  // Skip pure questions so casual queries don't spam candidates
+  const isPureQuestion = /[?？]\s*$/.test(text) && !/^(?:이건\s*)?기억해\s*(?:둬|줘)/i.test(text);
+  if (isPureQuestion) {
+    return [];
+  }
 
   const candidates = [];
+  const seenKey = new Set();
+  const pushUnique = (cand) => {
+    const sig = `${cand.category}::${cand.value}`;
+    if (!cand.value || seenKey.has(sig)) return;
+    seenKey.add(sig);
+    candidates.push(cand);
+  };
+
   let m;
 
-  // Explicit "기억해둬/기억해줘: ..."
+  // 1. Explicit "기억해둬/기억해줘: ..." -> auto-classify into best of 6 categories
   if ((m = text.match(/^(?:이건\s*)?기억해\s*(?:둬|줘)\s*[:：]?\s*(.+)$/i))) {
-    candidates.push({
-      category: "profile_preference",
-      subject: "self",
-      attribute: "chat_remembered_note",
-      value: m[1].trim(),
-      fact_type: "user_stated_fact",
-      confirmation_status: "unconfirmed",
-      source: {
-        provider: "user_manual",
-        surface: "sonseo_chat",
-        origin_type: "user_direct_statement",
-        reference_label: "Chat Auto-Extracted Candidate"
-      }
-    });
+    const val = m[1].trim();
+    pushUnique(
+      buildAutoCandidate({
+        category: inferMemoryCategory(val),
+        attribute: "chat_remembered_note",
+        value: val,
+        referenceLabel: "Chat Auto-Extracted Candidate"
+      })
+    );
     return candidates;
   }
 
-  // Goal statements: "내 목표는 ... 야/입니다"
-  if ((m = text.match(/(?:내|나의|제)\s*목표는\s+(.{3,200}?)(?:이야|야|입니다|이에요|예요|\.)?$/i))) {
-    candidates.push({
-      category: "work_study_goal",
-      subject: "self",
-      attribute: "stated_goal",
-      value: m[1].trim(),
-      fact_type: "user_stated_fact",
-      confirmation_status: "unconfirmed",
-      source: {
-        provider: "user_manual",
-        surface: "sonseo_chat",
-        origin_type: "user_direct_statement",
-        reference_label: "Chat Auto-Extracted Goal"
-      }
-    });
+  // 2. Goal statements: "내 목표는 ... 야/입니다", "올해/이번달 목표는 ..."
+  if ((m = text.match(/(?:내|나의|제|올해|이번\s*달|장기)\s*목표는\s+(.{3,200}?)(?:이야|야|입니다|이에요|예요|\.)?$/i))) {
+    pushUnique(
+      buildAutoCandidate({
+        category: "work_study_goal",
+        attribute: "stated_goal",
+        value: m[1].trim(),
+        referenceLabel: "Chat Auto-Extracted Goal"
+      })
+    );
   }
 
-  // Preference / habit statements: "나는 ... 선호해 / 좋아해 / 싫어해 / 안 마셔"
+  // 3. Health / mental health / medication statements
   if (
+    /(?:복용약|처방약|약\s*(?:먹|복용|바꿨|줄였|늘렸|끊|시작)|영양제|병원|진료|진단|정신건강|우울|불안|공황|adhd|불면|수면|상담|알레르기|부작용)/i.test(
+      text
+    ) &&
+    /(?:먹고|먹기|복용|다니고|다녀|받았|바꿨|줄였|늘렸|시작|있어|있습니다|심해|편이야|겪고|주의|피해야|챙겨)/.test(text)
+  ) {
+    pushUnique(
+      buildAutoCandidate({
+        category: "health_medication",
+        attribute: "stated_health_note",
+        value: text,
+        referenceLabel: "Chat Auto-Extracted Health"
+      })
+    );
+  }
+
+  // 4. General finance statements (bank accounts/cards/passwords still hard-blocked downstream!)
+  if (
+    /(?:생활비|예산|저축|비상금|월세|고정비|식비|적금|지출|수입|월급|재정)/.test(text) &&
+    /(?:\d+\s*(?:만\s*원|원|%)|모으|줄이|유지|목표|나가|쓰고|잡았|계획|정했)/.test(text)
+  ) {
+    pushUnique(
+      buildAutoCandidate({
+        category: "finance",
+        attribute: "stated_finance_note",
+        value: text,
+        referenceLabel: "Chat Auto-Extracted Finance"
+      })
+    );
+  }
+
+  // 5. Family / relationship statements
+  if (
+    /(?:엄마|어머니|아빠|아버지|부모님|동생|형|오빠|누나|언니|가족|친구|연인|남자친구|여자친구|배우자|반려동물|강아지|고양이)/.test(
+      text
+    ) &&
+    /(?:생일|좋아해|싫어해|살아|같이|중요해|조심|연락|약속|키워|키우고|챙겨|선물|편이야)/.test(text)
+  ) {
+    pushUnique(
+      buildAutoCandidate({
+        category: "family_relationship",
+        attribute: "stated_relationship_note",
+        value: text,
+        referenceLabel: "Chat Auto-Extracted Relationship"
+      })
+    );
+  }
+
+  // 6. Project / dev statements
+  if (
+    /(?:프로젝트|개발|sonseo|cloudflare|worker|피그마|figma|앱|웹)/i.test(text) &&
+    /(?:사용해|쓰고\s*있어|진행\s*중|스택은|구조는|기준이야|방식으로|운영\s*중)/.test(text)
+  ) {
+    pushUnique(
+      buildAutoCandidate({
+        category: "project_dev",
+        attribute: "stated_project_note",
+        value: text,
+        referenceLabel: "Chat Auto-Extracted Project"
+      })
+    );
+  }
+
+  // 7. Preference / habit statements: "나는 ... 선호해 / 좋아해 / 싫어해 / 안 마셔"
+  if (
+    candidates.length === 0 &&
     /(?:나는|저는|내가|제가)/.test(text) &&
     /(?:선호해|선호합니다|좋아해|좋아합니다|싫어해|싫어합니다|안\s*마셔|안\s*먹어|못\s*먹어|자주\s*마셔|주로\s*써)/.test(text)
   ) {
-    candidates.push({
-      category: "profile_preference",
-      subject: "self",
-      attribute: "stated_preference",
-      value: text.slice(0, 300),
-      fact_type: "user_stated_fact",
-      confirmation_status: "unconfirmed",
-      source: {
-        provider: "user_manual",
-        surface: "sonseo_chat",
-        origin_type: "user_direct_statement",
-        reference_label: "Chat Auto-Extracted Preference"
-      }
-    });
+    pushUnique(
+      buildAutoCandidate({
+        category: "profile_preference",
+        attribute: "stated_preference",
+        value: text,
+        referenceLabel: "Chat Auto-Extracted Preference"
+      })
+    );
   }
 
   return candidates;

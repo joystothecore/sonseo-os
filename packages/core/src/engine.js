@@ -10,7 +10,8 @@
 import {
   classifyDeterministicIntent,
   classifyNaturalIntent,
-  extractMemoryCandidatesFromText
+  extractMemoryCandidatesFromText,
+  inferMemoryCategory
 } from "./nlu.js";
 
 const KST_OFFSET_MS = 9 * 3600 * 1000;
@@ -56,7 +57,7 @@ function generateId(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
 }
 
-export { classifyDeterministicIntent, classifyNaturalIntent, extractMemoryCandidatesFromText };
+export { classifyDeterministicIntent, classifyNaturalIntent, extractMemoryCandidatesFromText, inferMemoryCategory };
 
 export function createInMemoryMemoStore() {
   const items = [];
@@ -1502,7 +1503,7 @@ export function createCoreEngine({
       const candidateInput =
         parts.length >= 4
           ? { category: parts[0], subject: parts[1], attribute: parts[2], value: parts.slice(3).join(" | ") }
-          : { category: "profile_preference", subject: "self", attribute: "chat_note", value: payload };
+          : { category: inferMemoryCategory(payload), subject: "self", attribute: "chat_note", value: payload };
 
       const created = await submitMemoryCandidate(candidateInput);
       return {
