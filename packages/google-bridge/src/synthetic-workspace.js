@@ -102,7 +102,7 @@ export function createSyntheticCalendarTasks() {
       return out;
     },
     async listOpenTasks() {
-      return structuredClone(syntheticTasks);
+      return structuredClone(syntheticTasks.filter((t) => t.status !== "completed"));
     },
     async listActiveGoals() {
       return structuredClone(syntheticGoals);
@@ -150,7 +150,7 @@ export function createSyntheticCalendarTasks() {
     /**
      * Approval-gated synthetic Tasks registration (M2-02).
      */
-    async addApprovedTask({ title, priority = "normal", dueDate = "today", approvalId, idempotencyKey }) {
+    async addApprovedTask({ title, priority = "normal", dueDate = "today", dueTime = null, notes = "", approvalId, idempotencyKey }) {
       if (!approvalId || !String(approvalId).trim()) {
         return { ok: false, code: "APPROVAL_REQUIRED", task: null };
       }
@@ -168,14 +168,28 @@ export function createSyntheticCalendarTasks() {
       const created = {
         id: generateId("tsk"),
         title: cleanTitle,
+        notes: String(notes ?? "").trim().slice(0, 200),
         priority: priority === "high" ? "high" : "normal",
         status: "needsAction",
-        dueDate: String(dueDate || "today"),
+        dueDate: String(dueDate || "unscheduled"),
+        dueTime: dueTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime)) ? String(dueTime) : null,
         approval_id: String(approvalId)
       };
       syntheticTasks.push(created);
       taskIdemMap.set(key, created);
       return { ok: true, deduplicated: false, code: "TASK_CREATED", task: structuredClone(created) };
+    },
+
+    async completeTask({ taskId, approvalId }) {
+      if (!approvalId || !String(approvalId).trim()) {
+        return { ok: false, code: "APPROVAL_REQUIRED" };
+      }
+      const found = syntheticTasks.find((t) => t.id === taskId);
+      if (!found) {
+        return { ok: false, code: "TASK_NOT_FOUND" };
+      }
+      found.status = "completed";
+      return { ok: true, code: "TASK_COMPLETED", task_id: taskId };
     }
   };
 }

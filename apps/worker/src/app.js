@@ -1284,11 +1284,104 @@ export function createWorkerApp(deps = {}) {
       }
 
       if (pathname === "/tasks" || pathname === "/api/tasks") {
-        if (method !== "GET") {
+        if (method === "GET") {
+          try {
+            const tasks = await runtime.calendarTasks.listOpenTasks();
+            return jsonResponse(
+              { ok: true, degraded: false, count: tasks.length, tasks, request_id: requestId },
+              { status: 200, requestId }
+            );
+          } catch (err) {
+            return jsonResponse(
+              {
+                ok: true,
+                degraded: true,
+                error_code: err?.code || "GOOGLE_TASKS_READ_FAILED",
+                count: 0,
+                tasks: [],
+                request_id: requestId
+              },
+              { status: 200, requestId }
+            );
+          }
+        }
+        if (method === "POST") {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok) {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          if (parsed.data.approval_confirmed !== true) {
+            return jsonResponse({ ok: false, code: "APPROVAL_REQUIRED", request_id: requestId }, { status: 403, requestId });
+          }
+          const title = String(parsed.data.title ?? "").trim().slice(0, 160);
+          if (!title) {
+            return jsonResponse({ ok: false, code: "EMPTY_TASK_TITLE", request_id: requestId }, { status: 400, requestId });
+          }
+          const dueDate = parsed.data.due_date ? String(parsed.data.due_date).trim() : "";
+          if (dueDate && dueDate !== "today" && dueDate !== "unscheduled" && !DATE_KST_REGEX.test(dueDate)) {
+            return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+          }
+          const dueTime = parsed.data.due_time ? String(parsed.data.due_time).trim() : null;
+          if (dueTime && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(dueTime)) {
+            return jsonResponse({ ok: false, code: "INVALID_TIME_FORMAT", request_id: requestId }, { status: 400, requestId });
+          }
+          const idempotencyKey =
+            String(request.headers.get("idempotency-key") || parsed.data.idempotency_key || `web_task_${requestId}`).trim();
+          const created = await runtime.calendarTasks.addApprovedTask({
+            title,
+            priority: parsed.data.priority === "high" ? "high" : "normal",
+            dueDate: dueDate || (dueTime ? "today" : "unscheduled"),
+            dueTime,
+            notes: String(parsed.data.notes ?? "").trim().slice(0, 200),
+            approvalId: `owner_web_${requestId}`,
+            idempotencyKey
+          });
+          await safeAudit(store, {
+            layer: "WORKER_API",
+            requestId,
+            action: "TASK_CREATE",
+            decision: created.ok ? "ALLOW" : "DENY",
+            code: created.code
+          });
+          return jsonResponse(
+            { ...created, request_id: requestId },
+            { status: created.ok ? (created.deduplicated ? 200 : 201) : 400, requestId }
+          );
+        }
+        return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      const taskCompleteMatch = pathname.match(/^\/(?:api\/)?tasks\/([^/]+)\/complete$/);
+      if (taskCompleteMatch) {
+        if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
-        const tasks = await runtime.calendarTasks.listOpenTasks();
-        return jsonResponse({ ok: true, count: tasks.length, tasks, request_id: requestId }, { status: 200, requestId });
+        const taskId = decodeURIComponent(taskCompleteMatch[1]);
+        if (!/^[A-Za-z0-9._-]{1,128}$/.test(taskId)) {
+          return jsonResponse({ ok: false, code: "INVALID_TASK_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        if (parsed.data.approval_confirmed !== true) {
+          return jsonResponse({ ok: false, code: "APPROVAL_REQUIRED", request_id: requestId }, { status: 403, requestId });
+        }
+        if (typeof runtime.calendarTasks.completeTask !== "function") {
+          return jsonResponse({ ok: false, code: "TASK_COMPLETE_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
+        }
+        const done = await runtime.calendarTasks.completeTask({
+          taskId,
+          approvalId: `owner_web_${requestId}`
+        });
+        await safeAudit(store, {
+          layer: "WORKER_API",
+          requestId,
+          action: "TASK_COMPLETE",
+          decision: done.ok ? "ALLOW" : "DENY",
+          code: done.code
+        });
+        return jsonResponse({ ...done, request_id: requestId }, { status: done.ok ? 200 : 400, requestId });
       }
 
       // 7. M2-02 Approval Cards: GET/POST /approvals, POST /approvals/:id/approve|reject

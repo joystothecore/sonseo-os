@@ -442,3 +442,62 @@ test("Candidate edit-before-approve, category browse listMemories, and category 
   assert.equal(editRevoked.ok, false);
   assert.equal(editRevoked.code, "MEMORY_ALREADY_REVOKED");
 });
+
+test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports timed addApprovedTask, and completes task", async () => {
+  const oauthClient = { async getAccessToken() { return "tok_tasks"; }, invalidate() {} };
+  const requests = [];
+  const fetchFn = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || "GET").toUpperCase();
+    requests.push({ url: u, method, body: init.body ? JSON.parse(init.body) : null });
+    if (method === "GET" && u.includes("/tasks/v1/lists/")) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            { id: "t1", title: "치과 예약 확인", due: "2026-12-02T00:00:00.000Z", notes: "SONSEO_TIME_KST=14:30", status: "needsAction" },
+            { id: "t2", title: "오후 3시 30분 약 먹기", due: "2026-12-02T00:00:00.000Z", status: "needsAction" },
+            { id: "t3", title: "기한 없는 메모 태스크", status: "needsAction" }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
+    if (method === "POST" && u.includes("/tasks/v1/lists/")) {
+      return new Response(JSON.stringify({ id: "t_created", status: "needsAction" }), { status: 200 });
+    }
+    if (method === "PATCH" && u.includes("/tasks/t1")) {
+      return new Response(JSON.stringify({ id: "t1", status: "completed" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  };
+
+  const ws = createLiveGoogleCalendarTasks({
+    oauthClient,
+    fetchFn,
+    now: () => Date.parse("2026-12-02T01:00:00Z")
+  });
+
+  const tasks = await ws.listOpenTasks();
+  assert.equal(tasks.length, 3);
+  assert.equal(tasks[0].dueDate, "2026-12-02");
+  assert.equal(tasks[0].dueTime, "14:30");
+  assert.equal(tasks[1].dueTime, "15:30");
+  assert.equal(tasks[2].dueDate, "unscheduled");
+  assert.equal(tasks[2].dueTime, null);
+
+  const created = await ws.addApprovedTask({
+    title: "물 마시기",
+    dueDate: "2026-12-02",
+    dueTime: "16:00",
+    approvalId: "appr_1",
+    idempotencyKey: "idk_t1"
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.task.dueTime, "16:00");
+  assert.match(requests[1].body.notes, /SONSEO_TIME_KST=16:00/);
+
+  const done = await ws.completeTask({ taskId: "t1", approvalId: "appr_2" });
+  assert.equal(done.ok, true);
+  assert.equal(requests[2].method, "PATCH");
+  assert.equal(requests[2].body.status, "completed");
+});

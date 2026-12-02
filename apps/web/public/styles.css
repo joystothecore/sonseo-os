@@ -923,6 +923,110 @@ body {
   flex-shrink: 0;
 }
 
+/* Google Tasks Board & Timed Task Timetable Block */
+.tasks-board-card {
+  gap: 10px;
+}
+.task-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-sub);
+  border: 1px solid var(--border-default);
+}
+.task-add-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.task-item-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  background: var(--bg-sub);
+  border: 1px solid var(--border-default);
+}
+.task-item-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.task-check-btn {
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 6px;
+  border: 1.5px solid var(--accent-primary);
+  background: var(--bg-surface);
+  color: var(--accent-primary);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.task-check-btn:hover {
+  background: var(--accent-primary);
+  color: #fff;
+}
+.task-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.task-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.task-item-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.task-time-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.tl-event.cat-task {
+  border: 1.5px dashed var(--ok);
+  background: var(--bg-surface);
+}
+.tl-event.cat-task .slot-bar {
+  background: var(--ok);
+}
+.tl-event.cat-task .cat-badge {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.week-evt-chip.is-task {
+  border-style: dashed;
+  border-color: var(--ok);
+}
+.month-evt-pill.is-task {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
 .chat-ai-bar {
   display: flex;
   flex-direction: column;

@@ -95,6 +95,9 @@ const state = {
   scheduleEvents: [],
   scheduleError: null,
   scheduleLoading: false,
+  googleTasks: [],
+  googleTasksError: null,
+  googleTasksFilter: "all",
   selectedEvent: null,
   nowActiveEventId: null,
   memosByEvent: {},
@@ -304,6 +307,7 @@ function formatHHMMFromMinutes(totalMin) {
 }
 
 function categoryBadgeLabel(cat, isFocus) {
+  if (cat === "task") return "☑ TASK";
   if (isFocus || cat === "focus") return "FOCUS";
   if (cat === "work") return "DEV";
   if (cat === "health") return "REST";
@@ -311,15 +315,42 @@ function categoryBadgeLabel(cat, isFocus) {
   return "PLAN";
 }
 
+function getScheduledTaskEventsForDate(ymd) {
+  const today = getTodayKstString();
+  const out = [];
+  for (const t of state.googleTasks || []) {
+    if (!t || t.status === "completed" || !t.dueTime) continue;
+    const due = !t.dueDate || t.dueDate === "today" || t.dueDate === "unscheduled" ? today : String(t.dueDate).slice(0, 10);
+    if (due !== ymd) continue;
+    const startMin = parseHHMMToMinutes(t.dueTime, 540);
+    const endMin = Math.min(1439, startMin + 30);
+    out.push({
+      id: `gtask_${t.id}`,
+      taskId: t.id,
+      isTask: true,
+      dateKst: ymd,
+      start: t.dueTime,
+      end: formatHHMMFromMinutes(endMin),
+      summary: t.title,
+      category: "task",
+      isAllDay: false,
+      isFocus: false,
+      location: null,
+      rawTask: t
+    });
+  }
+  return out;
+}
+
 function getEventsForDate(ymd) {
   const today = getTodayKstString();
   const source = state.liveConnected ? state.scheduleEvents : state.events;
-  return source
-    .filter((e) => {
-      const d = !e.dateKst || e.dateKst === "today" ? today : String(e.dateKst).slice(0, 10);
-      return d === ymd;
-    })
-    .sort((a, b) => parseHHMMToMinutes(a.start, 0) - parseHHMMToMinutes(b.start, 0));
+  const calItems = source.filter((e) => {
+    const d = !e.dateKst || e.dateKst === "today" ? today : String(e.dateKst).slice(0, 10);
+    return d === ymd;
+  });
+  const taskItems = getScheduledTaskEventsForDate(ymd);
+  return [...calItems, ...taskItems].sort((a, b) => parseHHMMToMinutes(a.start, 0) - parseHHMMToMinutes(b.start, 0));
 }
 
 function getCurrentCalendarPeriod() {
@@ -456,10 +487,10 @@ function renderWeekView(period) {
       for (const evt of dayEvents) {
         const chip = document.createElement("button");
         chip.type = "button";
-        chip.className = "week-evt-chip";
-        const timeText = evt.isAllDay ? "종일" : `${evt.start}-${evt.end}`;
+        chip.className = `week-evt-chip${evt.isTask ? " is-task" : ""}`;
+        const timeText = evt.isTask ? `☑ ${evt.start}` : evt.isAllDay ? "종일" : `${evt.start}-${evt.end}`;
         chip.innerHTML = `<span class="week-evt-time">${escapeHtml(timeText)}</span><strong>${escapeHtml(evt.summary)}</strong>`;
-        chip.addEventListener("click", () => openEventModal(evt));
+        chip.addEventListener("click", () => handleTimetableItemClick(evt));
         list.appendChild(chip);
       }
     }
@@ -483,7 +514,7 @@ function renderMonthView(period) {
 
     const previewHtml = dayEvents
       .slice(0, 2)
-      .map((e) => `<div class="month-evt-pill">${escapeHtml(e.summary)}</div>`)
+      .map((e) => `<div class="month-evt-pill${e.isTask ? " is-task" : ""}">${e.isTask ? "☑ " : ""}${escapeHtml(e.summary)}</div>`)
       .join("");
     const moreHtml = dayEvents.length > 2 ? `<span class="month-evt-more">+${dayEvents.length - 2}건</span>` : "";
 
@@ -528,10 +559,10 @@ function renderMonthView(period) {
     for (const evt of selEvents) {
       const chip = document.createElement("button");
       chip.type = "button";
-      chip.className = "week-evt-chip";
-      const timeText = evt.isAllDay ? "종일" : `${evt.start} ~ ${evt.end}`;
+      chip.className = `week-evt-chip${evt.isTask ? " is-task" : ""}`;
+      const timeText = evt.isTask ? `☑ ${evt.start} (태스크)` : evt.isAllDay ? "종일" : `${evt.start} ~ ${evt.end}`;
       chip.innerHTML = `<span class="week-evt-time">${escapeHtml(timeText)}${evt.location ? ` · 📍 ${escapeHtml(evt.location)}` : ""}</span><strong>${escapeHtml(evt.summary)}</strong>`;
-      chip.addEventListener("click", () => openEventModal(evt));
+      chip.addEventListener("click", () => handleTimetableItemClick(evt));
       detail.appendChild(chip);
     }
   }
@@ -550,7 +581,7 @@ function renderCalendarViews() {
 }
 
 function findNowActiveEvent(nowMin) {
-  const todayEvents = getEventsForDate(getTodayKstString());
+  const todayEvents = getEventsForDate(getTodayKstString()).filter((e) => !e.isTask);
   for (const evt of todayEvents) {
     const s = parseHHMMToMinutes(evt.start, 0);
     const e = Math.max(s + 30, parseHHMMToMinutes(evt.end, s + 60));
@@ -632,7 +663,7 @@ function renderTimetable() {
         <div class="tl-event-meta">${escapeHtml(metaParts.join(" · "))}</div>
       </div>
     `;
-    btn.addEventListener("click", () => openEventModal(evt));
+    btn.addEventListener("click", () => handleTimetableItemClick(evt));
     container.appendChild(btn);
   }
 
@@ -1685,6 +1716,126 @@ async function reviewCandidate(candidateId, decision, { editedValue = null, edit
   }
 }
 
+function handleTimetableItemClick(evt) {
+  if (evt?.isTask && evt.rawTask) {
+    completeGoogleTask(evt.rawTask);
+    return;
+  }
+  openEventModal(evt);
+}
+
+async function loadGoogleTasks() {
+  if (!state.liveConnected) {
+    if (state.googleTasks.length === 0) {
+      state.googleTasks = [
+        { id: "tsk_demo_1", title: "[합성] 16:00 물 1잔 마시고 스트레칭", dueDate: getTodayKstString(), dueTime: "16:00", status: "needsAction" },
+        { id: "tsk_demo_2", title: "[합성] 이번 주 장보기 메모 정리", dueDate: "unscheduled", dueTime: null, status: "needsAction" }
+      ];
+    }
+    state.googleTasksError = null;
+    renderGoogleTasksBoard();
+    renderCalendarViews();
+    return;
+  }
+  try {
+    const res = await apiFetch("/api/tasks");
+    if (res.ok) {
+      state.googleTasks = Array.isArray(res.data?.tasks) ? res.data.tasks : [];
+      state.googleTasksError = res.data?.degraded ? res.data?.error_code || "GOOGLE_TASKS_READ_FAILED" : null;
+    } else {
+      state.googleTasksError = res.data?.code || `HTTP_${res.status}`;
+    }
+  } catch (err) {
+    state.googleTasksError = err?.message || "GOOGLE_TASKS_FETCH_FAILED";
+  }
+  renderGoogleTasksBoard();
+  renderCalendarViews();
+}
+
+async function completeGoogleTask(task) {
+  if (!task) return;
+  if (!window.confirm(`"${task.title}" 태스크를 완료 처리할까요?`)) return;
+  if (!state.liveConnected) {
+    state.googleTasks = state.googleTasks.filter((t) => t.id !== task.id);
+    renderGoogleTasksBoard();
+    renderCalendarViews();
+    showToast("합성 데모: 태스크 완료 처리했습니다.");
+    return;
+  }
+  const res = await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/complete`, {
+    method: "POST",
+    body: JSON.stringify({ approval_confirmed: true })
+  });
+  if (res.ok) {
+    showToast(`✅ "${task.title}" 완료 처리했습니다!`);
+    await loadGoogleTasks();
+  } else {
+    showToast(`태스크 완료 실패 (${res.data?.code || res.status})`);
+  }
+}
+
+function renderGoogleTasksBoard() {
+  const listEl = $("googleTasksList");
+  const countEl = $("googleTasksCount");
+  const noticeEl = $("googleTasksNotice");
+  if (!listEl) return;
+
+  const today = getTodayKstString();
+  const all = (state.googleTasks || []).filter((t) => t.status !== "completed");
+  if (countEl) countEl.textContent = `${all.length}건`;
+
+  if (noticeEl) {
+    if (state.googleTasksError) {
+      noticeEl.textContent = `구글 태스크 연결 점검 필요 (${state.googleTasksError}). Google Cloud에서 Google Tasks API 사용 설정과 OAuth 권한을 확인해 주세요.`;
+      noticeEl.className = "cal-status-note warn";
+    } else {
+      noticeEl.className = "cal-status-note hidden";
+    }
+  }
+
+  document.querySelectorAll("#googleTasksFilterRow [data-task-filter]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.taskFilter === state.googleTasksFilter);
+  });
+
+  const filtered = all.filter((t) => {
+    if (state.googleTasksFilter === "timed") return Boolean(t.dueTime);
+    if (state.googleTasksFilter === "today") return t.dueDate === today || t.dueDate === "today";
+    if (state.googleTasksFilter === "unscheduled") return !t.dueDate || t.dueDate === "unscheduled";
+    return true;
+  });
+
+  listEl.innerHTML = "";
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="item-row">${state.googleTasksError ? "태스크를 불러오지 못했습니다." : "표시할 열린 구글 태스크가 없습니다. [+ 태스크 추가]로 바로 등록해 보세요."}</div>`;
+    return;
+  }
+
+  for (const t of filtered) {
+    const row = document.createElement("div");
+    row.className = "task-item-row";
+    const dueLabel =
+      !t.dueDate || t.dueDate === "unscheduled"
+        ? "기한 없음"
+        : t.dueDate === today || t.dueDate === "today"
+          ? "오늘"
+          : t.dueDate;
+    row.innerHTML = `
+      <div class="task-item-left">
+        <button class="task-check-btn" type="button" title="완료 처리" aria-label="태스크 완료">✓</button>
+        <div class="task-item-body">
+          <div class="task-item-title">${escapeHtml(t.title)}</div>
+          <div class="task-item-badges">
+            <span class="pill">${escapeHtml(dueLabel)}</span>
+            ${t.dueTime ? `<span class="task-time-pill">⏰ ${escapeHtml(t.dueTime)} · 타임테이블 표시</span>` : ""}
+          </div>
+        </div>
+      </div>
+    `;
+    row.querySelector(".task-check-btn").addEventListener("click", () => completeGoogleTask(t));
+    listEl.appendChild(row);
+  }
+}
+
 function renderStatus(healthData = null) {
   const g = healthData?.guardrails || {
     authEnforced: true,
@@ -1837,6 +1988,7 @@ async function syncWithBackend() {
     $("networkBanner")?.classList.add("hidden");
     renderStatus(health.data);
     await loadScheduleForCurrentView();
+    await loadGoogleTasks();
     renderApprovals();
     renderRecovery();
     renderTimerHistory();
@@ -2157,6 +2309,79 @@ function wireEvents() {
       if (e.target === $(modalId)) $(modalId).close();
     });
   }
+
+  $("btnToggleTaskAddForm")?.addEventListener("click", () => {
+    const form = $("googleTaskAddForm");
+    if (!form) return;
+    const isHidden = form.classList.toggle("hidden");
+    if (!isHidden) {
+      if ($("googleTaskDateInput") && !$("googleTaskDateInput").value) {
+        $("googleTaskDateInput").value = state.selectedDateKst || getTodayKstString();
+      }
+      $("googleTaskTitleInput")?.focus();
+    }
+  });
+
+  $("btnCancelGoogleTask")?.addEventListener("click", () => {
+    $("googleTaskAddForm")?.classList.add("hidden");
+  });
+
+  document.querySelectorAll("#googleTasksFilterRow [data-task-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.googleTasksFilter = btn.dataset.taskFilter || "all";
+      renderGoogleTasksBoard();
+    });
+  });
+
+  $("googleTaskAddForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("googleTaskTitleInput")?.value.trim() || "";
+    const dueDate = $("googleTaskDateInput")?.value || "";
+    const dueTime = $("googleTaskTimeInput")?.value || "";
+    if (!title) return;
+
+    if (!state.liveConnected) {
+      state.googleTasks.unshift({
+        id: `tsk_demo_${Date.now()}`,
+        title,
+        dueDate: dueDate || (dueTime ? getTodayKstString() : "unscheduled"),
+        dueTime: dueTime || null,
+        status: "needsAction"
+      });
+      $("googleTaskTitleInput").value = "";
+      $("googleTaskTimeInput").value = "";
+      $("googleTaskAddForm")?.classList.add("hidden");
+      renderGoogleTasksBoard();
+      renderCalendarViews();
+      showToast("합성 데모: 구글 태스크가 추가되었습니다.");
+      return;
+    }
+
+    const submitBtn = $("btnSubmitGoogleTask");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiFetch("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          due_date: dueDate || (dueTime ? state.selectedDateKst || getTodayKstString() : ""),
+          due_time: dueTime || null,
+          approval_confirmed: true
+        })
+      });
+      if (res.ok) {
+        $("googleTaskTitleInput").value = "";
+        $("googleTaskTimeInput").value = "";
+        $("googleTaskAddForm")?.classList.add("hidden");
+        await loadGoogleTasks();
+        showToast(dueTime ? `✅ 태스크 등록 완료! (${dueTime} 타임테이블에 표시됨)` : "✅ 구글 태스크가 등록되었습니다.");
+      } else {
+        showToast(`태스크 등록 실패 (${res.data?.code || res.status})`);
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
 
   $("btnOpenMemoArchive")?.addEventListener("click", () => openMemoArchiveModal());
   $("btnOpenMemoArchiveInline")?.addEventListener("click", () => openMemoArchiveModal());
@@ -2797,6 +3022,7 @@ if ("serviceWorker" in navigator) {
 applyTheme("light");
 wireEvents();
 renderCalendarViews();
+renderGoogleTasksBoard();
 scrollTimetableToNow(false);
 renderApprovals();
 renderChat();

@@ -365,8 +365,44 @@ export function createLiveGoogleCalendarTasks({
     return listEventsByDate("today");
   }
 
+function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
+  const noteStr = String(notes ?? "");
+  let m = noteStr.match(/SONSEO_TIME_KST=([01]\d|2[0-3]):([0-5]\d)/);
+  if (m) return `${m[1]}:${m[2]}`;
+
+  const dueStr = String(due ?? "").trim();
+  if (dueStr && !/T00:00:00(?:\.000)?(?:Z|\+00:00|\+09:00)$/i.test(dueStr)) {
+    const ms = Date.parse(dueStr);
+    if (Number.isFinite(ms)) {
+      const kstIso = new Date(ms + KST_OFFSET_MS).toISOString();
+      const hhmm = kstIso.slice(11, 16);
+      if (hhmm !== "00:00") return hhmm;
+    }
+  }
+
+  const titleStr = String(title ?? "");
+  m = titleStr.match(/\[([01]?\d|2[0-3]):([0-5]\d)\]/);
+  if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
+
+  m = titleStr.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?:\s|$|~|-)/);
+  if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
+
+  m = titleStr.match(/(오전|오후)\s*(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분)?/);
+  if (m) {
+    let hour = Number(m[2]);
+    const min = m[3] ? Number(m[3]) : 0;
+    if (hour >= 1 && hour <= 12 && min >= 0 && min <= 59) {
+      if (m[1] === "오후" && hour < 12) hour += 12;
+      if (m[1] === "오전" && hour === 12) hour = 0;
+      return `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+    }
+  }
+
+  return null;
+}
+
   async function listOpenTasks() {
-    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks?showCompleted=false&showHidden=false&maxResults=30`;
+    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks?showCompleted=false&showHidden=false&maxResults=100`;
     const res = await googleApiFetch(oauthClient, fetchFn, url, {
       method: "GET",
       allowSingleAuthRetry: true
@@ -381,13 +417,21 @@ export function createLiveGoogleCalendarTasks({
     const items = Array.isArray(data?.items) ? data.items : [];
     return items
       .filter((t) => String(t?.status || "needsAction") !== "completed")
-      .map((t) => ({
-        id: String(t.id || generateId("tsk")),
-        title: cleanUntrusted(t?.title || "(할 일)").slice(0, 160),
-        priority: "normal",
-        status: String(t?.status || "needsAction"),
-        dueDate: t?.due ? String(t.due).slice(0, 10) : "today"
-      }));
+      .map((t) => {
+        const title = cleanUntrusted(t?.title || "(할 일)").slice(0, 160);
+        const notes = cleanUntrusted(t?.notes || "").slice(0, 300);
+        const dueDate = t?.due ? String(t.due).slice(0, 10) : null;
+        const dueTime = extractTaskTimeKst({ due: t?.due, title, notes });
+        return {
+          id: String(t.id || generateId("tsk")),
+          title,
+          notes: notes.replace(/\s*SONSEO_TIME_KST=\d{2}:\d{2}\s*/g, " ").trim(),
+          priority: "normal",
+          status: String(t?.status || "needsAction"),
+          dueDate: dueDate || "unscheduled",
+          dueTime
+        };
+      });
   }
 
   async function addApprovedEvent({
@@ -481,7 +525,15 @@ export function createLiveGoogleCalendarTasks({
     }
   }
 
-  async function addApprovedTask({ title, priority = "normal", dueDate = "today", approvalId, idempotencyKey }) {
+  async function addApprovedTask({
+    title,
+    priority = "normal",
+    dueDate = "today",
+    dueTime = null,
+    notes = "",
+    approvalId,
+    idempotencyKey
+  }) {
     if (!approvalId || !String(approvalId).trim()) {
       return { ok: false, code: "APPROVAL_REQUIRED", task: null };
     }
@@ -498,18 +550,29 @@ export function createLiveGoogleCalendarTasks({
       return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
     }
 
-    const targetDate = resolveDateKst(dueDate, now());
+    const rawDue = String(dueDate ?? "").trim();
+    const targetDate = rawDue && rawDue !== "unscheduled" ? resolveDateKst(rawDue, now()) : null;
+    const cleanTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime ?? "").trim())
+      ? String(dueTime).trim()
+      : extractTaskTimeKst({ title: cleanTitle, notes });
+    const noteParts = [`SONSEO OS approved write (${String(approvalId)})`];
+    if (cleanTime) noteParts.push(`SONSEO_TIME_KST=${cleanTime}`);
+    if (String(notes ?? "").trim()) noteParts.push(String(notes).trim().slice(0, 200));
+
     const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks`;
+    const body = {
+      title: cleanTitle,
+      notes: noteParts.join("\n")
+    };
+    if (targetDate) {
+      body.due = `${targetDate}T00:00:00.000Z`;
+    }
 
     try {
       const res = await googleApiFetch(oauthClient, fetchFn, url, {
         method: "POST",
         allowSingleAuthRetry: false,
-        body: {
-          title: cleanTitle,
-          notes: `SONSEO OS approved write (${String(approvalId)})`,
-          due: `${targetDate}T00:00:00.000Z`
-        }
+        body
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -525,13 +588,47 @@ export function createLiveGoogleCalendarTasks({
         title: cleanTitle,
         priority: priority === "high" ? "high" : "normal",
         status: String(data?.status || "needsAction"),
-        dueDate: targetDate,
+        dueDate: targetDate || "unscheduled",
+        dueTime: cleanTime || null,
         approval_id: String(approvalId)
       };
       taskIdemMap.set(key, created);
       return { ok: true, deduplicated: false, code: "TASK_CREATED", task: structuredClone(created) };
     } catch {
       return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
+    }
+  }
+
+  async function completeTask({ taskId, approvalId }) {
+    if (!approvalId || !String(approvalId).trim()) {
+      return { ok: false, code: "APPROVAL_REQUIRED" };
+    }
+    const safeId = String(taskId ?? "").trim();
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(safeId)) {
+      return { ok: false, code: "INVALID_TASK_ID" };
+    }
+    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks/${encodeURIComponent(safeId)}`;
+    try {
+      const res = await googleApiFetch(oauthClient, fetchFn, url, {
+        method: "PATCH",
+        allowSingleAuthRetry: false,
+        body: {
+          status: "completed",
+          completed: new Date(now()).toISOString()
+        }
+      });
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, code: "GOOGLE_TASKS_WRITE_FORBIDDEN" };
+      }
+      if (res.status === 404) {
+        return { ok: false, code: "TASK_NOT_FOUND" };
+      }
+      if (!res.ok) {
+        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
+      }
+      return { ok: true, code: "TASK_COMPLETED", task_id: safeId };
+    } catch {
+      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
     }
   }
 
@@ -548,7 +645,8 @@ export function createLiveGoogleCalendarTasks({
       return null;
     },
     addApprovedEvent,
-    addApprovedTask
+    addApprovedTask,
+    completeTask
   };
 }
 

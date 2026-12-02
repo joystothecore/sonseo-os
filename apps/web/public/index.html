@@ -197,6 +197,42 @@
             </div>
           </section>
 
+          <section id="googleTasksCard" class="card tasks-board-card" aria-label="구글 태스크 모아보기">
+            <div class="card-head">
+              <div class="now-title-wrap">
+                <h3>✅ 구글 태스크 모아보기</h3>
+                <span id="googleTasksCount" class="pill">0건</span>
+              </div>
+              <button id="btnToggleTaskAddForm" class="btn primary sm" type="button">+ 태스크 추가</button>
+            </div>
+            <p class="body-muted" style="margin:0;">시간이 지정된 태스크(예: 14:30 또는 시간 입력)는 위 타임테이블에도 함께 표시됩니다.</p>
+            <form id="googleTaskAddForm" class="task-add-form hidden">
+              <input id="googleTaskTitleInput" type="text" placeholder="할 일 제목 (예: 15:00 병원 예약 확인)" maxlength="160" required />
+              <div class="task-add-grid">
+                <label class="m5-field">
+                  <span class="micro-label">날짜 (선택)</span>
+                  <input id="googleTaskDateInput" type="date" />
+                </label>
+                <label class="m5-field">
+                  <span class="micro-label">시간 (입력 시 타임테이블 표시)</span>
+                  <input id="googleTaskTimeInput" type="time" />
+                </label>
+              </div>
+              <div class="btn-row">
+                <button id="btnSubmitGoogleTask" class="btn primary sm" type="submit">구글 태스크 등록</button>
+                <button id="btnCancelGoogleTask" class="btn outline sm" type="button">닫기</button>
+              </div>
+            </form>
+            <div id="googleTasksFilterRow" class="mem-cat-tabs" role="tablist" aria-label="태스크 필터">
+              <button class="mem-cat-tab active" data-task-filter="all" type="button">전체</button>
+              <button class="mem-cat-tab" data-task-filter="timed" type="button">⏰ 시간 지정</button>
+              <button class="mem-cat-tab" data-task-filter="today" type="button">오늘</button>
+              <button class="mem-cat-tab" data-task-filter="unscheduled" type="button">기한 없음</button>
+            </div>
+            <div id="googleTasksNotice" class="cal-status-note hidden"></div>
+            <div id="googleTasksList" class="stack-list"></div>
+          </section>
+
           <section class="card">
             <div class="card-head">
               <h3>승인 대기 카드</h3>
