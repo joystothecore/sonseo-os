@@ -182,6 +182,12 @@ const state = {
   },
   m5PkgHistory: [],
   notifications: [],
+  aiServerAvailable: false,
+  aiChatEnabled: true,
+  aiUseAllLifeMemories: true,
+  aiUserToggled: false,
+  aiSending: false,
+  aiUsageSnapshot: null,
   lastSyncError: null
 };
 
@@ -235,15 +241,16 @@ function applyEnergyMode(mode) {
 }
 
 async function apiFetch(path, opts = {}) {
-  const headers = { "content-type": "application/json", ...(opts.headers || {}) };
+  const { timeoutMs = 8000, ...fetchOpts } = opts;
+  const headers = { "content-type": "application/json", ...(fetchOpts.headers || {}) };
   if (state.devJwt) {
     headers["cf-access-jwt-assertion"] = state.devJwt;
   }
   const res = await fetch(`${state.apiBase}${path}`, {
     credentials: "same-origin",
-    ...opts,
+    ...fetchOpts,
     headers,
-    signal: AbortSignal.timeout(8000)
+    signal: AbortSignal.timeout(timeoutMs)
   });
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };
@@ -812,24 +819,115 @@ function renderChat() {
   renderChatList($("dockChatPreview"));
 }
 
+function renderChatAiControls(usageSnapshot = null) {
+  const toggleEl = $("toggleAiChat");
+  const memEl = $("toggleAiLifeMemories");
+  const pill = $("chatAiStatusPill");
+  if (toggleEl) toggleEl.checked = Boolean(state.aiChatEnabled);
+  if (memEl) {
+    memEl.checked = Boolean(state.aiUseAllLifeMemories);
+    memEl.disabled = !state.aiChatEnabled;
+  }
+  if (!pill) return;
+  if (!state.liveConnected) {
+    pill.textContent = "오프라인 · ₩0";
+    pill.className = "pill";
+    return;
+  }
+  if (!state.aiServerAvailable) {
+    pill.textContent = "서버 AI 잠금 · ₩0";
+    pill.className = "pill";
+    return;
+  }
+  if (!state.aiChatEnabled) {
+    pill.textContent = "₩0 규칙 모드";
+    pill.className = "pill";
+    return;
+  }
+  const snap = usageSnapshot || state.aiUsageSnapshot;
+  const used = Number(snap?.used ?? snap?.dailyCalls);
+  const limit = Number(snap?.limit ?? snap?.dailyLimit);
+  if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) {
+    pill.textContent = `AI ON · 오늘 ${used}/${limit}회`;
+  } else {
+    pill.textContent = "AI ON · 월 $2 / 일 30회";
+  }
+  pill.className = "pill ok";
+}
+
 async function submitChatMessage(rawText) {
   const message = String(rawText || "").trim();
-  if (!message) return;
+  if (!message || state.aiSending) return;
   const nowStr = new Date().toTimeString().slice(0, 5);
   state.chatHistory.push({ role: "user", time: nowStr, content: message });
   renderChat();
 
   if (state.liveConnected) {
-    const res = await apiFetch("/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ session_id: state.sessionId, message })
-    });
-    if (res.ok) {
-      state.sessionId = res.data.session_id;
-      state.chatHistory.push({ role: "assistant", time: nowStr, content: res.data.reply });
+    const useAi = Boolean(state.aiChatEnabled && state.aiServerAvailable);
+    const payload = {
+      session_id: state.sessionId,
+      message,
+      allow_ai: useAi,
+      ai_provider: useAi ? "openai_api" : "deterministic"
+    };
+    if (useAi && state.aiUseAllLifeMemories) {
+      payload.include_categories = MEMORY_CATEGORIES_META.map((c) => c.id);
+    }
+
+    let pendingIdx = -1;
+    state.aiSending = true;
+    if (useAi) {
+      state.chatHistory.push({
+        role: "assistant",
+        time: nowStr,
+        content: "✨ AI가 기억을 참고해 답변을 작성하고 있습니다..."
+      });
+      pendingIdx = state.chatHistory.length - 1;
       renderChat();
-      await syncWithBackend();
+    }
+
+    try {
+      const res = await apiFetch("/api/chat", {
+        method: "POST",
+        timeoutMs: useAi ? 30000 : 10000,
+        body: JSON.stringify(payload)
+      });
+      if (pendingIdx >= 0) {
+        state.chatHistory.splice(pendingIdx, 1);
+        pendingIdx = -1;
+      }
+      if (res.ok) {
+        state.sessionId = res.data.session_id || state.sessionId;
+        state.chatHistory.push({ role: "assistant", time: nowStr, content: res.data.reply });
+        renderChat();
+        if (res.data?.data?.usage) {
+          state.aiUsageSnapshot = res.data.data.usage;
+          renderChatAiControls(state.aiUsageSnapshot);
+        }
+        await syncWithBackend();
+        return;
+      }
+      state.chatHistory.push({
+        role: "assistant",
+        time: nowStr,
+        content: `[요청 오류 · ${res.data?.code || res.status}] 메시지를 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.`
+      });
+      renderChat();
       return;
+    } catch {
+      if (pendingIdx >= 0) {
+        state.chatHistory.splice(pendingIdx, 1);
+        pendingIdx = -1;
+      }
+      state.chatHistory.push({
+        role: "assistant",
+        time: nowStr,
+        content: "[응답 시간 초과] AI 응답이 지연되었습니다. 잠시 후 다시 시도하거나 상단 AI 스위치를 꺼서 ₩0 모드로 바로 사용할 수 있습니다."
+      });
+      renderChat();
+      return;
+    } finally {
+      state.aiSending = false;
     }
   }
   state.chatHistory.push({
@@ -1550,6 +1648,15 @@ async function syncWithBackend() {
       sendEnabled: Boolean(readiness.data?.checks?.telegram_send_enabled),
       killSwitch: Boolean(readiness.data?.checks?.emergency_kill_switch_active)
     });
+    const aiReady =
+      Boolean(health.data?.guardrails?.externalSendEnabled) &&
+      Boolean(readiness.data?.checks?.openai_api_key_configured) &&
+      !Boolean(readiness.data?.checks?.emergency_kill_switch_active);
+    state.aiServerAvailable = aiReady;
+    if (!state.aiUserToggled) {
+      state.aiChatEnabled = aiReady;
+    }
+    renderChatAiControls();
 
     const brief = await apiFetch("/api/briefing");
     if (brief.ok) {
@@ -1620,6 +1727,7 @@ async function syncWithBackend() {
     if (!state.lastSyncError) state.lastSyncError = err?.message || "offline";
   }
   state.liveConnected = false;
+  state.aiServerAvailable = false;
   for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
     const el = $(id);
     if (el) {
@@ -1627,6 +1735,7 @@ async function syncWithBackend() {
       el.className = "conn-badge demo";
     }
   }
+  renderChatAiControls();
   renderStatus(null);
   return false;
 }
@@ -1980,6 +2089,26 @@ function wireEvents() {
     } else {
       showToast(`기억 수정 실패 (${res.data?.code || res.status})`);
     }
+  });
+
+  $("toggleAiChat")?.addEventListener("change", (e) => {
+    state.aiUserToggled = true;
+    state.aiChatEnabled = Boolean(e.target.checked);
+    renderChatAiControls();
+    if (state.aiChatEnabled && !state.aiServerAvailable) {
+      showToast("현재 서버에서 외부 AI 전송이 잠겨 있어 ₩0 모드로 동작합니다.");
+    } else {
+      showToast(state.aiChatEnabled ? "AI 대화(GPT-4o-mini)가 켜졌습니다." : "₩0 규칙 기반 모드로 전환했습니다.");
+    }
+  });
+
+  $("toggleAiLifeMemories")?.addEventListener("change", (e) => {
+    state.aiUseAllLifeMemories = Boolean(e.target.checked);
+    showToast(
+      state.aiUseAllLifeMemories
+        ? "AI가 6개 생활 카테고리 기억을 참고합니다. (보안정보 자동 차단)"
+        : "AI가 기본 비민감 기억만 참고합니다."
+    );
   });
 
   $("backendConfigForm").addEventListener("submit", async (e) => {

@@ -26,6 +26,7 @@ import {
   hasFormulaInjection,
   hasSecretContent,
   MEMORY_CATEGORY_LABELS,
+  neutralizeUntrustedText,
   sha256Hex,
   SHAREABLE_LIFE_CATEGORIES
 } from "@sonseo/google-bridge";
@@ -764,6 +765,45 @@ export function createWorkerApp(deps = {}) {
           return jsonResponse({ ok: false, code: sensCheck.code, request_id: requestId }, { status: sensCheck.status, requestId });
         }
 
+        const catCheck = validateIncludeCategories(parsed.data.include_categories);
+        if (!catCheck.ok) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "POST_CHAT_CATEGORY_DENY",
+            decision: "DENY",
+            code: catCheck.code
+          });
+          return jsonResponse({ ok: false, code: catCheck.code, request_id: requestId }, { status: catCheck.status, requestId });
+        }
+
+        // P0 Secret Guard: Never send passwords, bank accounts, 16-digit cards, resident IDs, or API keys to external AI!
+        if (isExternalProvider && hasSecretContent(message)) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "POST_CHAT_SECRET_BLOCKED",
+            decision: "DENY",
+            code: "SECRET_CONTENT_BLOCKED"
+          });
+          return jsonResponse(
+            {
+              ok: true,
+              session_id: requestedSessionId || null,
+              intent: "secret_blocked",
+              reply:
+                "[보안 차단 · AI 미호출] 비밀번호·계좌번호·카드번호·주민번호·API 키가 감지되어 외부 AI로 전송하지 않았습니다. 해당 정보를 빼고 다시 질문해 주세요.",
+              ai_called: false,
+              ai_provider: "deterministic_guard",
+              degraded: true,
+              fallback_code: "SECRET_CONTENT_BLOCKED",
+              data: null,
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        }
+
         const nowIso = new Date(nowFn()).toISOString();
         let session;
         try {
@@ -789,10 +829,74 @@ export function createWorkerApp(deps = {}) {
         }
 
         // Load recent conversation context BEFORE appending current message
-        const recentMessages =
+        const rawRecentMessages =
           typeof store.getRecentMessages === "function"
             ? await store.getRecentMessages({ sessionId: session.id, ownerId, limit: 8 })
             : [];
+        const LOCAL_SENSITIVE_INTENTS = new Set([
+          "memory_search",
+          "memo_search",
+          "memo_save",
+          "briefing",
+          "schedule_list",
+          "task_list",
+          "secret_blocked"
+        ]);
+        const recentMessages = isExternalProvider
+          ? rawRecentMessages
+              .filter((m) => {
+                const txt = String(m?.content ?? "");
+                if (!txt || hasSecretContent(txt)) return false;
+                if (m?.role === "assistant") {
+                  if (LOCAL_SENSITIVE_INTENTS.has(String(m?.intent || ""))) return false;
+                  if (String(m?.ai_provider || "") === "deterministic") return false;
+                  if (/\[승인 기억 (?:참고|검색)|\[일일 브리핑|\[메모/.test(txt)) return false;
+                }
+                if (m?.role === "user" && /^\s*\//.test(txt)) return false;
+                return true;
+              })
+              .map((m) => ({ ...m, content: neutralizeUntrustedText(m.content).text }))
+          : rawRecentMessages;
+
+        // Owner-selected life categories for AI chat (hard-blocks secrets, credentials, pending, revoked, conflicts, stale)
+        let overrideContextSummary = null;
+        let overrideApprovedItems = null;
+        let memoryDegradedOverride = false;
+        let memoryFallbackCodeOverride = null;
+        if (allowAi && catCheck.explicit) {
+          overrideApprovedItems = [];
+          overrideContextSummary = "";
+          if (catCheck.categories.length > 0 && typeof memoryCore.listMemories === "function") {
+            try {
+              const listed = await memoryCore.listMemories({
+                categories: catCheck.categories,
+                excludeOpenConflicts: true,
+                excludeStale: true,
+                limit: 200
+              });
+              const safeItems = safeFilterShareableMemories(
+                listed?.items || [],
+                new Set(catCheck.categories)
+              ).slice(0, 40);
+              overrideApprovedItems = safeItems;
+              const grouped = groupMemoriesByCategory(safeItems);
+              const blocks = [];
+              for (const cat of SHAREABLE_LIFE_CATEGORIES) {
+                const catList = grouped[cat] || [];
+                if (catList.length === 0) continue;
+                blocks.push(`[${MEMORY_CATEGORY_LABELS[cat] || cat}]`);
+                for (const m of catList) {
+                  const flatVal = neutralizeUntrustedText(String(m.value ?? "").replace(/[\r\n]+/g, " ").trim()).text;
+                  if (flatVal) blocks.push(`- ${flatVal}`);
+                }
+              }
+              overrideContextSummary = blocks.join("\n").slice(0, 3200);
+            } catch {
+              memoryDegradedOverride = true;
+              memoryFallbackCodeOverride = "MEMORY_SEARCH_FAILED_FALLBACK";
+            }
+          }
+        }
 
         await store.appendMessage({ sessionId: session.id, role: "user", content: message, nowIso });
 
@@ -803,7 +907,11 @@ export function createWorkerApp(deps = {}) {
           allowAi,
           aiProvider: requestedProvider,
           recentMessages,
-          maxSensitivity: sensCheck.maxSensitivity
+          maxSensitivity: sensCheck.maxSensitivity,
+          overrideContextSummary,
+          overrideApprovedItems,
+          memoryDegradedOverride,
+          memoryFallbackCodeOverride
         });
 
         if (allowAi) {
@@ -836,6 +944,7 @@ export function createWorkerApp(deps = {}) {
             reply: turn.reply,
             ai_called: turn.aiCalled,
             ai_provider: turn.aiProvider,
+            ai_model: turn.aiModel || null,
             degraded: turn.degraded,
             fallback_code: turn.fallbackCode || null,
             data: turn.data ?? null,
@@ -2018,9 +2127,24 @@ export function createWorkerApp(deps = {}) {
           );
         }
 
+        const rawExtPrompt = String(parsed.data.prompt ?? "");
+        if (hasSecretContent(rawExtPrompt)) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "EXTERNAL_AI_SECRET_BLOCKED",
+            decision: "DENY",
+            code: "SECRET_CONTENT_BLOCKED"
+          });
+          return jsonResponse(
+            { ok: false, code: "SECRET_CONTENT_BLOCKED", model_called: false, request_id: requestId },
+            { status: 400, requestId }
+          );
+        }
+
         const aiRes = await aiRouter.generate({
           provider,
-          prompt: String(parsed.data.prompt ?? ""),
+          prompt: rawExtPrompt,
           kind: "external_controlled"
         });
         await persistLatestUsageEvent(store, usageLimiter);

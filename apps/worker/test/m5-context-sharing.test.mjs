@@ -258,3 +258,143 @@ test("Owner category browsing, edit-before-approve, category correction, and M5 
   assert.equal(credPkg.status, 403);
   assert.equal((await credPkg.json()).code, "CREDENTIALS_HARD_BLOCKED");
 });
+
+test("AI chat with owner-selected 6 life categories forwards category context to OpenAI and hard-blocks secrets/credentials", async () => {
+  let capturedBody = null;
+  const app = createWorkerApp({
+    fetchFn: async (url, init) => {
+      if (String(url).startsWith("https://api.openai.com/v1/chat/completions")) {
+        capturedBody = JSON.parse(init.body);
+        return new Response(
+          JSON.stringify({
+            model: "gpt-4o-mini",
+            choices: [{ message: { content: "카테고리별 기억을 참고해 답변드렸습니다." } }],
+            usage: { prompt_tokens: 120, completion_tokens: 30 }
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }
+  });
+  const headers = await makeHeaders();
+  const aiEnv = {
+    ...ENV,
+    EXTERNAL_SEND_ENABLED: "true",
+    OPENAI_API_KEY: "syn-openai-test-value-not-real-0000"
+  };
+
+  // 1. Secret content in user chat message is blocked BEFORE calling OpenAI
+  const secRes = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: "내 신한 계좌번호 110-123-456789 알려줘",
+        allow_ai: true,
+        ai_provider: "openai_api",
+        include_categories: ["finance"]
+      })
+    }),
+    aiEnv
+  );
+  assert.equal(secRes.status, 200);
+  const secData = await secRes.json();
+  assert.equal(secData.ai_called, false);
+  assert.equal(secData.fallback_code, "SECRET_CONTENT_BLOCKED");
+  assert.equal(capturedBody, null, "OpenAI must NOT be called when message contains secret/account number");
+
+  // 2. Requesting credentials category in chat is hard-blocked with 403
+  const credRes = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: "안녕",
+        allow_ai: true,
+        ai_provider: "openai_api",
+        include_categories: ["credentials"]
+      })
+    }),
+    aiEnv
+  );
+  assert.equal(credRes.status, 403);
+  assert.equal((await credRes.json()).code, "CREDENTIALS_HARD_BLOCKED");
+
+  // 3. Valid AI chat with 6 life categories calls OpenAI with store:false and category-grouped memories
+  const okRes = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: "오늘 건강 루틴 조언해줘",
+        allow_ai: true,
+        ai_provider: "openai_api",
+        include_categories: ["project_dev", "profile_preference", "work_study_goal", "health_medication", "family_relationship", "finance"]
+      })
+    }),
+    aiEnv
+  );
+  assert.equal(okRes.status, 200);
+  const okData = await okRes.json();
+  assert.equal(okData.ai_called, true);
+  assert.equal(okData.ai_provider, "openai_api");
+  assert.equal(okData.reply, "카테고리별 기억을 참고해 답변드렸습니다.");
+  assert.equal(capturedBody.store, false);
+  assert.match(capturedBody.messages[0].content, /<<<OWNER_MEMORY_DATA_BEGIN>>>/);
+  assert.match(capturedBody.messages[0].content, /<<<OWNER_MEMORY_DATA_END>>>/);
+  assert.match(capturedBody.messages[0].content, /\[건강 · 정신건강 · 복용약\]/);
+  assert.match(capturedBody.messages[0].content, /건강검진/);
+
+  // 4. Cross-turn isolation (Medium #2): local /기억 dump does NOT leak into subsequent non_sensitive OpenAI turn
+  const sessId = okData.session_id;
+  const localMemSearch = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        session_id: sessId,
+        message: "/기억 건강검진",
+        allow_ai: false
+      })
+    }),
+    aiEnv
+  );
+  assert.equal(localMemSearch.status, 200);
+  assert.match((await localMemSearch.json()).reply, /건강검진/);
+
+  capturedBody = null;
+  const followUp = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        session_id: sessId,
+        message: "프로젝트 현황만 간단히 정리해줘",
+        allow_ai: true,
+        ai_provider: "openai_api"
+      })
+    }),
+    aiEnv
+  );
+  assert.equal(followUp.status, 200);
+  const historyPayload = JSON.stringify(capturedBody.messages);
+  assert.equal(historyPayload.includes("건강검진"), false, "Prior local /기억 sensitive reply must not leak to external AI");
+
+  // 5. POST /api/ai/external also blocks secret content before calling OpenAI (Medium #3)
+  capturedBody = null;
+  const extSec = await app.fetch(
+    new Request("https://worker.test/api/ai/external", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "openai_api",
+        prompt: "내 국민은행 계좌 123456-01-123456 확인해줘"
+      })
+    }),
+    aiEnv
+  );
+  assert.equal(extSec.status, 400);
+  assert.equal((await extSec.json()).code, "SECRET_CONTENT_BLOCKED");
+  assert.equal(capturedBody, null);
+});

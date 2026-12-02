@@ -1078,7 +1078,11 @@ export function createCoreEngine({
     allowAi = false,
     aiProvider = "deterministic",
     recentMessages = [],
-    maxSensitivity = "personal"
+    maxSensitivity = "personal",
+    overrideContextSummary = null,
+    overrideApprovedItems = null,
+    memoryDegradedOverride = false,
+    memoryFallbackCodeOverride = null
   }) {
     const pendingApprovals = ownerId ? (await listApprovalCards({ ownerId, status: "pending" })).items : [];
     const classified = classifyNaturalIntent(message, {
@@ -1551,17 +1555,32 @@ export function createCoreEngine({
       aiProvider !== "deterministic" &&
       aiProvider !== "local_ollama";
 
-    const personalizationRes = memoryCore
-      ? await searchMemory({
-          query: payload,
-          maxItems: 6,
-          maxSensitivity: isExternalProvider ? "non_sensitive" : maxSensitivity,
-          targetSurface: isExternalProvider ? "external_ai" : "local_owner"
-        })
-      : { ok: true, degraded: false, verified_items: [], needs_confirmation_items: [] };
+    let personalizationRes;
+    let approvedContextItems;
+    let contextSummary;
 
-    const approvedContextItems = personalizationRes.ok ? personalizationRes.verified_items : [];
-    const contextSummary = formatMemoriesByCategory(approvedContextItems);
+    if (overrideContextSummary !== null) {
+      personalizationRes = {
+        ok: !memoryDegradedOverride,
+        degraded: Boolean(memoryDegradedOverride),
+        code: memoryFallbackCodeOverride || "OK",
+        verified_items: Array.isArray(overrideApprovedItems) ? overrideApprovedItems : []
+      };
+      approvedContextItems = personalizationRes.verified_items;
+      contextSummary = String(overrideContextSummary);
+    } else {
+      personalizationRes = memoryCore
+        ? await searchMemory({
+            query: payload,
+            maxItems: 6,
+            maxSensitivity: isExternalProvider ? "non_sensitive" : maxSensitivity,
+            targetSurface: isExternalProvider ? "external_ai" : "local_owner"
+          })
+        : { ok: true, degraded: false, verified_items: [], needs_confirmation_items: [] };
+
+      approvedContextItems = personalizationRes.ok ? personalizationRes.verified_items : [];
+      contextSummary = formatMemoriesByCategory(approvedContextItems);
+    }
 
     const candidateNotice =
       extractedCandidates.length > 0
@@ -1579,6 +1598,7 @@ export function createCoreEngine({
           provider: aiProvider,
           prompt: payload,
           contextSummary,
+          recentMessages,
           kind: "chat"
         });
         if (aiRes.ok && aiRes.text) {
@@ -1589,12 +1609,14 @@ export function createCoreEngine({
             reply: `${aiRes.text}${candidateNotice}${memoryFallbackNotice}`,
             aiCalled: Boolean(aiRes.modelCalled),
             aiProvider: aiRes.provider,
+            aiModel: aiRes.model || null,
             degraded: Boolean(personalizationRes.degraded),
             fallbackCode: personalizationRes.degraded ? personalizationRes.code : null,
             data: {
               approved_memory_used: approvedContextItems,
               extracted_candidates: extractedCandidates,
-              memory_degraded: Boolean(personalizationRes.degraded)
+              memory_degraded: Boolean(personalizationRes.degraded),
+              usage: aiRes.usage || null
             }
           };
         }

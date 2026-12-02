@@ -204,7 +204,22 @@
 
         <!-- TAB 2: 대화 -->
         <section id="tab-chat" class="tab-panel" aria-label="대화">
-          <div class="sync-strip">TELEGRAM ↔ WEB SYNC · ₩0 DETERMINISTIC PARSER</div>
+          <div class="chat-ai-bar" id="chatAiBar">
+            <div class="chat-ai-bar-top">
+              <label class="chat-ai-toggle">
+                <input id="toggleAiChat" type="checkbox" checked />
+                <span>✨ AI 대화 (GPT-4o-mini)</span>
+              </label>
+              <span id="chatAiStatusPill" class="pill">확인 중...</span>
+            </div>
+            <div class="chat-ai-bar-sub">
+              <label class="chat-ai-mem-opt">
+                <input id="toggleAiLifeMemories" type="checkbox" checked />
+                <span>🧠 6개 생활 기억 참고 (비밀번호·계좌·카드·API키 자동 차단)</span>
+              </label>
+              <span class="slot-meta">/브리핑 · /일정 · /할일 · /메모는 항상 ₩0</span>
+            </div>
+          </div>
           <div id="chatMessages" class="chat-messages"></div>
         </section>
 
