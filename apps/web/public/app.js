@@ -689,8 +689,13 @@ function layoutOverlappingEvents(events) {
     const heightPx = Math.max(48, ((endMin - startMin) / 60) * HOUR_HEIGHT_PX - 4);
     const isNow = isToday && activeEvt && activeEvt.id === evt.id;
 
-    const btn = document.createElement("button");
-    btn.type = "button";
+    const btn = document.createElement(evt.isTask ? "div" : "button");
+    if (evt.isTask) {
+      btn.setAttribute("role", "button");
+      btn.tabIndex = 0;
+    } else {
+      btn.type = "button";
+    }
     btn.className = `tl-event cat-${evt.category || "general"}${colCount >= 3 ? " is-compact" : ""}${isNow ? " now-glow" : evt.isFocus ? " focus-glow" : ""}`;
     btn.style.top = `${topPx}px`;
     btn.style.height = `${heightPx}px`;
@@ -717,7 +722,20 @@ function layoutOverlappingEvents(events) {
         </div>
         <div class="tl-event-meta">${escapeHtml(metaParts.join(" · "))}</div>
       </div>
+      ${evt.isTask ? `<button class="tl-task-done-btn" type="button" title="바로 완료 처리" aria-label="태스크 완료">✓</button>` : ""}
     `;
+    if (evt.isTask) {
+      btn.querySelector(".tl-task-done-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        completeGoogleTask(evt.rawTask, { skipConfirm: true });
+      });
+      btn.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          handleTimetableItemClick(evt);
+        }
+      });
+    }
     btn.addEventListener("click", () => handleTimetableItemClick(evt));
     container.appendChild(btn);
   }
@@ -1823,9 +1841,9 @@ async function loadGoogleTasks() {
   renderCalendarViews();
 }
 
-async function completeGoogleTask(task) {
+async function completeGoogleTask(task, { skipConfirm = false } = {}) {
   if (!task) return;
-  if (!window.confirm(`"${task.title}" 태스크를 완료 처리할까요?`)) return;
+  if (!skipConfirm && !window.confirm(`"${task.title}" 태스크를 완료 처리할까요?`)) return;
   if (!state.liveConnected) {
     state.googleTasks = state.googleTasks.filter((t) => t.id !== task.id);
     renderGoogleTasksBoard();

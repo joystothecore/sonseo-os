@@ -1110,13 +1110,43 @@ body {
 .tl-event.cat-task {
   border: 1.5px dashed var(--ok);
   background: var(--bg-surface);
+  align-items: center;
 }
 .tl-event.cat-task .slot-bar {
   background: var(--ok);
+  align-self: stretch;
 }
 .tl-event.cat-task .cat-badge {
   background: var(--ok-bg);
   color: var(--ok);
+}
+.tl-task-done-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1.5px solid var(--ok);
+  background: var(--bg-sub);
+  color: var(--ok);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+.tl-task-done-btn:hover {
+  background: var(--ok);
+  color: #fff;
+  transform: scale(1.06);
+}
+.tl-event.is-compact .tl-task-done-btn {
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
+  border-radius: 5px;
 }
 .week-evt-chip.is-task {
   border-style: dashed;
