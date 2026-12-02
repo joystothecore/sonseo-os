@@ -496,8 +496,21 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
   assert.equal(created.task.dueTime, "16:00");
   assert.match(requests[1].body.notes, /SONSEO_TIME_KST=16:00/);
 
+  const updated = await ws.updateTask({
+    taskId: "t1",
+    title: "치과 예약 변경 완료",
+    dueDate: "2026-12-03",
+    dueTime: "15:00",
+    approvalId: "appr_upd"
+  });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.task.dueDate, "2026-12-03");
+  assert.equal(updated.task.dueTime, "15:00");
+  assert.equal(requests[2].method, "PATCH");
+  assert.match(requests[2].body.notes, /SONSEO_TIME_KST=15:00/);
+
   const done = await ws.completeTask({ taskId: "t1", approvalId: "appr_2" });
   assert.equal(done.ok, true);
-  assert.equal(requests[2].method, "PATCH");
-  assert.equal(requests[2].body.status, "completed");
+  assert.equal(requests[3].method, "PATCH");
+  assert.equal(requests[3].body.status, "completed");
 });

@@ -98,6 +98,7 @@ const state = {
   googleTasks: [],
   googleTasksError: null,
   googleTasksFilter: "all",
+  editingTask: null,
   selectedEvent: null,
   nowActiveEventId: null,
   memosByEvent: {},
@@ -632,19 +633,73 @@ function renderTimetable() {
     container.appendChild(nowLine);
   }
 
-  // 3. Render positioned event blocks
-  for (const evt of dayEvents) {
+function layoutOverlappingEvents(events) {
+  const prepared = events.map((evt) => {
     const startMin = parseHHMMToMinutes(evt.start, 540);
     const endMin = Math.max(startMin + 30, parseHHMMToMinutes(evt.end, startMin + 60));
+    return { evt, startMin, endMin, col: 0, colCount: 1 };
+  });
+  prepared.sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
+
+  let cluster = [];
+  let clusterEnd = -1;
+
+  const finalizeCluster = () => {
+    if (cluster.length === 0) return;
+    const colEnds = [];
+    for (const item of cluster) {
+      let assigned = -1;
+      for (let c = 0; c < colEnds.length; c += 1) {
+        if (colEnds[c] <= item.startMin) {
+          assigned = c;
+          break;
+        }
+      }
+      if (assigned === -1) {
+        assigned = colEnds.length;
+        colEnds.push(item.endMin);
+      } else {
+        colEnds[assigned] = item.endMin;
+      }
+      item.col = assigned;
+    }
+    const totalCols = Math.max(1, colEnds.length);
+    for (const item of cluster) {
+      item.colCount = totalCols;
+    }
+    cluster = [];
+    clusterEnd = -1;
+  };
+
+  for (const item of prepared) {
+    if (cluster.length > 0 && item.startMin >= clusterEnd) {
+      finalizeCluster();
+    }
+    cluster.push(item);
+    clusterEnd = Math.max(clusterEnd, item.endMin);
+  }
+  finalizeCluster();
+  return prepared;
+}
+
+  // 3. Render positioned event blocks (side-by-side parallel layout for overlapping events/tasks)
+  const laidOut = layoutOverlappingEvents(dayEvents);
+  for (const { evt, startMin, endMin, col, colCount } of laidOut) {
     const topPx = (startMin / 60) * HOUR_HEIGHT_PX;
-    const heightPx = Math.max(42, ((endMin - startMin) / 60) * HOUR_HEIGHT_PX - 4);
+    const heightPx = Math.max(48, ((endMin - startMin) / 60) * HOUR_HEIGHT_PX - 4);
     const isNow = isToday && activeEvt && activeEvt.id === evt.id;
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `tl-event cat-${evt.category || "general"}${isNow ? " now-glow" : evt.isFocus ? " focus-glow" : ""}`;
+    btn.className = `tl-event cat-${evt.category || "general"}${colCount >= 3 ? " is-compact" : ""}${isNow ? " now-glow" : evt.isFocus ? " focus-glow" : ""}`;
     btn.style.top = `${topPx}px`;
     btn.style.height = `${heightPx}px`;
+    if (colCount > 1) {
+      const gapPx = 5;
+      btn.style.left = `calc(52px + (100% - 58px) * ${col} / ${colCount} + ${col > 0 ? gapPx : 0}px)`;
+      btn.style.width = `calc((100% - 58px) / ${colCount} - ${col > 0 ? gapPx : 0}px)`;
+      btn.style.right = "auto";
+    }
 
     const todos = state.subTodosByEvent[evt.id] || [];
     const metaParts = [evt.isAllDay ? "종일" : `${evt.start}-${evt.end}`];
@@ -1716,9 +1771,25 @@ async function reviewCandidate(candidateId, decision, { editedValue = null, edit
   }
 }
 
+function openTaskEditModal(task) {
+  if (!task) return;
+  state.editingTask = task;
+  if ($("taskEditTitleInput")) $("taskEditTitleInput").value = task.title || "";
+  if ($("taskEditDateInput")) {
+    const d = task.dueDate;
+    $("taskEditDateInput").value =
+      d && d !== "unscheduled" ? (d === "today" ? getTodayKstString() : String(d).slice(0, 10)) : "";
+  }
+  if ($("taskEditTimeInput")) {
+    $("taskEditTimeInput").value = task.dueTime || "";
+  }
+  $("taskEditModal")?.showModal();
+  $("taskEditTitleInput")?.focus();
+}
+
 function handleTimetableItemClick(evt) {
   if (evt?.isTask && evt.rawTask) {
-    completeGoogleTask(evt.rawTask);
+    openTaskEditModal(evt.rawTask);
     return;
   }
   openEventModal(evt);
@@ -1830,8 +1901,12 @@ function renderGoogleTasksBoard() {
           </div>
         </div>
       </div>
+      <div class="mem-card-actions">
+        <button class="btn outline sm" data-task-edit="true" type="button">수정</button>
+      </div>
     `;
     row.querySelector(".task-check-btn").addEventListener("click", () => completeGoogleTask(t));
+    row.querySelector('[data-task-edit="true"]').addEventListener("click", () => openTaskEditModal(t));
     listEl.appendChild(row);
   }
 }
@@ -2304,11 +2379,83 @@ function wireEvents() {
     }
   });
 
-  for (const modalId of ["memoArchiveModal", "memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
+  for (const modalId of ["taskEditModal", "memoArchiveModal", "memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
     $(modalId)?.addEventListener("click", (e) => {
       if (e.target === $(modalId)) $(modalId).close();
     });
   }
+
+  document.querySelectorAll("[data-dt-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.dtTarget;
+      const val = btn.dataset.dtVal ?? "";
+      const input = $(targetId);
+      if (!input) return;
+      if (val === "today") {
+        input.value = getTodayKstString();
+      } else if (val === "tomorrow") {
+        input.value = addDaysKst(getTodayKstString(), 1);
+      } else {
+        input.value = val;
+      }
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  });
+
+  $("taskEditForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const task = state.editingTask;
+    if (!task) return;
+    const title = $("taskEditTitleInput")?.value.trim() || "";
+    const dueDate = $("taskEditDateInput")?.value || "";
+    const dueTime = $("taskEditTimeInput")?.value || "";
+    if (!title) return;
+
+    if (!state.liveConnected) {
+      task.title = title;
+      task.dueDate = dueDate || (dueTime ? getTodayKstString() : "unscheduled");
+      task.dueTime = dueTime || null;
+      $("taskEditModal")?.close();
+      state.editingTask = null;
+      renderGoogleTasksBoard();
+      renderCalendarViews();
+      showToast("합성 데모: 구글 태스크를 수정했습니다.");
+      return;
+    }
+
+    const submitBtn = $("btnSubmitTaskEdit");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/update`, {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          due_date: dueDate || (dueTime ? getTodayKstString() : "unscheduled"),
+          due_time: dueTime || null,
+          notes: task.notes || "",
+          approval_confirmed: true
+        })
+      });
+      if (res.ok) {
+        $("taskEditModal")?.close();
+        state.editingTask = null;
+        await loadGoogleTasks();
+        showToast("✅ 구글 태스크를 수정했습니다.");
+      } else {
+        showToast(`태스크 수정 실패 (${res.data?.code || res.status})`);
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  $("btnTaskEditComplete")?.addEventListener("click", async () => {
+    const task = state.editingTask;
+    if (!task) return;
+    $("taskEditModal")?.close();
+    state.editingTask = null;
+    await completeGoogleTask(task);
+  });
 
   $("btnToggleTaskAddForm")?.addEventListener("click", () => {
     const form = $("googleTaskAddForm");

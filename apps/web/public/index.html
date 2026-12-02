@@ -209,14 +209,31 @@
             <form id="googleTaskAddForm" class="task-add-form hidden">
               <input id="googleTaskTitleInput" type="text" placeholder="할 일 제목 (예: 15:00 병원 예약 확인)" maxlength="160" required />
               <div class="task-add-grid">
-                <label class="m5-field">
-                  <span class="micro-label">날짜 (선택)</span>
-                  <input id="googleTaskDateInput" type="date" />
-                </label>
-                <label class="m5-field">
-                  <span class="micro-label">시간 (입력 시 타임테이블 표시)</span>
-                  <input id="googleTaskTimeInput" type="time" />
-                </label>
+                <div class="dt-field-group">
+                  <span class="micro-label">날짜</span>
+                  <label class="dt-pill-field">
+                    <span class="dt-pill-icon" aria-hidden="true">📅</span>
+                    <input id="googleTaskDateInput" class="dt-pill-input" type="date" aria-label="태스크 날짜" />
+                  </label>
+                  <div class="dt-quick-chips">
+                    <button class="dt-chip-btn" type="button" data-dt-target="googleTaskDateInput" data-dt-val="today">오늘</button>
+                    <button class="dt-chip-btn" type="button" data-dt-target="googleTaskDateInput" data-dt-val="tomorrow">내일</button>
+                    <button class="dt-chip-btn" type="button" data-dt-target="googleTaskDateInput" data-dt-val="">기한 없음</button>
+                  </div>
+                </div>
+                <div class="dt-field-group">
+                  <span class="micro-label">시간 (타임테이블 연동)</span>
+                  <label class="dt-pill-field">
+                    <span class="dt-pill-icon" aria-hidden="true">⏰</span>
+                    <input id="googleTaskTimeInput" class="dt-pill-input" type="time" aria-label="태스크 시간" />
+                  </label>
+                  <div class="dt-quick-chips">
+                    <button class="dt-chip-btn" type="button" data-dt-target="googleTaskTimeInput" data-dt-val="09:00">09:00</button>
+                    <button class="dt-chip-btn" type="button" data-dt-target="googleTaskTimeInput" data-dt-val="14:00">14:00</button>
+                    <button class="dt-chip-btn" type="button" data-dt-target="googleTaskTimeInput" data-dt-val="19:00">19:00</button>
+                    <button class="dt-chip-btn" type="button" data-dt-target="googleTaskTimeInput" data-dt-val="">없음</button>
+                  </div>
+                </div>
               </div>
               <div class="btn-row">
                 <button id="btnSubmitGoogleTask" class="btn primary sm" type="submit">구글 태스크 등록</button>
@@ -663,6 +680,54 @@
           <button id="btnSubmitAbortReason" class="btn primary" type="button">기록</button>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Google Task Edit -->
+  <dialog id="taskEditModal" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>✅ 구글 태스크 수정</h3>
+        <button class="icon-btn" data-close-modal="taskEditModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <form id="taskEditForm" class="stack-list">
+        <label class="m5-field">
+          <span class="micro-label">할 일 제목</span>
+          <input id="taskEditTitleInput" type="text" maxlength="160" required />
+        </label>
+        <div class="task-add-grid">
+          <div class="dt-field-group">
+            <span class="micro-label">날짜</span>
+            <label class="dt-pill-field">
+              <span class="dt-pill-icon" aria-hidden="true">📅</span>
+              <input id="taskEditDateInput" class="dt-pill-input" type="date" aria-label="수정 날짜" />
+            </label>
+            <div class="dt-quick-chips">
+              <button class="dt-chip-btn" type="button" data-dt-target="taskEditDateInput" data-dt-val="today">오늘</button>
+              <button class="dt-chip-btn" type="button" data-dt-target="taskEditDateInput" data-dt-val="tomorrow">내일</button>
+              <button class="dt-chip-btn" type="button" data-dt-target="taskEditDateInput" data-dt-val="">기한 없음</button>
+            </div>
+          </div>
+          <div class="dt-field-group">
+            <span class="micro-label">시간 (타임테이블 연동)</span>
+            <label class="dt-pill-field">
+              <span class="dt-pill-icon" aria-hidden="true">⏰</span>
+              <input id="taskEditTimeInput" class="dt-pill-input" type="time" aria-label="수정 시간" />
+            </label>
+            <div class="dt-quick-chips">
+              <button class="dt-chip-btn" type="button" data-dt-target="taskEditTimeInput" data-dt-val="09:00">09:00</button>
+              <button class="dt-chip-btn" type="button" data-dt-target="taskEditTimeInput" data-dt-val="14:00">14:00</button>
+              <button class="dt-chip-btn" type="button" data-dt-target="taskEditTimeInput" data-dt-val="19:00">19:00</button>
+              <button class="dt-chip-btn" type="button" data-dt-target="taskEditTimeInput" data-dt-val="">없음</button>
+            </div>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="btnSubmitTaskEdit" class="btn primary" type="submit">수정 저장</button>
+          <button id="btnTaskEditComplete" class="btn secondary" type="button">✓ 완료 처리</button>
+          <button class="btn outline" data-close-modal="taskEditModal" type="button">닫기</button>
+        </div>
+      </form>
     </div>
   </dialog>
 

@@ -599,6 +599,67 @@ function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
     }
   }
 
+  async function updateTask({ taskId, title, dueDate = null, dueTime = null, notes = "", approvalId }) {
+    if (!approvalId || !String(approvalId).trim()) {
+      return { ok: false, code: "APPROVAL_REQUIRED", task: null };
+    }
+    const safeId = String(taskId ?? "").trim();
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(safeId)) {
+      return { ok: false, code: "INVALID_TASK_ID", task: null };
+    }
+    const cleanTitle = String(title ?? "").trim().slice(0, 160);
+    if (!cleanTitle) {
+      return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
+    }
+    const rawDue = String(dueDate ?? "").trim();
+    const targetDate = rawDue && rawDue !== "unscheduled" ? resolveDateKst(rawDue, now()) : null;
+    const rawTime = dueTime === null || dueTime === undefined ? "" : String(dueTime).trim();
+    const cleanTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(rawTime) ? rawTime : null;
+
+    const noteParts = [`SONSEO OS updated (${String(approvalId)})`];
+    if (cleanTime) noteParts.push(`SONSEO_TIME_KST=${cleanTime}`);
+    const cleanNotes = String(notes ?? "").replace(/\s*SONSEO_TIME_KST=\d{2}:\d{2}\s*/g, " ").trim().slice(0, 200);
+    if (cleanNotes) noteParts.push(cleanNotes);
+
+    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks/${encodeURIComponent(safeId)}`;
+    const body = {
+      title: cleanTitle,
+      notes: noteParts.join("\n"),
+      due: targetDate ? `${targetDate}T00:00:00.000Z` : null
+    };
+    try {
+      const res = await googleApiFetch(oauthClient, fetchFn, url, {
+        method: "PATCH",
+        allowSingleAuthRetry: false,
+        body
+      });
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, code: "GOOGLE_TASKS_WRITE_FORBIDDEN", task: null };
+      }
+      if (res.status === 404) {
+        return { ok: false, code: "TASK_NOT_FOUND", task: null };
+      }
+      if (!res.ok) {
+        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
+      }
+      const data = await res.json().catch(() => ({}));
+      return {
+        ok: true,
+        code: "TASK_UPDATED",
+        task: {
+          id: String(data?.id || safeId),
+          title: cleanTitle,
+          notes: cleanNotes,
+          status: String(data?.status || "needsAction"),
+          dueDate: targetDate || "unscheduled",
+          dueTime: cleanTime
+        }
+      };
+    } catch {
+      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
+    }
+  }
+
   async function completeTask({ taskId, approvalId }) {
     if (!approvalId || !String(approvalId).trim()) {
       return { ok: false, code: "APPROVAL_REQUIRED" };
@@ -646,6 +707,7 @@ function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
     },
     addApprovedEvent,
     addApprovedTask,
+    updateTask,
     completeTask
   };
 }

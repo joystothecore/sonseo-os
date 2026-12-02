@@ -510,14 +510,16 @@ body {
   z-index: 6;
   display: flex;
   align-items: stretch;
-  gap: 10px;
-  padding: 7px 11px;
+  gap: 8px;
+  padding: 5px 9px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-default);
   background: var(--bg-sub);
   color: var(--text-primary);
   font-family: var(--font-pixel);
   text-align: left;
+  overflow: hidden;
+  box-sizing: border-box;
   cursor: pointer;
   overflow: hidden;
   transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
@@ -930,8 +932,8 @@ body {
 .task-add-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
+  gap: 10px;
+  padding: 12px;
   border-radius: var(--radius-md);
   background: var(--bg-sub);
   border: 1px solid var(--border-default);
@@ -939,7 +941,105 @@ body {
 .task-add-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .task-add-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Custom Dust Mist / Purple Dark Date & Time Pill Pickers */
+.dt-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.dt-pill-field {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  cursor: pointer;
+}
+.dt-pill-field:hover {
+  border-color: var(--accent-secondary);
+}
+.dt-pill-field:focus-within {
+  border-color: var(--accent-primary);
+  box-shadow: var(--focus-glow);
+}
+.dt-pill-icon {
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+.dt-pill-input {
+  width: 100%;
+  min-width: 0;
+  border: none !important;
+  background: transparent !important;
+  padding: 2px 0 !important;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  outline: none !important;
+  color-scheme: light;
+}
+[data-theme="dark"] .dt-pill-input {
+  color-scheme: dark;
+}
+.dt-pill-input::-webkit-calendar-picker-indicator {
+  opacity: 0.65;
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 2px;
+}
+.dt-pill-input::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+.dt-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dt-chip-btn {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.dt-chip-btn:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.tl-event.is-compact {
+  gap: 5px;
+  padding: 4px 7px;
+}
+.tl-event.is-compact .cat-badge {
+  font-size: 9px;
+  padding: 1px 5px;
+}
+.tl-event-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
 }
 .task-item-row {
   display: flex;

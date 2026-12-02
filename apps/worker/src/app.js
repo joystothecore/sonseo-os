@@ -1351,12 +1351,13 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
       }
 
-      const taskCompleteMatch = pathname.match(/^\/(?:api\/)?tasks\/([^/]+)\/complete$/);
-      if (taskCompleteMatch) {
+      const taskActionMatch = pathname.match(/^\/(?:api\/)?tasks\/([^/]+)\/(complete|update)$/);
+      if (taskActionMatch) {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
-        const taskId = decodeURIComponent(taskCompleteMatch[1]);
+        const taskId = decodeURIComponent(taskActionMatch[1]);
+        const verb = taskActionMatch[2];
         if (!/^[A-Za-z0-9._-]{1,128}$/.test(taskId)) {
           return jsonResponse({ ok: false, code: "INVALID_TASK_ID", request_id: requestId }, { status: 400, requestId });
         }
@@ -1367,6 +1368,40 @@ export function createWorkerApp(deps = {}) {
         if (parsed.data.approval_confirmed !== true) {
           return jsonResponse({ ok: false, code: "APPROVAL_REQUIRED", request_id: requestId }, { status: 403, requestId });
         }
+        if (verb === "update") {
+          if (typeof runtime.calendarTasks.updateTask !== "function") {
+            return jsonResponse({ ok: false, code: "TASK_UPDATE_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
+          }
+          const title = String(parsed.data.title ?? "").trim().slice(0, 160);
+          if (!title) {
+            return jsonResponse({ ok: false, code: "EMPTY_TASK_TITLE", request_id: requestId }, { status: 400, requestId });
+          }
+          const dueDate = parsed.data.due_date ? String(parsed.data.due_date).trim() : "";
+          if (dueDate && dueDate !== "today" && dueDate !== "unscheduled" && !DATE_KST_REGEX.test(dueDate)) {
+            return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+          }
+          const dueTime = parsed.data.due_time ? String(parsed.data.due_time).trim() : null;
+          if (dueTime && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(dueTime)) {
+            return jsonResponse({ ok: false, code: "INVALID_TIME_FORMAT", request_id: requestId }, { status: 400, requestId });
+          }
+          const updated = await runtime.calendarTasks.updateTask({
+            taskId,
+            title,
+            dueDate: dueDate || (dueTime ? "today" : "unscheduled"),
+            dueTime,
+            notes: String(parsed.data.notes ?? "").trim().slice(0, 200),
+            approvalId: `owner_web_${requestId}`
+          });
+          await safeAudit(store, {
+            layer: "WORKER_API",
+            requestId,
+            action: "TASK_UPDATE",
+            decision: updated.ok ? "ALLOW" : "DENY",
+            code: updated.code
+          });
+          return jsonResponse({ ...updated, request_id: requestId }, { status: updated.ok ? 200 : 400, requestId });
+        }
+
         if (typeof runtime.calendarTasks.completeTask !== "function") {
           return jsonResponse({ ok: false, code: "TASK_COMPLETE_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
         }

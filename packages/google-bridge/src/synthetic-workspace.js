@@ -180,6 +180,25 @@ export function createSyntheticCalendarTasks() {
       return { ok: true, deduplicated: false, code: "TASK_CREATED", task: structuredClone(created) };
     },
 
+    async updateTask({ taskId, title, dueDate = null, dueTime = null, notes = "", approvalId }) {
+      if (!approvalId || !String(approvalId).trim()) {
+        return { ok: false, code: "APPROVAL_REQUIRED", task: null };
+      }
+      const found = syntheticTasks.find((t) => t.id === taskId);
+      if (!found) {
+        return { ok: false, code: "TASK_NOT_FOUND", task: null };
+      }
+      const cleanTitle = String(title ?? "").trim().slice(0, 160);
+      if (!cleanTitle) {
+        return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
+      }
+      found.title = cleanTitle;
+      found.dueDate = dueDate && dueDate !== "unscheduled" ? String(dueDate) : "unscheduled";
+      found.dueTime = dueTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime)) ? String(dueTime) : null;
+      found.notes = String(notes ?? "").trim().slice(0, 200);
+      return { ok: true, code: "TASK_UPDATED", task: structuredClone(found) };
+    },
+
     async completeTask({ taskId, approvalId }) {
       if (!approvalId || !String(approvalId).trim()) {
         return { ok: false, code: "APPROVAL_REQUIRED" };
