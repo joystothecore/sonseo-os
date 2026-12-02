@@ -258,12 +258,16 @@ export function buildDeterministicRecoveryGuidance({ stallType = "other", energy
   }
 }
 
+function stripFenceDelimiters(text) {
+  return String(text || "").replace(/<<<OWNER_MEMORY_DATA_(?:BEGIN|END)>>>/gi, "").trim();
+}
+
 export function buildCloudRecoveryContextBlock({ stallType, userInput, energyMode, context, includeSensitivePersonal = false }) {
   const lines = [];
   if (context.recalled_goals?.length) {
     lines.push("[승인된 목표 정본]");
     for (const g of context.recalled_goals) {
-      lines.push(`- 목표: ${g.title} | 시작 이유: ${g.reason} | 상태: ${g.status}`);
+      lines.push(`- 목표: ${stripFenceDelimiters(g.title)} | 시작 이유: ${stripFenceDelimiters(g.reason)} | 상태: ${stripFenceDelimiters(g.status)}`);
     }
   }
   const safeMems = (context.recalled_memories || []).filter((m) => {
@@ -275,13 +279,13 @@ export function buildCloudRecoveryContextBlock({ stallType, userInput, energyMod
   if (safeMems.length) {
     lines.push("[승인된 관련 기억]");
     for (const m of safeMems) {
-      lines.push(`- (${m.category}) ${m.value}`);
+      lines.push(`- (${stripFenceDelimiters(m.category)}) ${stripFenceDelimiters(m.value)}`);
     }
   }
   if (context.paused_checkpoints?.length) {
     lines.push("[마지막 중단 지점]");
     for (const cp of context.paused_checkpoints) {
-      lines.push(`- ${cp.title}: ${cp.last_checkpoint} (작은 첫 행동: ${cp.first_tiny_step})`);
+      lines.push(`- ${stripFenceDelimiters(cp.title)}: ${stripFenceDelimiters(cp.last_checkpoint)} (작은 첫 행동: ${stripFenceDelimiters(cp.first_tiny_step)})`);
     }
   }
   const stallDef = RECOVERY_STALL_TYPES.find((s) => s.key === stallType) || RECOVERY_STALL_TYPES[5];
@@ -297,10 +301,11 @@ export function buildCloudRecoveryContextBlock({ stallType, userInput, energyMod
     ? `<<<OWNER_MEMORY_DATA_BEGIN>>>\n${lines.join("\n")}\n<<<OWNER_MEMORY_DATA_END>>>`
     : "<<<OWNER_MEMORY_DATA_BEGIN>>>\n(연결된 승인 기억 없음 — 기억을 지어내지 말 것)\n<<<OWNER_MEMORY_DATA_END>>>";
 
+  const safeUserInput = stripFenceDelimiters(userInput);
   const userPrompt = [
     `막힘 유형: ${stallDef.label}`,
     `사용자 보고 컨디션: ${energyMode}`,
-    userInput ? `사용자 메시지: ${userInput}` : "사용자 메시지: (칩만 선택함)",
+    safeUserInput ? `사용자 메시지: ${safeUserInput}` : "사용자 메시지: (칩만 선택함)",
     fencedData
   ].join("\n");
 

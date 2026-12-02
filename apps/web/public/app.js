@@ -3294,7 +3294,21 @@ async function loadMemoryPurposeView(viewKey = M3_STATE.purposeView) {
     btn.setAttribute("role", "tab");
     btn.setAttribute("aria-selected", v.key === data.view ? "true" : "false");
     const cnt = data.view_counts?.[v.key] ?? 0;
-    btn.innerHTML = `<div class="purpose-tile-head"><span class="purpose-tile-title">${v.icon} ${v.title}</span><span class="pill">${cnt}</span></div><span class="purpose-tile-sub">${v.subtitle}</span>`;
+    const headDiv = document.createElement("div");
+    headDiv.className = "purpose-tile-head";
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "purpose-tile-title";
+    titleSpan.textContent = `${v.icon || ""} ${v.title || ""}`.trim();
+    const countPill = document.createElement("span");
+    countPill.className = "pill";
+    countPill.textContent = String(cnt);
+    headDiv.appendChild(titleSpan);
+    headDiv.appendChild(countPill);
+    const subSpan = document.createElement("span");
+    subSpan.className = "purpose-tile-sub";
+    subSpan.textContent = String(v.subtitle || "");
+    btn.appendChild(headDiv);
+    btn.appendChild(subSpan);
     btn.addEventListener("click", () => loadMemoryPurposeView(v.key));
     grid.appendChild(btn);
   }
@@ -3379,6 +3393,11 @@ async function runRecoveryDialogue(forceFallback = false) {
 
     $("recoveryDialogueCard")?.classList.remove("hidden");
     $("recoveryChoiceCard")?.classList.remove("hidden");
+    const isSafetyOverride = data.response_mode === "safety_first";
+    document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((b) => {
+      const isRest = b.dataset.recAction === "rest";
+      b.classList.toggle("hidden", isSafetyOverride && !isRest);
+    });
 
     const modePill = $("recoveryModePill");
     const gBox = $("recoveryGuidanceBox");

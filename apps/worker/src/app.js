@@ -1479,6 +1479,15 @@ export function createWorkerApp(deps = {}) {
         }
 
         const nowIso = new Date(nowFn()).toISOString();
+        if (typeof store.getRecoverySession === "function") {
+          const existingSession = await store.getRecoverySession({ sessionId, ownerId });
+          if (!existingSession.ok) {
+            return jsonResponse(
+              { ok: false, code: existingSession.code, request_id: requestId },
+              { status: existingSession.status, requestId }
+            );
+          }
+        }
         let createdCandidate = null;
         if (saveAsCandidate && candidateValue && typeof memoryCore.createCandidate === "function") {
           const candRes = await memoryCore.createCandidate({

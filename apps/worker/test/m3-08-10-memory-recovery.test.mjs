@@ -370,4 +370,22 @@ test("M3-09 & M3-10: 5 stall scenarios, zero fabricated memory, safety-first cri
   // Verify recovery_log purpose view shows the saved session
   const logData = await (await app.fetch(new Request("http://localhost:8787/api/memory/views?view=recovery_log", { headers }), env)).json();
   assert.equal(logData.items.some((i) => i.source_type === "recovery_session" && i.ref_id === sessionId), true);
+
+  // 7. M7-06 audit regression: nonexistent session feedback MUST 404 before creating any orphan candidate
+  const candsBefore = await (await app.fetch(new Request("http://localhost:8787/api/memory/candidates", { headers }), env)).json();
+  const orphanFb = await app.fetch(
+    new Request("http://localhost:8787/api/recovery/sessions/rsess_nonexistent99/feedback", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        feedback: "helpful",
+        save_as_memory_candidate: true,
+        candidate_value: "고아 후보 생성 금지 테스트"
+      })
+    }),
+    env
+  );
+  assert.equal(orphanFb.status, 404);
+  const candsAfter = await (await app.fetch(new Request("http://localhost:8787/api/memory/candidates", { headers }), env)).json();
+  assert.equal((candsAfter.items || []).length, (candsBefore.items || []).length);
 });
