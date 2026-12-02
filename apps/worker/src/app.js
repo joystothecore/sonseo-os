@@ -16,7 +16,19 @@ import {
   toKstDay,
   toKstMonth
 } from "@sonseo/ai-adapters";
-import { createCoreEngine } from "@sonseo/core";
+import {
+  buildCloudRecoveryContextBlock,
+  buildDeterministicRecoveryGuidance,
+  buildPurposeMemoryView,
+  buildSafetyFirstResponse,
+  createCoreEngine,
+  detectCrisisOrSafetyConcern,
+  RECOVERY_ACTION_CHOICES,
+  RECOVERY_STALL_TYPES,
+  selectRecoveryContext,
+  VALID_PURPOSE_VIEW_KEYS,
+  VALID_STALL_TYPES
+} from "@sonseo/core";
 import {
   ALLOWED_RETRIEVAL_TIERS,
   createGoogleOAuthClient,
@@ -48,6 +60,7 @@ const SAFE_APPROVAL_ID_REGEX = /^appr_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_NOTIFICATION_ID_REGEX = /^ntf_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_GOAL_ID_REGEX = /^goal_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_RECOVERY_ID_REGEX = /^rec_[A-Za-z0-9_-]{3,80}$/;
+const SAFE_RECOVERY_SESSION_ID_REGEX = /^rsess_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_CANDIDATE_ID_REGEX = /^cand_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_MEMORY_ID_REGEX = /^mem_[A-Za-z0-9_-]{3,80}$/;
 const DATE_KST_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -1185,6 +1198,330 @@ export function createWorkerApp(deps = {}) {
         return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
       }
 
+      // 6b-2. M3-09/M3-10 Recovery Dialogue Sessions: GET /api/recovery/sessions
+      if (pathname === "/recovery/sessions" || pathname === "/api/recovery/sessions") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const limit = Number(url.searchParams.get("limit") || 20);
+        const items =
+          typeof store.listRecoverySessions === "function"
+            ? await store.listRecoverySessions({ ownerId, limit })
+            : [];
+        return jsonResponse(
+          {
+            ok: true,
+            items,
+            stall_types: RECOVERY_STALL_TYPES,
+            action_choices: RECOVERY_ACTION_CHOICES,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-3. M3-09/M3-10 Memory-Grounded Recovery Dialogue & ₩0 Deterministic Fallback: POST /api/recovery/dialogue
+      if (pathname === "/recovery/dialogue" || pathname === "/api/recovery/dialogue") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const rawStall = String(parsed.data.stall_type ?? "other").trim().toLowerCase();
+        const stallType = VALID_STALL_TYPES.has(rawStall) ? rawStall : "other";
+        const userInput = String(parsed.data.user_input ?? "").trim().slice(0, 600);
+        const rawEnergy = String(parsed.data.energy_mode ?? "normal").trim().toLowerCase();
+        const energyMode = ["normal", "low", "recovery"].includes(rawEnergy) ? rawEnergy : "normal";
+        const useAi = parsed.data.use_ai !== false;
+        const requestedProvider = String(parsed.data.provider ?? "openai_api").trim().toLowerCase();
+        const nowIso = new Date(nowFn()).toISOString();
+
+        if (userInput && hasSecretContent(userInput)) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "RECOVERY_DIALOGUE_SECRET_BLOCKED",
+            decision: "DENY",
+            code: "SECRET_CONTENT_BLOCKED"
+          });
+          return jsonResponse(
+            { ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId },
+            { status: 400, requestId }
+          );
+        }
+
+        // 1. Safety-first crisis override (deterministic, non-diagnostic)
+        if (detectCrisisOrSafetyConcern(userInput)) {
+          const safetyRes = buildSafetyFirstResponse();
+          const savedSession =
+            typeof store.createRecoverySession === "function"
+              ? await store.createRecoverySession({
+                  ownerId,
+                  stallType,
+                  userInput: "[safety_override_redacted]",
+                  energyMode,
+                  linkedGoalId: null,
+                  referencedMemoryIds: [],
+                  responseMode: "safety_first",
+                  aiProvider: "deterministic_safety",
+                  guidanceText: safetyRes.guidance_text,
+                  nowIso
+                })
+              : null;
+          return jsonResponse(
+            {
+              ok: true,
+              session: savedSession,
+              ...safetyRes,
+              action_choices: safetyRes.suggested_choices,
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        }
+
+        // 2. Single-source approved memory, goal & paused checkpoint recall
+        let rawMemories = [];
+        try {
+          if (typeof memoryCore.listMemories === "function") {
+            const listed = await memoryCore.listMemories({ limit: 300 });
+            rawMemories = safeFilterShareableMemories(listed?.items || []);
+          }
+        } catch {
+          rawMemories = [];
+        }
+        const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
+        const recoveryTasks =
+          typeof store.listRecoveryTasks === "function" ? await store.listRecoveryTasks({ ownerId }) : [];
+
+        const context = selectRecoveryContext({
+          stallType,
+          userInput,
+          energyMode,
+          memories: rawMemories,
+          goals,
+          recoveryTasks
+        });
+
+        // 3. Cloud AI (only approved cloud providers — NEVER local AI for core guidance) or ₩0 Deterministic Fallback
+        let responseMode = "deterministic_fallback";
+        let aiProviderUsed = "deterministic";
+        let guidanceText = buildDeterministicRecoveryGuidance({ stallType, energyMode, context });
+        let fallbackReason = useAi ? "AI_UNAVAILABLE" : "USER_DISABLED_AI";
+
+        const isAllowedCloudProvider = requestedProvider === "openai_api" || requestedProvider === "gemini_paid_api";
+        if (useAi && isAllowedCloudProvider) {
+          const policy = evaluateExternalSendPolicy(env, { provider: requestedProvider });
+          if (policy.allowed) {
+            const promptPack = buildCloudRecoveryContextBlock({
+              stallType,
+              userInput: neutralizeUntrustedText(userInput).text,
+              energyMode,
+              context,
+              includeSensitivePersonal: false
+            });
+            try {
+              const aiRes = await aiRouter.generate({
+                provider: requestedProvider,
+                prompt: promptPack.userPrompt,
+                systemPrompt: promptPack.systemPrompt,
+                kind: "recovery_dialogue"
+              });
+              await persistLatestUsageEvent(store, usageLimiter);
+              if (aiRes?.ok && String(aiRes.text || "").trim()) {
+                responseMode = "cloud_ai";
+                aiProviderUsed = aiRes.provider || requestedProvider;
+                guidanceText = String(aiRes.text).trim();
+                fallbackReason = null;
+              } else {
+                fallbackReason = aiRes?.code || "CLOUD_AI_FAILED";
+              }
+            } catch {
+              fallbackReason = "CLOUD_AI_ERROR";
+            }
+          } else {
+            fallbackReason = policy.code || "EXTERNAL_SEND_BLOCKED";
+          }
+        }
+
+        const savedSession =
+          typeof store.createRecoverySession === "function"
+            ? await store.createRecoverySession({
+                ownerId,
+                stallType,
+                userInput,
+                energyMode,
+                linkedGoalId: context.linked_goal_id,
+                referencedMemoryIds: context.referenced_memory_ids,
+                responseMode,
+                aiProvider: aiProviderUsed,
+                guidanceText,
+                nowIso
+              })
+            : null;
+
+        return jsonResponse(
+          {
+            ok: true,
+            session: savedSession,
+            response_mode: responseMode,
+            ai_provider: aiProviderUsed,
+            fallback_reason: fallbackReason,
+            guidance_text: guidanceText,
+            context,
+            action_choices: RECOVERY_ACTION_CHOICES,
+            timer_optional: true,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-4. M3-10 Record User Autonomous Choice: POST /api/recovery/sessions/:id/choose
+      const recoverySessionChooseMatch = pathname.match(/^\/(?:api\/)?recovery\/sessions\/([^/]+)\/choose$/);
+      if (recoverySessionChooseMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const sessionId = recoverySessionChooseMatch[1];
+        if (!SAFE_RECOVERY_SESSION_ID_REGEX.test(sessionId)) {
+          return jsonResponse({ ok: false, code: "INVALID_RECOVERY_SESSION_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const actionType = String(parsed.data.action_type ?? "none").trim().toLowerCase();
+        const actionText = String(parsed.data.action_text ?? "").trim().slice(0, 400);
+        const usedTimer = Boolean(parsed.data.used_timer);
+        if (actionText && hasSecretContent(actionText)) {
+          return jsonResponse({ ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const updated = await store.updateRecoverySessionChoice({
+          sessionId,
+          ownerId,
+          actionType,
+          actionText,
+          usedTimer,
+          nowIso
+        });
+        if (!updated.ok) {
+          return jsonResponse({ ok: false, code: updated.code, request_id: requestId }, { status: updated.status, requestId });
+        }
+
+        let createdCheckpoint = null;
+        let createdApprovalCandidate = null;
+        if (actionType === "save_checkpoint" && actionText) {
+          const cpRes = await core.saveRecoveryCheckpoint({
+            ownerId,
+            title: String(parsed.data.checkpoint_title || actionText).slice(0, 120),
+            lastCheckpoint: actionText,
+            priority: "normal"
+          });
+          if (cpRes?.ok) createdCheckpoint = cpRes.task || cpRes.recovery || null;
+        } else if (actionType === "reschedule_candidate" && typeof store.createApproval === "function") {
+          const expiresAtIso = new Date(nowFn() + 10 * 60 * 1000).toISOString();
+          const apprRes = await store.createApproval({
+            ownerId,
+            actionType: "schedule_adjust_candidate",
+            payload: {
+              recovery_session_id: sessionId,
+              summary: actionText || "재시작 탭에서 요청한 일정 조정 후보 (승인 전 자동 변경 금지)"
+            },
+            idempotencyKey: `rec_resched_${sessionId}_${Date.now()}`,
+            expiresAtIso,
+            nowIso
+          });
+          createdApprovalCandidate = apprRes?.approval || null;
+        }
+
+        return jsonResponse(
+          {
+            ok: true,
+            code: updated.code,
+            session: updated.session,
+            checkpoint: createdCheckpoint,
+            approval_candidate: createdApprovalCandidate,
+            timer_skipped: !usedTimer,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-5. M3-10 Optional Feedback & Pending Candidate Handoff: POST /api/recovery/sessions/:id/feedback
+      const recoverySessionFeedbackMatch = pathname.match(/^\/(?:api\/)?recovery\/sessions\/([^/]+)\/feedback$/);
+      if (recoverySessionFeedbackMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const sessionId = recoverySessionFeedbackMatch[1];
+        if (!SAFE_RECOVERY_SESSION_ID_REGEX.test(sessionId)) {
+          return jsonResponse({ ok: false, code: "INVALID_RECOVERY_SESSION_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const feedback = parsed.data.feedback ? String(parsed.data.feedback).trim().toLowerCase() : null;
+        const feedbackNote = String(parsed.data.feedback_note ?? "").trim().slice(0, 400);
+        const saveAsCandidate = Boolean(parsed.data.save_as_memory_candidate);
+        const candidateValue = String(parsed.data.candidate_value ?? feedbackNote ?? "").trim().slice(0, 400);
+
+        if ((feedbackNote && hasSecretContent(feedbackNote)) || (candidateValue && hasSecretContent(candidateValue))) {
+          return jsonResponse({ ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+        if ((feedbackNote && hasFormulaInjection(feedbackNote)) || (candidateValue && hasFormulaInjection(candidateValue))) {
+          return jsonResponse({ ok: false, code: "FORMULA_INJECTION_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+
+        const nowIso = new Date(nowFn()).toISOString();
+        let createdCandidate = null;
+        if (saveAsCandidate && candidateValue && typeof memoryCore.createCandidate === "function") {
+          const candRes = await memoryCore.createCandidate({
+            category: "profile_preference",
+            subject: "owner",
+            attribute: "coping_pattern",
+            value: candidateValue,
+            sensitivity_level: "personal",
+            source_label: `recovery_feedback:${sessionId}`,
+            origin_type: "user_direct_statement",
+            fact_type: "user_stated_fact"
+          });
+          if (candRes?.ok) {
+            createdCandidate = candRes.candidate
+              ? { ...candRes.candidate, id: candRes.candidate.candidate_id || candRes.candidate.id }
+              : { id: candRes.candidate_id || null, status: "pending" };
+          }
+        }
+
+        const updated = await store.updateRecoverySessionFeedback({
+          sessionId,
+          ownerId,
+          feedback,
+          feedbackNote,
+          feedbackCandidateId: createdCandidate?.id || null,
+          nowIso
+        });
+        if (!updated.ok) {
+          return jsonResponse({ ok: false, code: updated.code, request_id: requestId }, { status: updated.status, requestId });
+        }
+
+        return jsonResponse(
+          {
+            ok: true,
+            code: updated.code,
+            session: updated.session,
+            candidate: createdCandidate,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
       // 6c. Micro-Start Timer History (for lifestyle feedback): GET/POST /api/timer/history
       if (pathname === "/timer/history" || pathname === "/api/timer/history") {
         if (method === "GET") {
@@ -1712,6 +2049,57 @@ export function createWorkerApp(deps = {}) {
             { status: 200, requestId }
           );
         }
+      }
+
+      // 10c. M3-08 Purpose-Based Memory Cross-Views (10 views, single-source, ₩0): GET /api/memory/views
+      if (pathname === "/memory/views" || pathname === "/api/memory/views") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const rawView = String(url.searchParams.get("view") ?? "direction").trim().toLowerCase();
+        if (!VALID_PURPOSE_VIEW_KEYS.has(rawView)) {
+          return jsonResponse({ ok: false, code: "INVALID_MEMORY_VIEW", request_id: requestId }, { status: 400, requestId });
+        }
+        const query = url.searchParams.get("q") || "";
+        let rawMemories = [];
+        let openConflicts = [];
+        let degraded = false;
+        try {
+          if (typeof memoryCore.listMemories === "function") {
+            const listed = await memoryCore.listMemories({ limit: 500 });
+            rawMemories = safeFilterShareableMemories(listed?.items || []);
+          }
+          if (typeof memoryCore.listConflicts === "function") {
+            const cf = await memoryCore.listConflicts();
+            openConflicts = Array.isArray(cf?.items) ? cf.items : Array.isArray(cf) ? cf : [];
+          }
+        } catch {
+          degraded = true;
+        }
+        const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
+        const memos =
+          typeof store.searchMemos === "function"
+            ? await store.searchMemos({ ownerId, query: "", limit: 100 })
+            : [];
+        const recoveryTasks =
+          typeof store.listRecoveryTasks === "function" ? await store.listRecoveryTasks({ ownerId }) : [];
+        const recoverySessions =
+          typeof store.listRecoverySessions === "function" ? await store.listRecoverySessions({ ownerId, limit: 50 }) : [];
+        const timerList =
+          typeof store.listTimerSessions === "function" ? await store.listTimerSessions({ ownerId, limit: 20 }) : { items: [] };
+
+        const projected = buildPurposeMemoryView({
+          view: rawView,
+          query,
+          memories: rawMemories,
+          goals,
+          memos,
+          recoveryTasks,
+          recoverySessions,
+          timerSessions: timerList?.items || [],
+          conflicts: openConflicts
+        });
+        return jsonResponse({ ...projected, degraded, request_id: requestId }, { status: 200, requestId });
       }
 
       // 11. Synthetic Memory Core Candidate Create: GET/POST /memory/candidates

@@ -287,37 +287,107 @@
         <!-- TAB 3: 재시작 -->
         <section id="tab-recovery" class="tab-panel" aria-label="재시작">
           <article class="card">
-            <div class="micro-label">LOW-FRICTION RECOVERY</div>
-            <h2 id="recoveryTitle" class="section-title-lg">못 시작해도 괜찮아요. 딱 5분만 열어봐요.</h2>
-            <p id="recoveryCheckpoint" class="body-muted">완벽하게 끝낼 필요 없이, 화면만 켜고 첫 줄만 보는 게 오늘 목표예요.</p>
+            <div class="card-head">
+              <div class="micro-label">STEP 1 · 막힘 맥락 이해 (비강압)</div>
+              <label class="chat-ai-toggle" style="font-size:11.5px;">
+                <input id="toggleRecoveryAi" type="checkbox" checked />
+                <span>✨ 클라우드 AI (끄면 ₩0 폴백)</span>
+              </label>
+            </div>
+            <h2 id="recoveryTitle" class="section-title-lg">지금 어떤 부분이 막히고 있나요?</h2>
+            <p id="recoveryCheckpoint" class="body-muted">완벽하게 해내지 않아도 괜찮아요. 지금 상태를 고르거나 한 줄로 알려주면, 승인된 기억과 목표를 바탕으로 함께 정리해 드릴게요.</p>
+
+            <div id="recoveryStallChips" class="stall-chip-row" role="group" aria-label="막힘 상황 선택">
+              <button class="stall-chip active" data-stall="lost_purpose" type="button">🧭 목적 상실</button>
+              <button class="stall-chip" data-stall="confidence_drop" type="button">🌧 실패·자신감 저하</button>
+              <button class="stall-chip" data-stall="overwhelmed" type="button">🌫 막막함</button>
+              <button class="stall-chip" data-stall="execution_barrier" type="button">🧱 실행 장벽</button>
+              <button class="stall-chip" data-stall="low_energy" type="button">🪫 에너지 부족</button>
+              <button class="stall-chip" data-stall="other" type="button">💬 기타</button>
+            </div>
+
+            <div id="recoveryEnergyChips" class="stall-chip-row" role="group" aria-label="현재 컨디션">
+              <button class="stall-chip sm active" data-rec-energy="normal" type="button">컨디션: 보통</button>
+              <button class="stall-chip sm" data-rec-energy="low" type="button">저에너지</button>
+              <button class="stall-chip sm" data-rec-energy="recovery" type="button">회복 우선</button>
+            </div>
+
+            <textarea id="recoveryDialogueInput" rows="2" placeholder="(선택) 지금 떠오르는 생각이나 막힌 지점을 편하게 적어주세요..."></textarea>
+            <div class="btn-row">
+              <button id="btnRunRecoveryDialogue" class="btn primary" type="button">기억 바탕 회복 안내 받기</button>
+              <button id="btnRunRecoveryFallback" class="btn outline sm" type="button">🛡 ₩0 AI 없이 바로 보기</button>
+            </div>
+          </article>
+
+          <article id="recoveryDialogueCard" class="card hidden">
+            <div class="card-head">
+              <div class="micro-label">STEP 2 · 승인된 기억·목표 회상 (단일 정본 참조)</div>
+              <span id="recoveryModePill" class="pill">확인 중</span>
+            </div>
+            <div id="recoveryRecalledList" class="stack-list"></div>
+            <div id="recoveryGuidanceBox" class="recovery-guidance-box"></div>
+          </article>
+
+          <article id="recoveryChoiceCard" class="card hidden">
+            <div class="micro-label">STEP 3 · 다음 단계 직접 선택 (강요 없음 · 타이머 생략 가능)</div>
+            <p class="body-muted" style="margin:0;">지금 가장 부담 없는 선택 하나만 골라보세요.</p>
+            <div id="recoveryActionGrid" class="stall-chip-row">
+              <button class="stall-chip" data-rec-action="tiny_step" type="button">🌱 아주 작은 첫 행동</button>
+              <button class="stall-chip" data-rec-action="reduce_scope" type="button">✂️ 범위 축소</button>
+              <button class="stall-chip" data-rec-action="rest" type="button">🛌 오늘은 휴식 선택</button>
+              <button class="stall-chip" data-rec-action="reschedule_candidate" type="button">📅 일정 조정 후보</button>
+              <button class="stall-chip" data-rec-action="save_checkpoint" type="button">📌 중단 지점 저장</button>
+            </div>
+            <input id="recoveryActionNote" type="text" maxlength="200" placeholder="(선택) 선택한 행동이나 중단 지점을 짧게 메모할 수 있어요" />
+            <p id="recoveryChosenStatus" class="body-muted" style="margin:0;"></p>
+
+            <div class="micro-label" style="margin-top:6px;">STEP 4 · 선택 피드백 (완전 선택 사항)</div>
+            <div class="btn-row" style="flex-wrap:wrap;">
+              <button class="btn outline sm" data-rec-fb="helpful" type="button">👍 도움이 됨</button>
+              <button class="btn outline sm" data-rec-fb="not_helpful" type="button">👎 안 됨</button>
+              <button class="btn outline sm" data-rec-fb="later" type="button">⏭ 나중에</button>
+              <button id="btnSaveRecoveryCandidate" class="btn secondary sm" type="button">+ 대처법을 기억 후보(pending)로 남기기</button>
+            </div>
+            <p id="recoveryFeedbackStatus" class="body-muted" style="margin:0;"></p>
           </article>
 
           <article class="card reward-card">
-            <div class="micro-label accent-rose-text">REWARD MOTIVATION</div>
+            <div class="micro-label accent-rose-text">CURRENT CHECKPOINT · 작은 첫 행동</div>
             <p id="recoveryFirstStep" class="reward-headline"></p>
             <p id="recoveryReward" class="body-muted"></p>
           </article>
 
-          <article class="card timer-card">
-            <div class="micro-label">MICRO-START TIMER</div>
-            <div class="timer-display" id="timerDisplay">05:00</div>
-            <button id="btnStartTimer" class="btn primary full-width" type="button">▶ 05:00 가볍게 시작하기</button>
-            <button id="btnQuickTestTimer" class="btn ghost full-width" type="button">3초 빠른 테스트</button>
-          </article>
-
-          <article class="card checkin-card">
-            <div class="micro-label">CHECK-IN POPUP (종료 시 표시)</div>
-            <p class="checkin-q">방금 정한 첫 단계, 해보셨나요?</p>
-            <div class="btn-row">
-              <button id="btnInlineDone" class="btn secondary" type="button">했어요! ✓</button>
-              <button id="btnInlineSkip" class="btn outline" type="button">안 했어요 (이유 기록)</button>
+          <details class="card optional-timer-details">
+            <summary>⏱ 선택형 보조 도구: 5분 타이머 (필요할 때만 열기 · 건너뛰기 가능)</summary>
+            <div class="timer-card" style="padding:10px 0 0;border:none;background:transparent;">
+              <div class="timer-display" id="timerDisplay">05:00</div>
+              <button id="btnStartTimer" class="btn primary full-width" type="button">▶ 05:00 가볍게 시작하기</button>
+              <button id="btnQuickTestTimer" class="btn ghost full-width" type="button">3초 빠른 테스트</button>
             </div>
+            <div class="checkin-card" style="padding:10px 0 0;border:none;background:transparent;">
+              <p class="checkin-q">방금 정한 첫 단계, 해보셨나요?</p>
+              <div class="btn-row">
+                <button id="btnInlineDone" class="btn secondary" type="button">했어요! ✓</button>
+                <button id="btnInlineSkip" class="btn outline" type="button">안 했어요 (이유 기록)</button>
+              </div>
+            </div>
+          </details>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="micro-label">RECOVERY SESSIONS · 기억 기반 재시작 이력</div>
+                <h3 style="margin:3px 0 0;font-size:14px;">최근 재시작 대화 및 선택 기록</h3>
+              </div>
+              <span id="recoverySessionsCount" class="pill">0건</span>
+            </div>
+            <div id="recoverySessionsList" class="stack-list"></div>
           </article>
 
           <article class="card timer-history-card">
             <div class="card-head">
               <div>
-                <div class="micro-label">TIMER HISTORY · 생활 피드백 누적</div>
+                <div class="micro-label">TIMER HISTORY · 선택형 타이머 히스토리</div>
                 <h3 style="margin:3px 0 0;font-size:14px;">마이크로타이머 사용 히스토리</h3>
               </div>
               <span id="timerHistoryCount" class="pill">0회</span>
@@ -350,7 +420,28 @@
 
           <section class="section-block">
             <div class="section-head">
-              <h3>카테고리별 확정 기억</h3>
+              <h3>목적별 기억 교차 보기 (10개 · 단일 정본)</h3>
+              <span id="memoryPurposeConflictBadge" class="pill ok">중복 저장 0건</span>
+            </div>
+            <p class="body-muted" style="margin:0;">목표·동기, 성취·극복, 신체·정신건강 현황, 재정 현황, 재시작 기록 등을 원본 기억·목표·메모에서 복사 없이 바로 꺼내 봅니다.</p>
+            <div id="memoryPurposeGrid" class="purpose-view-grid" role="tablist" aria-label="목적별 기억 보기"></div>
+            <article id="memoryPurposeDetailCard" class="card">
+              <div class="card-head">
+                <h3 id="memoryPurposeTitle">🧭 나의 방향 · 목표와 동기</h3>
+                <span id="memoryPurposeSourcePill" class="pill">D1 goals + MEMORIES</span>
+              </div>
+              <p id="memoryPurposeDesc" class="body-muted" style="margin:0;"></p>
+              <div id="memoryPurposeItems" class="stack-list"></div>
+              <details id="memoryPurposeInferredBox" class="optional-timer-details hidden" style="margin-top:6px;">
+                <summary id="memoryPurposeInferredSummary">⚠️ 미확정 추정 항목 (승인 전 개인화·재시작 미사용)</summary>
+                <div id="memoryPurposeInferredList" class="stack-list" style="margin-top:8px;"></div>
+              </details>
+            </article>
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h3>카테고리별 확정 기억 (전체 기억 관리)</h3>
               <div class="mem-card-actions">
                 <span id="memoryTotalCount" class="pill ok">총 0건 · 아이콘 눌러 열람</span>
                 <button id="btnOpenMemoryAdd" class="btn primary sm" type="button">+ 기억 추가</button>

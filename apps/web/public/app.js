@@ -3184,8 +3184,335 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
+/* ==================== M3-08~10 Purpose Memory Views & Recovery Dialogue UI ==================== */
+const M3_STATE = {
+  purposeView: "direction",
+  stallType: "lost_purpose",
+  energyMode: "normal",
+  activeSessionId: null,
+  lastActionType: "none",
+  lastActionText: ""
+};
+
+const M3_STALL_LABELS = {
+  lost_purpose: "🧭 목적 상실",
+  confidence_drop: "🌧 실패·자신감 저하",
+  overwhelmed: "🌫 막막함",
+  execution_barrier: "🧱 실행 장벽",
+  low_energy: "🪫 에너지 부족",
+  other: "💬 기타"
+};
+
+const M3_ACTION_LABELS = {
+  tiny_step: "🌱 아주 작은 첫 행동",
+  reduce_scope: "✂️ 범위 축소",
+  rest: "🛌 오늘은 휴식 선택",
+  reschedule_candidate: "📅 일정 조정 후보",
+  save_checkpoint: "📌 중단 지점 저장",
+  none: "미선택"
+};
+
+function renderPurposeViewItem(item) {
+  const row = document.createElement("div");
+  row.className = "list-item";
+  const head = document.createElement("div");
+  head.className = "card-head";
+
+  const title = document.createElement("strong");
+  const badge = document.createElement("span");
+  badge.className = "pill";
+  const body = document.createElement("p");
+  body.className = "body-muted";
+  body.style.margin = "4px 0 0";
+
+  if (item.source_type === "goal") {
+    title.textContent = `🎯 ${item.title || "목표"}`;
+    badge.textContent = item.status === "completed" ? "완료 목표" : "Goal Compass 정본";
+    body.textContent = `시작 이유: ${item.reason || "-"} · 완료 기준: ${item.done_criteria || "-"}`;
+  } else if (item.source_type === "memo") {
+    title.textContent = `💡 ${item.content || ""}`;
+    badge.textContent = "메모함 정본";
+    body.textContent = Array.isArray(item.tags) && item.tags.length ? item.tags.map((t) => `#${t}`).join(" ") : item.created_at || "";
+  } else if (item.source_type === "recovery_session") {
+    title.textContent = `${M3_STALL_LABELS[item.stall_type] || item.stall_type} → ${M3_ACTION_LABELS[item.chosen_action_type] || item.chosen_action_type}`;
+    badge.textContent = item.used_timer ? "타이머 사용" : "타이머 생략";
+    body.textContent = [item.chosen_action_text, item.feedback ? `피드백: ${item.feedback}` : "", item.created_at ? item.created_at.slice(0, 10) : ""].filter(Boolean).join(" · ");
+  } else if (item.source_type === "recovery_task") {
+    title.textContent = `📌 ${item.title || "중단 지점"}`;
+    badge.textContent = "중단 지점 정본";
+    body.textContent = `위치: ${item.last_checkpoint || "-"} · 첫 행동: ${item.first_tiny_step || "-"}`;
+  } else if (item.source_type === "timer_session") {
+    title.textContent = `⏱ ${item.title || "타이머"}`;
+    badge.textContent = item.outcome === "completed" ? "완료" : "미완료";
+    body.textContent = `${Math.round((item.duration_sec || 0) / 60)}분${item.abort_reason ? ` · ${item.abort_reason}` : ""}`;
+  } else if (item.source_type === "energy_report") {
+    title.textContent = `🩺 ${item.title || "컨디션 보고"}`;
+    badge.textContent = "사용자 보고";
+    body.textContent = item.value || "";
+  } else if (item.source_type === "recovery_pattern") {
+    title.textContent = `🔍 ${item.title || "도움이 된 대처"}`;
+    badge.textContent = "확정 대처 피드백";
+    body.textContent = item.value || "";
+  } else {
+    title.textContent = item.value || item.key || "";
+    badge.textContent = item.has_conflict ? "⚠️ 충돌 확인 필요" : item.sensitivity_level === "sensitive_personal" ? "민감 보호 · 본인 전용" : `v${item.version || 1} 확정`;
+    if (item.has_conflict) badge.classList.add("warn");
+    body.textContent = [item.category, item.attribute, item.source_label].filter(Boolean).join(" · ");
+  }
+
+  head.appendChild(title);
+  head.appendChild(badge);
+  row.appendChild(head);
+  if (body.textContent) row.appendChild(body);
+  return row;
+}
+
+async function loadMemoryPurposeView(viewKey = M3_STATE.purposeView) {
+  const grid = $("memoryPurposeGrid");
+  if (!grid) return;
+  M3_STATE.purposeView = viewKey;
+  const res = await apiFetch(`/api/memory/views?view=${encodeURIComponent(viewKey)}`);
+  if (!res.ok || !res.data?.ok) return;
+  const data = res.data;
+
+  const conflictBadge = $("memoryPurposeConflictBadge");
+  if (conflictBadge) {
+    if ((data.open_conflicts_count || 0) > 0) {
+      conflictBadge.textContent = `⚠️ 미해결 충돌 ${data.open_conflicts_count}건`;
+      conflictBadge.className = "pill warn";
+    } else {
+      conflictBadge.textContent = "단일 정본 · 중복 저장 0건";
+      conflictBadge.className = "pill ok";
+    }
+  }
+
+  grid.innerHTML = "";
+  for (const v of data.views || []) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `purpose-tile${v.key === data.view ? " active" : ""}`;
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", v.key === data.view ? "true" : "false");
+    const cnt = data.view_counts?.[v.key] ?? 0;
+    btn.innerHTML = `<div class="purpose-tile-head"><span class="purpose-tile-title">${v.icon} ${v.title}</span><span class="pill">${cnt}</span></div><span class="purpose-tile-sub">${v.subtitle}</span>`;
+    btn.addEventListener("click", () => loadMemoryPurposeView(v.key));
+    grid.appendChild(btn);
+  }
+
+  if ($("memoryPurposeTitle") && data.meta) $("memoryPurposeTitle").textContent = `${data.meta.icon} ${data.meta.title}`;
+  if ($("memoryPurposeSourcePill") && data.meta) $("memoryPurposeSourcePill").textContent = `정본: ${data.meta.source_label}`;
+  if ($("memoryPurposeDesc") && data.meta) $("memoryPurposeDesc").textContent = data.meta.description;
+
+  const listEl = $("memoryPurposeItems");
+  if (listEl) {
+    listEl.innerHTML = "";
+    if (!data.items || data.items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "list-item";
+      empty.innerHTML = `<p class="body-muted" style="margin:0;">아직 이 보기에 연결된 확정 항목이 없어요. 허위 예시를 채우지 않으며, 아래 <strong>+ 기억 추가</strong>나 목표·메모에서 추가하면 바로 나타납니다.</p>`;
+      listEl.appendChild(empty);
+    } else {
+      for (const item of data.items.slice(0, 30)) {
+        listEl.appendChild(renderPurposeViewItem(item));
+      }
+    }
+  }
+
+  const infBox = $("memoryPurposeInferredBox");
+  const infList = $("memoryPurposeInferredList");
+  const infSum = $("memoryPurposeInferredSummary");
+  if (infBox && infList && infSum) {
+    if ((data.inferred_count || 0) > 0) {
+      infBox.classList.remove("hidden");
+      infSum.textContent = `⚠️ 미확정 추정 ${data.inferred_count}건 (승인 전 개인화·재시작 미사용)`;
+      infList.innerHTML = "";
+      for (const inf of data.inferred_items || []) {
+        infList.appendChild(renderPurposeViewItem(inf));
+      }
+    } else {
+      infBox.classList.add("hidden");
+    }
+  }
+}
+
+async function loadRecoverySessions() {
+  const listEl = $("recoverySessionsList");
+  const countEl = $("recoverySessionsCount");
+  if (!listEl) return;
+  const res = await apiFetch("/api/recovery/sessions?limit=15");
+  if (!res.ok || !res.data?.ok) return;
+  const items = res.data.items || [];
+  if (countEl) countEl.textContent = `${items.length}건`;
+  listEl.innerHTML = "";
+  if (items.length === 0) {
+    listEl.innerHTML = `<p class="body-muted" style="margin:0;">아직 기억 기반 재시작 기록이 없어요. 위에서 현재 막힘을 선택해 시작해 보세요.</p>`;
+    return;
+  }
+  for (const s of items) {
+    listEl.appendChild(renderPurposeViewItem({ source_type: "recovery_session", ...s }));
+  }
+}
+
+async function runRecoveryDialogue(forceFallback = false) {
+  const useAi = forceFallback ? false : Boolean($("toggleRecoveryAi")?.checked);
+  const userInput = String($("recoveryDialogueInput")?.value || "").trim();
+  const btn = $("btnRunRecoveryDialogue");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/recovery/dialogue", {
+      method: "POST",
+      body: JSON.stringify({
+        stall_type: M3_STATE.stallType,
+        user_input: userInput,
+        energy_mode: M3_STATE.energyMode,
+        use_ai: useAi
+      })
+    });
+    if (!res.ok || !res.data?.ok) {
+      showToast(res.data?.code === "SECRET_CONTENT_BLOCKED" ? "비밀번호·계좌 등 보안 민감정보는 차단됩니다." : "회복 안내를 불러오지 못했습니다.");
+      return;
+    }
+    const data = res.data;
+    M3_STATE.activeSessionId = data.session?.id || null;
+    M3_STATE.lastActionType = "none";
+    M3_STATE.lastActionText = "";
+
+    $("recoveryDialogueCard")?.classList.remove("hidden");
+    $("recoveryChoiceCard")?.classList.remove("hidden");
+
+    const modePill = $("recoveryModePill");
+    const gBox = $("recoveryGuidanceBox");
+    if (modePill && gBox) {
+      gBox.classList.remove("fallback", "safety");
+      if (data.response_mode === "safety_first") {
+        modePill.textContent = "🛡 안전 우선 안내";
+        gBox.classList.add("safety");
+      } else if (data.response_mode === "cloud_ai") {
+        modePill.textContent = `✨ 클라우드 AI (${data.ai_provider || "cloud"})`;
+      } else {
+        modePill.textContent = "🛡 ₩0 AI 미사용 폴백";
+        gBox.classList.add("fallback");
+      }
+      gBox.textContent = data.guidance_text || "";
+    }
+
+    const recalledEl = $("recoveryRecalledList");
+    if (recalledEl) {
+      recalledEl.innerHTML = "";
+      const ctx = data.context || {};
+      const goals = ctx.recalled_goals || [];
+      const mems = ctx.recalled_memories || [];
+      const cps = ctx.paused_checkpoints || [];
+      if (goals.length === 0 && mems.length === 0 && cps.length === 0) {
+        recalledEl.innerHTML = `<div class="list-item"><strong>📭 아직 연결된 승인 기억이 없어요</strong><p class="body-muted" style="margin:4px 0 0;">없는 기억을 지어내지 않고 지금 입력해 주신 상황 기준으로만 안내합니다.</p></div>`;
+      } else {
+        for (const g of goals) recalledEl.appendChild(renderPurposeViewItem({ source_type: "goal", ...g }));
+        for (const m of mems) recalledEl.appendChild(renderPurposeViewItem({ source_type: "memory", ...m }));
+        for (const cp of cps) recalledEl.appendChild(renderPurposeViewItem({ source_type: "recovery_task", ...cp }));
+      }
+    }
+
+    if ($("recoveryChosenStatus")) $("recoveryChosenStatus").textContent = "아직 다음 행동을 선택하지 않았어요.";
+    if ($("recoveryFeedbackStatus")) $("recoveryFeedbackStatus").textContent = "";
+    loadRecoverySessions();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitRecoveryChoice(actionType) {
+  if (!M3_STATE.activeSessionId) {
+    showToast("먼저 위에서 [기억 바탕 회복 안내 받기]를 눌러주세요.");
+    return;
+  }
+  const note = String($("recoveryActionNote")?.value || "").trim() || M3_ACTION_LABELS[actionType] || actionType;
+  const res = await apiFetch(`/api/recovery/sessions/${M3_STATE.activeSessionId}/choose`, {
+    method: "POST",
+    body: JSON.stringify({
+      action_type: actionType,
+      action_text: note,
+      used_timer: false
+    })
+  });
+  if (!res.ok || !res.data?.ok) {
+    showToast("선택을 저장하지 못했습니다.");
+    return;
+  }
+  M3_STATE.lastActionType = actionType;
+  M3_STATE.lastActionText = note;
+  if ($("recoveryChosenStatus")) {
+    $("recoveryChosenStatus").textContent =
+      actionType === "reschedule_candidate"
+        ? `✅ 선택 저장 완료: ${M3_ACTION_LABELS[actionType]} (승인 대기 카드에 후보가 생성되었습니다 · 자동 일정 변경 없음)`
+        : `✅ 선택 저장 완료: ${M3_ACTION_LABELS[actionType]} (타이머 없이도 정상 완료 처리됨)`;
+  }
+  showToast(`선택 기록 완료: ${M3_ACTION_LABELS[actionType]}`);
+  loadRecoverySessions();
+  if (actionType === "reschedule_candidate") syncWithBackend();
+}
+
+async function submitRecoveryFeedback(feedback, saveAsCandidate = false) {
+  if (!M3_STATE.activeSessionId) {
+    showToast("먼저 재시작 안내를 받아주세요.");
+    return;
+  }
+  const note = String($("recoveryActionNote")?.value || M3_STATE.lastActionText || "").trim();
+  const res = await apiFetch(`/api/recovery/sessions/${M3_STATE.activeSessionId}/feedback`, {
+    method: "POST",
+    body: JSON.stringify({
+      feedback,
+      feedback_note: note,
+      save_as_memory_candidate: saveAsCandidate,
+      candidate_value: saveAsCandidate ? note || "재시작 시 도움이 된 대처법" : ""
+    })
+  });
+  if (!res.ok || !res.data?.ok) {
+    showToast("피드백 저장에 실패했습니다.");
+    return;
+  }
+  if ($("recoveryFeedbackStatus")) {
+    $("recoveryFeedbackStatus").textContent = saveAsCandidate
+      ? "✅ 기억 후보(pending)로 안전하게 환류되었습니다. [기억] 탭에서 승인 후 반영됩니다."
+      : `✅ 선택 피드백이 기록되었습니다. (${feedback || "저장됨"})`;
+  }
+  showToast(saveAsCandidate ? "기억 후보(pending)로 저장되었습니다!" : "피드백이 기록되었습니다.");
+  loadRecoverySessions();
+  loadMemoryPurposeView(M3_STATE.purposeView);
+}
+
+function wireM3PurposeAndRecovery() {
+  document.querySelectorAll("#recoveryStallChips .stall-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#recoveryStallChips .stall-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      M3_STATE.stallType = btn.dataset.stall || "other";
+    });
+  });
+  document.querySelectorAll("#recoveryEnergyChips .stall-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#recoveryEnergyChips .stall-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      M3_STATE.energyMode = btn.dataset.recEnergy || "normal";
+    });
+  });
+  $("btnRunRecoveryDialogue")?.addEventListener("click", () => runRecoveryDialogue(false));
+  $("btnRunRecoveryFallback")?.addEventListener("click", () => runRecoveryDialogue(true));
+  document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      submitRecoveryChoice(btn.dataset.recAction || "none");
+    });
+  });
+  document.querySelectorAll("[data-rec-fb]").forEach((btn) => {
+    btn.addEventListener("click", () => submitRecoveryFeedback(btn.dataset.recFb, false));
+  });
+  $("btnSaveRecoveryCandidate")?.addEventListener("click", () => submitRecoveryFeedback("helpful", true));
+}
+
 applyTheme("light");
 wireEvents();
+wireM3PurposeAndRecovery();
 renderCalendarViews();
 renderGoogleTasksBoard();
 scrollTimetableToNow(false);
@@ -3199,7 +3526,10 @@ updateTelegramNotifBadge(false);
 renderMemoryTab();
 renderStatus(null);
 loadWeather();
-syncWithBackend();
+syncWithBackend().then(() => {
+  loadMemoryPurposeView("direction");
+  loadRecoverySessions();
+});
 setInterval(() => {
   if (state.calendarView === "day") renderTimetable();
 }, 60_000);
