@@ -185,6 +185,9 @@ const state = {
   m5PkgHistory: [],
   notifications: [],
   aiServerAvailable: false,
+  geminiPaidAvailable: false,
+  aiDailyLimit: 100,
+  aiDefaultProvider: "openai_api",
   aiChatEnabled: true,
   aiUseAllLifeMemories: true,
   aiUserToggled: false,
@@ -901,9 +904,20 @@ async function openMemoArchiveModal() {
 
 function renderChatAiControls(usageSnapshot = null) {
   const toggleEl = $("toggleAiChat");
+  const modelSel = $("chatAiModelSelect");
   const memEl = $("toggleAiLifeMemories");
   const pill = $("chatAiStatusPill");
   if (toggleEl) toggleEl.checked = Boolean(state.aiChatEnabled);
+  if (modelSel) {
+    modelSel.value = state.aiDefaultProvider || "openai_api";
+    modelSel.disabled = !state.aiChatEnabled;
+    const gemOpt = modelSel.querySelector('option[value="gemini_paid_api"]');
+    if (gemOpt) {
+      gemOpt.textContent = state.geminiPaidAvailable
+        ? "Gemini 2.5 Flash (유료)"
+        : "Gemini 2.5 Flash (유료 키 필요)";
+    }
+  }
   if (memEl) {
     memEl.checked = Boolean(state.aiUseAllLifeMemories);
     memEl.disabled = !state.aiChatEnabled;
@@ -926,13 +940,20 @@ function renderChatAiControls(usageSnapshot = null) {
   }
   const snap = usageSnapshot || state.aiUsageSnapshot;
   const used = Number(snap?.used ?? snap?.dailyCalls);
-  const limit = Number(snap?.limit ?? snap?.dailyLimit);
+  const limit = Number(snap?.limit ?? snap?.dailyLimit ?? state.aiDailyLimit ?? 100);
   if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) {
     pill.textContent = `AI ON · 오늘 ${used}/${limit}회`;
   } else {
-    pill.textContent = "AI ON · 월 $2 / 일 30회";
+    pill.textContent = `AI ON · 월 $2 / 일 ${state.aiDailyLimit || 100}회`;
   }
   pill.className = "pill ok";
+}
+
+function detectClientWakeProvider(rawText) {
+  const txt = String(rawText || "").trim();
+  if (/^(?:지피티야|지피티|gpt야|@gpt)(?:[,:：\s]+|\s*$)/i.test(txt)) return "openai_api";
+  if (/^(?:제미나이야|제미나아|제미나이|gemini야|@gemini)(?:[,:：\s]+|\s*$)/i.test(txt)) return "gemini_paid_api";
+  return null;
 }
 
 async function submitChatMessage(rawText) {
@@ -943,12 +964,14 @@ async function submitChatMessage(rawText) {
   renderChat();
 
   if (state.liveConnected) {
-    const useAi = Boolean(state.aiChatEnabled && state.aiServerAvailable);
+    const wakeProvider = detectClientWakeProvider(message);
+    const useAi = Boolean((state.aiChatEnabled || wakeProvider) && state.aiServerAvailable);
+    const chosenProvider = useAi ? wakeProvider || state.aiDefaultProvider || "openai_api" : "deterministic";
     const payload = {
       session_id: state.sessionId,
       message,
       allow_ai: useAi,
-      ai_provider: useAi ? "openai_api" : "deterministic"
+      ai_provider: chosenProvider
     };
     if (useAi && state.aiUseAllLifeMemories) {
       payload.include_categories = MEMORY_CATEGORIES_META.map((c) => c.id);
@@ -957,10 +980,11 @@ async function submitChatMessage(rawText) {
     let pendingIdx = -1;
     state.aiSending = true;
     if (useAi) {
+      const targetName = chosenProvider === "gemini_paid_api" ? "Gemini" : "GPT";
       state.chatHistory.push({
         role: "assistant",
         time: nowStr,
-        content: "✨ AI가 기억을 참고해 답변을 작성하고 있습니다..."
+        content: `✨ ${targetName}가 기억을 참고해 답변을 작성하고 있습니다...`
       });
       pendingIdx = state.chatHistory.length - 1;
       renderChat();
@@ -978,7 +1002,17 @@ async function submitChatMessage(rawText) {
       }
       if (res.ok) {
         state.sessionId = res.data.session_id || state.sessionId;
-        state.chatHistory.push({ role: "assistant", time: nowStr, content: res.data.reply });
+        const modelLabel =
+          res.data?.ai_provider === "gemini_paid_api"
+            ? "Gemini"
+            : res.data?.ai_provider === "openai_api"
+              ? "GPT"
+              : "";
+        state.chatHistory.push({
+          role: "assistant",
+          time: modelLabel ? `${nowStr} · ${modelLabel}` : nowStr,
+          content: res.data.reply
+        });
         renderChat();
         if (res.data?.data?.usage) {
           state.aiUsageSnapshot = res.data.data.usage;
@@ -1728,11 +1762,14 @@ async function syncWithBackend() {
       sendEnabled: Boolean(readiness.data?.checks?.telegram_send_enabled),
       killSwitch: Boolean(readiness.data?.checks?.emergency_kill_switch_active)
     });
-    const aiReady =
-      Boolean(health.data?.guardrails?.externalSendEnabled) &&
-      Boolean(readiness.data?.checks?.openai_api_key_configured) &&
-      !Boolean(readiness.data?.checks?.emergency_kill_switch_active);
+    const externalOn = Boolean(health.data?.guardrails?.externalSendEnabled);
+    const killActive = Boolean(readiness.data?.checks?.emergency_kill_switch_active);
+    const openaiConfigured = Boolean(readiness.data?.checks?.openai_api_key_configured);
+    const geminiPaidConfigured = Boolean(readiness.data?.checks?.gemini_paid_configured);
+    const aiReady = externalOn && (openaiConfigured || geminiPaidConfigured) && !killActive;
     state.aiServerAvailable = aiReady;
+    state.geminiPaidAvailable = externalOn && geminiPaidConfigured && !killActive;
+    state.aiDailyLimit = Number(readiness.data?.checks?.ai_daily_limit ?? health.data?.aiDailyLimit ?? 100);
     if (!state.aiUserToggled) {
       state.aiChatEnabled = aiReady;
     }
@@ -1812,6 +1849,7 @@ async function syncWithBackend() {
   }
   state.liveConnected = false;
   state.aiServerAvailable = false;
+  state.geminiPaidAvailable = false;
   for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
     const el = $(id);
     if (el) {
@@ -2212,7 +2250,20 @@ function wireEvents() {
     if (state.aiChatEnabled && !state.aiServerAvailable) {
       showToast("현재 서버에서 외부 AI 전송이 잠겨 있어 ₩0 모드로 동작합니다.");
     } else {
-      showToast(state.aiChatEnabled ? "AI 대화(GPT-4o-mini)가 켜졌습니다." : "₩0 규칙 기반 모드로 전환했습니다.");
+      showToast(state.aiChatEnabled ? "AI 대화가 켜졌습니다." : "₩0 규칙 기반 모드로 전환했습니다.");
+    }
+  });
+
+  $("chatAiModelSelect")?.addEventListener("change", (e) => {
+    state.aiDefaultProvider = e.target.value || "openai_api";
+    if (state.aiDefaultProvider === "gemini_paid_api" && !state.geminiPaidAvailable) {
+      showToast("유료 Gemini API 키 등록 후 바로 사용할 수 있습니다. (무료 Gemini는 보안상 차단)");
+    } else {
+      showToast(
+        state.aiDefaultProvider === "gemini_paid_api"
+          ? "기본 답변 모델을 Gemini 2.5 Flash(유료)로 변경했습니다."
+          : "기본 답변 모델을 GPT-4o-mini로 변경했습니다."
+      );
     }
   });
 

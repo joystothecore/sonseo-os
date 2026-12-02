@@ -948,6 +948,13 @@ body {
   color: var(--text-primary);
   cursor: pointer;
 }
+.chat-ai-select {
+  width: auto;
+  min-width: 150px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
 .chat-ai-toggle input,
 .chat-ai-mem-opt input {
   width: auto;

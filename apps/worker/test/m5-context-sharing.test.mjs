@@ -398,3 +398,125 @@ test("AI chat with owner-selected 6 life categories forwards category context to
   assert.equal((await extSec.json()).code, "SECRET_CONTENT_BLOCKED");
   assert.equal(capturedBody, null);
 });
+
+test("Wake-word routing ('지피티야' / '제미나이야'), paid Gemini billing gate, free Gemini permanent block, and 100 daily limit", async () => {
+  const calls = [];
+  const app = createWorkerApp({
+    fetchFn: async (url, init) => {
+      const u = String(url);
+      calls.push({ url: u, headers: init.headers, body: JSON.parse(init.body) });
+      if (u.startsWith("https://api.openai.com/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            model: "gpt-4o-mini",
+            choices: [{ message: { content: "GPT 답변입니다." } }],
+            usage: { prompt_tokens: 50, completion_tokens: 20 }
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")) {
+        return new Response(
+          JSON.stringify({
+            modelVersion: "gemini-2.5-flash",
+            candidates: [{ content: { parts: [{ text: "Gemini 유료 답변입니다." }] } }],
+            usageMetadata: { promptTokenCount: 60, candidatesTokenCount: 25 }
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    }
+  });
+  const headers = await makeHeaders();
+  const baseAiEnv = {
+    ...ENV,
+    EXTERNAL_SEND_ENABLED: "true",
+    OPENAI_API_KEY: "syn-openai-test-value-not-real-0000"
+  };
+
+  // 1. Default AI daily limit is 100 in readiness
+  const ready = await (await app.fetch(new Request("https://worker.test/api/m4/readiness", { headers }), baseAiEnv)).json();
+  assert.equal(ready.checks.ai_daily_limit, 100);
+  assert.equal(ready.checks.gemini_paid_configured, false);
+
+  // 2. Wake word "지피티야 ..." routes to OpenAI with stripped prompt
+  const gptRes = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: "지피티야 오늘 저녁 메뉴 추천해줘",
+        allow_ai: true,
+        ai_provider: "gemini_paid_api"
+      })
+    }),
+    baseAiEnv
+  );
+  assert.equal(gptRes.status, 200);
+  const gptData = await gptRes.json();
+  assert.equal(gptData.ai_provider, "openai_api");
+  assert.equal(gptData.reply, "GPT 답변입니다.");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.messages.at(-1).content, "오늘 저녁 메뉴 추천해줘");
+
+  // 3. Wake word "제미나이야 ..." WITHOUT paid billing confirmation is blocked fail-closed with 0 network calls
+  const gemUnconf = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: "제미나이야 오늘 계획 도와줘",
+        allow_ai: true
+      })
+    }),
+    { ...baseAiEnv, GEMINI_PAID_API_KEY: "syn-gemini-key-only-no-billing-confirm" }
+  );
+  assert.equal(gemUnconf.status, 200);
+  const gemUnconfData = await gemUnconf.json();
+  assert.equal(gemUnconfData.ai_called, false);
+  assert.equal(gemUnconfData.fallback_code, "GEMINI_PAID_NOT_CONFIGURED");
+  assert.equal(calls.length, 1, "Must not call Gemini without GEMINI_PAID_BILLING_CONFIRMED=true");
+
+  // 4. Wake word "제미나이야 ..." WITH paid key + billing confirmed calls Gemini API via x-goog-api-key header (not URL)
+  const paidGemEnv = {
+    ...baseAiEnv,
+    GEMINI_PAID_API_KEY: "syn-gemini-paid-test-value-not-real-0000",
+    GEMINI_PAID_BILLING_CONFIRMED: "true"
+  };
+  const gemOk = await app.fetch(
+    new Request("https://worker.test/api/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: "제미나이야 오늘 건강 루틴 짜줘",
+        allow_ai: true,
+        include_categories: ["health_medication"]
+      })
+    }),
+    paidGemEnv
+  );
+  assert.equal(gemOk.status, 200);
+  const gemOkData = await gemOk.json();
+  assert.equal(gemOkData.ai_called, true);
+  assert.equal(gemOkData.ai_provider, "gemini_paid_api");
+  assert.equal(gemOkData.reply, "Gemini 유료 답변입니다.");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url.includes("syn-gemini"), false, "API key must NEVER be in URL query string");
+  assert.equal(calls[1].headers["x-goog-api-key"], "syn-gemini-paid-test-value-not-real-0000");
+  assert.match(calls[1].body.systemInstruction.parts[0].text, /<<<OWNER_MEMORY_DATA_BEGIN>>>/);
+  assert.equal(calls[1].body.contents.at(-1).parts[0].text, "오늘 건강 루틴 짜줘");
+
+  // 5. Free Gemini API remains PERMANENTLY BLOCKED even when paid Gemini is enabled
+  const freeGem = await app.fetch(
+    new Request("https://worker.test/api/ai/external", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "gemini_free_api", prompt: "hello" })
+    }),
+    paidGemEnv
+  );
+  assert.equal(freeGem.status, 403);
+  assert.equal((await freeGem.json()).code, "FREE_GEMINI_PII_BLOCKED");
+  assert.equal(calls.length, 2);
+});

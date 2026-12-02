@@ -17,5 +17,6 @@ export {
   createLocalOllamaAdapter,
   createSiwcAdapter,
   createOpenAiAdapter,
+  createGeminiPaidAdapter,
   createAiRouter
 } from "./adapters.js";

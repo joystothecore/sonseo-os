@@ -8,6 +8,7 @@
 
 import {
   createAiRouter,
+  createGeminiPaidAdapter,
   createLocalOllamaAdapter,
   createOpenAiAdapter,
   createSiwcAdapter,
@@ -81,6 +82,28 @@ function validateIncludeCategories(rawCategories) {
 
 const CONFIRMED_MEMORY_STATUS_ALLOWLIST = new Set(["", "confirmed", "verified", "user_confirmed", "approved"]);
 const MAX_M5_CONTEXT_PACKAGE_CHARS = 6000;
+
+function parseAiWakeWord(rawMessage) {
+  const text = String(rawMessage ?? "").trim();
+  if (!text || text.startsWith("/")) return null;
+  let m = text.match(/^(?:지피티야|지피티|gpt야|@gpt)(?:[,:：\s]+|\s*$)([\s\S]*)$/i);
+  if (m) {
+    return {
+      provider: "openai_api",
+      label: "GPT",
+      stripped: String(m[1] ?? "").trim()
+    };
+  }
+  m = text.match(/^(?:제미나이야|제미나아|제미나이|gemini야|@gemini)(?:[,:：\s]+|\s*$)([\s\S]*)$/i);
+  if (m) {
+    return {
+      provider: "gemini_paid_api",
+      label: "Gemini",
+      stripped: String(m[1] ?? "").trim()
+    };
+  }
+  return null;
+}
 
 function safeFilterShareableMemories(items, allowedCategorySet = null) {
   if (!Array.isArray(items)) return [];
@@ -222,7 +245,7 @@ export function createWorkerApp(deps = {}) {
     const usageLimiter =
       cachedLimiter ||
       (cachedLimiter = createUsageLimiter({
-        dailyLimit: env.AI_DAILY_LIMIT ?? 30,
+        dailyLimit: env.AI_DAILY_LIMIT ?? 100,
         monthlyBudgetUsd: env.AI_MONTHLY_BUDGET_USD ?? 2,
         now: nowFn
       }));
@@ -230,6 +253,8 @@ export function createWorkerApp(deps = {}) {
     const externalSendEnabled = String(env.EXTERNAL_SEND_ENABLED ?? "false").trim() === "true";
     const telegramSendEnabled = String(env.TELEGRAM_SEND_ENABLED ?? "false").trim() === "true";
     const emergencyKillSwitch = String(env.EMERGENCY_KILL_SWITCH ?? "false").trim().toLowerCase() === "true";
+    const geminiPaidBillingConfirmed =
+      String(env.GEMINI_PAID_BILLING_CONFIRMED ?? "false").trim().toLowerCase() === "true";
 
     const adapters = {
       local_ollama: createLocalOllamaAdapter({
@@ -250,6 +275,14 @@ export function createWorkerApp(deps = {}) {
           apiKey: env.OPENAI_API_KEY || "",
           model: env.OPENAI_MODEL || "gpt-4o-mini",
           fetchFn
+        }),
+      gemini_paid_api:
+        deps.geminiPaidAdapter ||
+        createGeminiPaidAdapter({
+          apiKey: env.GEMINI_PAID_API_KEY || "",
+          billingConfirmed: geminiPaidBillingConfirmed,
+          model: env.GEMINI_MODEL || "gemini-2.5-flash",
+          fetchFn
         })
     };
 
@@ -259,7 +292,7 @@ export function createWorkerApp(deps = {}) {
             store.reserveAiQuotaAtomic({
               kstDay: toKstDay(nowMs),
               kstMonth: toKstMonth(nowMs),
-              dailyLimit: env.AI_DAILY_LIMIT !== undefined ? Number(env.AI_DAILY_LIMIT) : 30,
+              dailyLimit: env.AI_DAILY_LIMIT !== undefined ? Number(env.AI_DAILY_LIMIT) : 100,
               monthlyBudgetUsd: env.AI_MONTHLY_BUDGET_USD !== undefined ? Number(env.AI_MONTHLY_BUDGET_USD) : 2,
               estimatedCostUsd,
               nowIso: new Date(nowMs).toISOString()
@@ -564,6 +597,7 @@ export function createWorkerApp(deps = {}) {
               freeGeminiPiiBlocked: true
             },
             aiProvider: String(env.AI_PROVIDER || "deterministic"),
+            aiDailyLimit: Number(env.AI_DAILY_LIMIT ?? 100),
             request_id: requestId
           },
           { status: 200, requestId }
@@ -739,10 +773,16 @@ export function createWorkerApp(deps = {}) {
           requestedSessionId = candidateId;
         }
 
-        const allowAi = parsed.data.allow_ai === true;
-        const requestedProvider = parsed.data.ai_provider
-          ? String(parsed.data.ai_provider).trim().toLowerCase()
-          : String(env.AI_PROVIDER || "deterministic").trim().toLowerCase();
+        const wake = parseAiWakeWord(message);
+        const allowAi =
+          parsed.data.allow_ai === true ||
+          (Boolean(wake) && parsed.data.allow_ai !== false && externalSendEnabled);
+        const requestedProvider = wake
+          ? wake.provider
+          : parsed.data.ai_provider
+            ? String(parsed.data.ai_provider).trim().toLowerCase()
+            : String(env.AI_PROVIDER || "deterministic").trim().toLowerCase();
+        const effectivePromptMessage = wake ? wake.stripped || "안녕! 지금 나에게 간단히 인사해 줘." : message;
 
         const isExternalProvider =
           allowAi && requestedProvider !== "deterministic" && requestedProvider !== "local_ollama";
@@ -797,6 +837,38 @@ export function createWorkerApp(deps = {}) {
               ai_provider: "deterministic_guard",
               degraded: true,
               fallback_code: "SECRET_CONTENT_BLOCKED",
+              data: null,
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        }
+
+        // Friendly fail-closed guide when owner invokes Gemini before paid API key + billing confirmation are configured
+        const geminiPaidReady =
+          Boolean(deps.geminiPaidAdapter) ||
+          (isConfiguredValue(env.GEMINI_PAID_API_KEY) &&
+            String(env.GEMINI_PAID_BILLING_CONFIRMED ?? "false").trim().toLowerCase() === "true");
+        if (allowAi && requestedProvider === "gemini_paid_api" && !geminiPaidReady) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "POST_CHAT_GEMINI_PAID_REQUIRED",
+            decision: "DENY",
+            code: "GEMINI_PAID_NOT_CONFIGURED"
+          });
+          return jsonResponse(
+            {
+              ok: true,
+              session_id: requestedSessionId || null,
+              intent: "gemini_paid_not_configured",
+              reply:
+                "[제미나이 유료 API 설정 필요 · AI 미호출] 무료 Gemini API는 개인정보 보호를 위해 영구 차단되어 있습니다. 유료 결제 계정의 Gemini API 키(GEMINI_PAID_API_KEY)와 유료 확인 설정(GEMINI_PAID_BILLING_CONFIRMED=true)을 등록하면 '제미나이야'로 바로 대화할 수 있어요.",
+              ai_called: false,
+              ai_provider: "deterministic_guard",
+              ai_model: null,
+              degraded: true,
+              fallback_code: "GEMINI_PAID_NOT_CONFIGURED",
               data: null,
               request_id: requestId
             },
@@ -902,7 +974,7 @@ export function createWorkerApp(deps = {}) {
 
         const turn = await core.handleChatTurn({
           ownerId,
-          message,
+          message: effectivePromptMessage,
           channel: "web",
           allowAi,
           aiProvider: requestedProvider,
@@ -2065,7 +2137,11 @@ export function createWorkerApp(deps = {}) {
               live_google_oauth_configured: hasGoogleOAuth,
               live_google_memory_connected: hasGoogleOAuth && isConfiguredValue(env.GOOGLE_MEMORY_SHEET_ID),
               live_telegram_configured:
-                isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)
+                isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID),
+              gemini_paid_configured:
+                isConfiguredValue(env.GEMINI_PAID_API_KEY) &&
+                String(env.GEMINI_PAID_BILLING_CONFIRMED ?? "false").trim().toLowerCase() === "true",
+              ai_daily_limit: Number(env.AI_DAILY_LIMIT ?? 100)
             },
             request_id: requestId
           },

@@ -212,8 +212,12 @@
             <div class="chat-ai-bar-top">
               <label class="chat-ai-toggle">
                 <input id="toggleAiChat" type="checkbox" checked />
-                <span>✨ AI 대화 (GPT-4o-mini)</span>
+                <span>✨ AI 대화</span>
               </label>
+              <select id="chatAiModelSelect" class="select-input chat-ai-select" aria-label="기본 AI 모델 선택">
+                <option value="openai_api">GPT-4o-mini (기본)</option>
+                <option value="gemini_paid_api">Gemini 2.5 Flash (유료)</option>
+              </select>
               <span id="chatAiStatusPill" class="pill">확인 중...</span>
             </div>
             <div class="chat-ai-bar-sub">
@@ -221,7 +225,7 @@
                 <input id="toggleAiLifeMemories" type="checkbox" checked />
                 <span>🧠 6개 생활 기억 참고 (비밀번호·계좌·카드·API키 자동 차단)</span>
               </label>
-              <span class="slot-meta">/브리핑 · /일정 · /할일 · /메모는 항상 ₩0</span>
+              <span class="slot-meta">"지피티야 ..." / "제미나이야 ..."로 바로 호출 · 명령어는 항상 ₩0</span>
             </div>
           </div>
           <div id="chatMessages" class="chat-messages"></div>
