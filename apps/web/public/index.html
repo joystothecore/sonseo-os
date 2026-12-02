@@ -157,6 +157,7 @@
                 <h3 id="nowPanelTitle">현재 시각 일정 확인 중...</h3>
               </div>
               <div class="now-head-btns">
+                <button id="btnOpenMemoArchive" class="btn outline sm" type="button">📝 메모함</button>
                 <button id="btnNowOpenDetail" class="btn outline sm hidden" type="button">30분 체크</button>
                 <button id="btnNowToggleMin" class="icon-btn sm-icon" type="button" aria-label="최소화/펼치기">⌄</button>
               </div>
@@ -178,7 +179,10 @@
                 </div>
 
                 <div class="now-subblock">
-                  <span class="micro-label">일정 메모</span>
+                  <div class="card-head">
+                    <span class="micro-label">일정 메모</span>
+                    <button id="btnOpenMemoArchiveInline" class="btn outline sm" type="button">전체 모아보기</button>
+                  </div>
                   <div id="nowMemoList" class="stack-list"></div>
                   <form id="nowMemoForm" class="inline-form">
                     <input id="nowMemoInput" type="text" placeholder="진행 중 떠오른 메모를 빠르게 기록..." maxlength="200" />
@@ -619,6 +623,34 @@
           <button id="btnSubmitAbortReason" class="btn primary" type="button">기록</button>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Saved Memos Archive Popup -->
+  <dialog id="memoArchiveModal" class="modal modal-wide">
+    <div class="modal-card mem-modal-card">
+      <div class="modal-head">
+        <div class="mem-modal-title-wrap">
+          <span class="mem-modal-icon" aria-hidden="true">📝</span>
+          <div>
+            <h3>저장된 메모 모아보기</h3>
+            <p class="modal-sub">현재 일정 메모와 빠른 메모가 D1에 안전하게 저장됩니다.</p>
+          </div>
+        </div>
+        <div class="mem-modal-head-right">
+          <span id="memoArchiveCount" class="pill ok">0건</span>
+          <button class="icon-btn" data-close-modal="memoArchiveModal" type="button" aria-label="닫기">✕</button>
+        </div>
+      </div>
+      <form id="memoArchiveAddForm" class="inline-form">
+        <input id="memoArchiveAddInput" type="text" placeholder="빠른 메모 바로 추가..." maxlength="300" />
+        <button class="btn primary sm" type="submit">저장</button>
+      </form>
+      <div class="search-bar-form">
+        <span class="search-glyph" aria-hidden="true">🔍</span>
+        <input id="memoArchiveFilter" type="search" placeholder="메모 키워드 또는 일정명으로 검색..." autocomplete="off" />
+      </div>
+      <div id="memoArchiveList" class="mem-modal-list stack-list"></div>
     </div>
   </dialog>
 

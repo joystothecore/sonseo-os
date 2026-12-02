@@ -98,6 +98,8 @@ const state = {
   selectedEvent: null,
   nowActiveEventId: null,
   memosByEvent: {},
+  savedMemos: [],
+  memoArchiveFilter: "",
   subTodosByEvent: {
     evt_m5_test: [
       { text: "M5-01 Shared Profile 생성 (비민감 전용 확인)", done: false },
@@ -686,8 +688,22 @@ function renderNowPanel(activeEvt, nowMin) {
     });
   }
 
-  // Memos for NOW event
-  const memos = (state.memosByEvent[activeEvt.id] ||= []);
+  // Memos for NOW event (combine local + persisted D1 schedule memos)
+  const prefix = `[${activeEvt.summary}] `;
+  const persistedForEvt = (state.savedMemos || [])
+    .filter((m) => String(m.content || "").startsWith(prefix))
+    .map((m) => ({
+      text: String(m.content).slice(prefix.length),
+      at: m.created_at ? new Date(m.created_at).toTimeString().slice(0, 5) : ""
+    }));
+  const localForEvt = state.memosByEvent[activeEvt.id] || [];
+  const seenMemoText = new Set();
+  const memos = [...localForEvt, ...persistedForEvt].filter((item) => {
+    const key = `${item.text}::${item.at}`;
+    if (seenMemoText.has(key)) return false;
+    seenMemoText.add(key);
+    return true;
+  });
   const memoBox = $("nowMemoList");
   memoBox.innerHTML = "";
   for (const m of memos) {
@@ -817,6 +833,70 @@ function renderChatList(targetEl) {
 function renderChat() {
   renderChatList($("chatMessages"));
   renderChatList($("dockChatPreview"));
+}
+
+function formatMemoTimestampKst(iso) {
+  const ms = Date.parse(iso || "");
+  if (!Number.isFinite(ms)) return "방금";
+  const kst = new Date(ms + KST_OFFSET_MS).toISOString();
+  return `${kst.slice(0, 10)} ${kst.slice(11, 16)}`;
+}
+
+async function loadSavedMemos() {
+  if (!state.liveConnected) {
+    renderMemoArchiveModal();
+    return;
+  }
+  const res = await apiFetch("/api/memos");
+  if (res.ok && Array.isArray(res.data?.items)) {
+    state.savedMemos = res.data.items;
+    renderTimetable();
+    if ($("memoArchiveModal")?.open) renderMemoArchiveModal();
+  }
+}
+
+function renderMemoArchiveModal() {
+  const listEl = $("memoArchiveList");
+  if (!listEl) return;
+  const q = String(state.memoArchiveFilter || "").trim().toLowerCase();
+  const filtered = (state.savedMemos || []).filter((m) => {
+    if (!q) return true;
+    const hay = `${m.content || ""} ${(m.tags || []).join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  });
+  if ($("memoArchiveCount")) {
+    $("memoArchiveCount").textContent = `${filtered.length}건`;
+  }
+  listEl.innerHTML = "";
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="item-row">${q ? `"${escapeHtml(state.memoArchiveFilter)}"와 일치하는 메모가 없습니다.` : "저장된 메모가 아직 없습니다. 위 입력창이나 현재 일정 메모에서 기록해 보세요."}</div>`;
+    return;
+  }
+  for (const m of filtered) {
+    const raw = String(m.content || "");
+    const match = raw.match(/^\[([^\]]+)\]\s*(.+)$/);
+    const badge = match ? match[1] : m.kind === "idea" ? "아이디어" : "빠른 메모";
+    const body = match ? match[2] : raw;
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `
+      <div class="mem-card-top">
+        <div class="micro-label">${escapeHtml(badge)}</div>
+        <span class="slot-meta">${escapeHtml(formatMemoTimestampKst(m.created_at))}</span>
+      </div>
+      <strong>${escapeHtml(body)}</strong>
+    `;
+    listEl.appendChild(card);
+  }
+}
+
+async function openMemoArchiveModal() {
+  state.memoArchiveFilter = "";
+  if ($("memoArchiveFilter")) $("memoArchiveFilter").value = "";
+  renderMemoArchiveModal();
+  const dlg = $("memoArchiveModal");
+  if (dlg && !dlg.open) dlg.showModal();
+  await loadSavedMemos();
 }
 
 function renderChatAiControls(usageSnapshot = null) {
@@ -1672,6 +1752,10 @@ async function syncWithBackend() {
 
     const appr = await apiFetch("/api/approvals?status=pending");
     if (appr.ok) state.approvals = appr.data.items || [];
+    const memosRes = await apiFetch("/api/memos");
+    if (memosRes.ok && Array.isArray(memosRes.data?.items)) {
+      state.savedMemos = memosRes.data.items;
+    }
     const cands = await apiFetch("/api/memory/candidates");
     if (cands.ok) state.candidates = cands.data.candidates || [];
     const tHist = await apiFetch("/api/timer/history?limit=30");
@@ -2030,11 +2114,41 @@ function wireEvents() {
     }
   });
 
-  for (const modalId of ["memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
+  for (const modalId of ["memoArchiveModal", "memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
     $(modalId)?.addEventListener("click", (e) => {
       if (e.target === $(modalId)) $(modalId).close();
     });
   }
+
+  $("btnOpenMemoArchive")?.addEventListener("click", () => openMemoArchiveModal());
+  $("btnOpenMemoArchiveInline")?.addEventListener("click", () => openMemoArchiveModal());
+  $("memoArchiveFilter")?.addEventListener("input", (e) => {
+    state.memoArchiveFilter = e.target.value || "";
+    renderMemoArchiveModal();
+  });
+  $("memoArchiveAddForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const content = $("memoArchiveAddInput")?.value.trim() || "";
+    if (!content) return;
+    if (!state.liveConnected) {
+      state.savedMemos.unshift({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
+      $("memoArchiveAddInput").value = "";
+      renderMemoArchiveModal();
+      showToast("합성 데모: 메모가 저장되었습니다.");
+      return;
+    }
+    const res = await apiFetch("/api/memos", {
+      method: "POST",
+      body: JSON.stringify({ content, kind: "memo" })
+    });
+    if (res.ok) {
+      $("memoArchiveAddInput").value = "";
+      await loadSavedMemos();
+      showToast("메모가 저장되었습니다.");
+    } else {
+      showToast(`메모 저장 실패 (${res.data?.code || res.status})`);
+    }
+  });
 
   $("memoryEditForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2545,12 +2659,22 @@ function wireEvents() {
     renderTimetable();
 
     if (state.liveConnected) {
-      await apiFetch("/api/chat", {
+      const res = await apiFetch("/api/memos", {
         method: "POST",
-        body: JSON.stringify({ session_id: state.sessionId, message: `/메모 [${active.summary}] ${text}` })
+        body: JSON.stringify({ content: `[${active.summary}] ${text}`, kind: "memo" })
+      });
+      if (res.ok) {
+        await loadSavedMemos();
+      }
+    } else {
+      state.savedMemos.unshift({
+        id: `memo_demo_${Date.now()}`,
+        kind: "memo",
+        content: `[${active.summary}] ${text}`,
+        created_at: new Date().toISOString()
       });
     }
-    showToast("현재 일정 메모를 저장했습니다.");
+    showToast("현재 일정 메모를 저장했습니다. (📝 메모함에서 모아볼 수 있어요)");
   });
 
   $("btnAddNowTestEvent")?.addEventListener("click", () => {
