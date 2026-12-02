@@ -915,7 +915,7 @@ function renderChatAiControls(usageSnapshot = null) {
     if (gemOpt) {
       gemOpt.textContent = state.geminiPaidAvailable
         ? "Gemini 2.5 Flash (유료)"
-        : "Gemini 2.5 Flash (유료 키 필요)";
+        : "Gemini (서비스 준비 중)";
     }
   }
   if (memEl) {
@@ -2257,7 +2257,7 @@ function wireEvents() {
   $("chatAiModelSelect")?.addEventListener("change", (e) => {
     state.aiDefaultProvider = e.target.value || "openai_api";
     if (state.aiDefaultProvider === "gemini_paid_api" && !state.geminiPaidAvailable) {
-      showToast("유료 Gemini API 키 등록 후 바로 사용할 수 있습니다. (무료 Gemini는 보안상 차단)");
+      showToast("아직 제미나이 서비스 준비 중이에요! (돈 벌어라 💸)");
     } else {
       showToast(
         state.aiDefaultProvider === "gemini_paid_api"

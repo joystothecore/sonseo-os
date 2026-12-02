@@ -863,7 +863,7 @@ export function createWorkerApp(deps = {}) {
               session_id: requestedSessionId || null,
               intent: "gemini_paid_not_configured",
               reply:
-                "[제미나이 유료 API 설정 필요 · AI 미호출] 무료 Gemini API는 개인정보 보호를 위해 영구 차단되어 있습니다. 유료 결제 계정의 Gemini API 키(GEMINI_PAID_API_KEY)와 유료 확인 설정(GEMINI_PAID_BILLING_CONFIRMED=true)을 등록하면 '제미나이야'로 바로 대화할 수 있어요.",
+                "✨ 아직 제미나이 서비스 준비 중이에요! (돈 벌어라 💸)\n지금은 '지피티야 ...'로 바로 대화하거나, 기억 탭에서 M5 맥락 복사로 공식 Gemini 앱을 이용해 주세요!",
               ai_called: false,
               ai_provider: "deterministic_guard",
               ai_model: null,
