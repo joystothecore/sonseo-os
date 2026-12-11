@@ -48,3 +48,28 @@ export {
   buildDeterministicGoodnightMessage,
   buildCloudGoodnightPrompt
 } from "./daily-lifecycle.js";
+
+export {
+  hasProactiveSecret,
+  hasProactiveFormula,
+  sanitizeCandidateTitle,
+  isWithinDndWindow,
+  evaluateProactiveEvent,
+  extractCallTranscriptCandidates,
+  extractEmailCandidates
+} from "./proactive-engine.js";
+
+export {
+  DETERMINISTIC_ONLY_TASKS,
+  LOCAL_HELPER_ELIGIBLE_TASKS,
+  CLOUD_REASONING_ONLY_TASKS,
+  DEFAULT_MONTHLY_BUDGET_CAP_CENTS,
+  STAGE2_MAX_MONTHLY_CEILING_CENTS,
+  computeEffectiveMonthlyCapCents,
+  validateLocalNodeConfig,
+  routeAiTask,
+  reverifyBeforeDispatch,
+  createCombinedBudgetLedger,
+  buildMinimalRouterLog,
+  validateLocalHelperOutput
+} from "./ai-router.js";

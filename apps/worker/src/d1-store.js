@@ -734,7 +734,7 @@ export function createInMemoryOperationalStore() {
       if (!this._dailyCycles) this._dailyCycles = new Map();
       const key = `${ownerId}::${kstDate}`;
       const existing = this._dailyCycles.get(key);
-      const id = existing?.id || `dcy_${kstDate}`;
+      const id = existing?.id || generateId("dcy");
       const row = {
         id,
         owner_id: ownerId,
@@ -869,7 +869,7 @@ export function createInMemoryOperationalStore() {
       if (!this._dailyReviews) this._dailyReviews = new Map();
       const key = `${ownerId}::${kstDate}`;
       const existing = this._dailyReviews.get(key);
-      const id = existing?.id || `drv_${kstDate}`;
+      const id = existing?.id || generateId("drv");
       const row = {
         id,
         owner_id: ownerId,
@@ -921,6 +921,144 @@ export function createInMemoryOperationalStore() {
       };
       this._dailyReviews.set(key, row);
       return structuredClone(row);
+    },
+
+    // --- Stage 2 S2-M4 & S2-M5 (In-Memory) ---
+    async listProactiveEvents({ ownerId, kstDate = null }) {
+      const list = [];
+      for (const e of (this._proactiveEvents || new Map()).values()) {
+        if (e.owner_id !== ownerId) continue;
+        if (kstDate && e.kst_date !== kstDate) continue;
+        list.push(structuredClone(e));
+      }
+      return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    },
+
+    async saveProactiveEvent({ ownerId, event, nowIso }) {
+      if (!this._proactiveEvents) this._proactiveEvents = new Map();
+      const id = generateId("pev");
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_date: String(event.kst_date || nowIso.slice(0, 10)),
+        event_type: String(event.event_type || "general_nudge").slice(0, 64),
+        channel: String(event.channel || "web").slice(0, 32),
+        dedup_key: String(event.dedup_key || id).slice(0, 160),
+        is_essential: event.is_essential ? 1 : 0,
+        decision: String(event.decision || "allow").slice(0, 48),
+        reason_code: String(event.reason_code || "ALLOWED").slice(0, 64),
+        title: String(event.title || "").slice(0, 160),
+        summary: String(event.summary || "").slice(0, 400),
+        status: event.decision === "allow" ? "active" : "suppressed",
+        snoozed_until: null,
+        feedback: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      this._proactiveEvents.set(id, row);
+      return structuredClone(row);
+    },
+
+    async updateProactiveEventAction({ eventId, ownerId, action, snoozedUntil = null, feedback = null, nowIso }) {
+      const row = this._proactiveEvents?.get(eventId);
+      if (!row) return { ok: false, status: 404, code: "PROACTIVE_EVENT_NOT_FOUND", event: null };
+      if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "PROACTIVE_EVENT_FORBIDDEN", event: null };
+      if (action === "snooze") {
+        row.status = "snoozed";
+        row.snoozed_until = snoozedUntil ? String(snoozedUntil).slice(0, 40) : null;
+      } else if (action === "dismiss") {
+        row.status = "dismissed";
+      } else if (action === "feedback" && feedback) {
+        row.feedback = String(feedback).slice(0, 32);
+      }
+      row.updated_at = nowIso;
+      return { ok: true, status: 200, code: "PROACTIVE_EVENT_UPDATED", event: structuredClone(row) };
+    },
+
+    async saveProactiveCandidate({ ownerId, candidate, nowIso }) {
+      if (!this._proactiveCandidates) this._proactiveCandidates = new Map();
+      const id = generateId("pcnd");
+      const row = {
+        id,
+        owner_id: ownerId,
+        source_kind: String(candidate.source_kind || "call_transcript").slice(0, 40),
+        source_ref_id: candidate.source_ref_id ? String(candidate.source_ref_id).slice(0, 64) : null,
+        candidate_type: String(candidate.candidate_type || "task_candidate").slice(0, 40),
+        title: String(candidate.title || "").slice(0, 160),
+        due_date_kst: candidate.due_date_kst ? String(candidate.due_date_kst).slice(0, 16) : null,
+        due_time_kst: candidate.due_time_kst ? String(candidate.due_time_kst).slice(0, 16) : null,
+        review_status: "pending",
+        approved_approval_id: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      this._proactiveCandidates.set(id, row);
+      return structuredClone(row);
+    },
+
+    async listProactiveCandidates({ ownerId, reviewStatus = null }) {
+      const list = [];
+      for (const c of (this._proactiveCandidates || new Map()).values()) {
+        if (c.owner_id !== ownerId) continue;
+        if (reviewStatus && c.review_status !== reviewStatus) continue;
+        list.push(structuredClone(c));
+      }
+      return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    },
+
+    async getProactiveCandidate({ candidateId, ownerId }) {
+      const row = this._proactiveCandidates?.get(candidateId);
+      if (!row || row.owner_id !== ownerId) return null;
+      return structuredClone(row);
+    },
+
+    async reviewProactiveCandidate({ candidateId, ownerId, reviewStatus, approvedApprovalId = null, nowIso }) {
+      const row = this._proactiveCandidates?.get(candidateId);
+      if (!row) return { ok: false, status: 404, code: "PROACTIVE_CANDIDATE_NOT_FOUND", candidate: null };
+      if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "PROACTIVE_CANDIDATE_FORBIDDEN", candidate: null };
+      if (row.review_status !== "pending") {
+        return { ok: false, status: 409, code: "PROACTIVE_CANDIDATE_ALREADY_REVIEWED", candidate: structuredClone(row) };
+      }
+      row.review_status = reviewStatus === "approved" ? "approved" : "rejected";
+      row.approved_approval_id = approvedApprovalId || null;
+      row.updated_at = nowIso;
+      return { ok: true, status: 200, code: "PROACTIVE_CANDIDATE_REVIEWED", candidate: structuredClone(row) };
+    },
+
+    async recordAiRouterLog({ ownerId, kstMonth, logEntry }) {
+      if (!this._aiRouterLogs) this._aiRouterLogs = [];
+      const row = {
+        id: generateId("arl"),
+        owner_id: ownerId,
+        kst_month: String(kstMonth || String(logEntry.ts || "").slice(0, 7)),
+        route: String(logEntry.route || "deterministic_code").slice(0, 40),
+        provider: String(logEntry.provider || "none").slice(0, 40),
+        task_type: String(logEntry.task_type || "unknown").slice(0, 64),
+        reason_code: String(logEntry.reason_code || "UNKNOWN").slice(0, 64),
+        estimated_cost_cents: Math.max(0, Math.floor(Number(logEntry.estimated_cost_cents) || 0)),
+        input_hash: String(logEntry.input_hash || "").slice(0, 12),
+        created_at: String(logEntry.ts || new Date().toISOString())
+      };
+      this._aiRouterLogs.push(row);
+      return structuredClone(row);
+    },
+
+    async getAiRouterMonthlySummary({ ownerId, kstMonth, limit = 20 }) {
+      const logs = (this._aiRouterLogs || []).filter((l) => l.owner_id === ownerId && l.kst_month === kstMonth);
+      let spentCents = 0;
+      const byProvider = {};
+      for (const l of logs) {
+        if (l.route === "cloud_ai") {
+          spentCents += Number(l.estimated_cost_cents || 0);
+          byProvider[l.provider] = (byProvider[l.provider] || 0) + Number(l.estimated_cost_cents || 0);
+        }
+      }
+      return {
+        kst_month: kstMonth,
+        spent_cents: spentCents,
+        by_provider: byProvider,
+        recent_logs: logs.slice(-Math.min(50, Math.max(1, limit))).reverse().map((l) => structuredClone(l))
+      };
     },
 
     getAuditLogs() {
@@ -2192,7 +2330,7 @@ export function createD1OperationalStore(db) {
 
     async upsertDailyCycle({ ownerId, kstDate, data = {}, nowIso }) {
       const existing = await this.getDailyCycle({ ownerId, kstDate });
-      const id = existing?.id || `dcy_${kstDate}`;
+      const id = existing?.id || generateId("dcy");
       const row = {
         id,
         owner_id: ownerId,
@@ -2502,7 +2640,7 @@ export function createD1OperationalStore(db) {
 
     async upsertDailyReview({ ownerId, kstDate, data = {}, nowIso }) {
       const existing = await this.getDailyReview({ ownerId, kstDate });
-      const id = existing?.id || `drv_${kstDate}`;
+      const id = existing?.id || generateId("drv");
       const row = {
         id,
         owner_id: ownerId,
@@ -2595,6 +2733,240 @@ export function createD1OperationalStore(db) {
         )
         .run();
       return row;
+    },
+
+    // --- Stage 2 S2-M4 & S2-M5 (D1) ---
+    async listProactiveEvents({ ownerId, kstDate = null }) {
+      const res = kstDate
+        ? await db
+            .prepare("SELECT * FROM proactive_events WHERE owner_id = ? AND kst_date = ? ORDER BY created_at DESC LIMIT 100")
+            .bind(ownerId, kstDate)
+            .all()
+        : await db
+            .prepare("SELECT * FROM proactive_events WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100")
+            .bind(ownerId)
+            .all();
+      return res?.results || [];
+    },
+
+    async saveProactiveEvent({ ownerId, event, nowIso }) {
+      const id = generateId("pev");
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_date: String(event.kst_date || nowIso.slice(0, 10)),
+        event_type: String(event.event_type || "general_nudge").slice(0, 64),
+        channel: String(event.channel || "web").slice(0, 32),
+        dedup_key: String(event.dedup_key || id).slice(0, 160),
+        is_essential: event.is_essential ? 1 : 0,
+        decision: String(event.decision || "allow").slice(0, 48),
+        reason_code: String(event.reason_code || "ALLOWED").slice(0, 64),
+        title: String(event.title || "").slice(0, 160),
+        summary: String(event.summary || "").slice(0, 400),
+        status: event.decision === "allow" ? "active" : "suppressed",
+        snoozed_until: null,
+        feedback: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO proactive_events (
+            id, owner_id, kst_date, event_type, channel, dedup_key, is_essential,
+            decision, reason_code, title, summary, status, snoozed_until, feedback, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          row.id,
+          row.owner_id,
+          row.kst_date,
+          row.event_type,
+          row.channel,
+          row.dedup_key,
+          row.is_essential,
+          row.decision,
+          row.reason_code,
+          row.title,
+          row.summary,
+          row.status,
+          row.snoozed_until,
+          row.feedback,
+          row.created_at,
+          row.updated_at
+        )
+        .run();
+      return row;
+    },
+
+    async updateProactiveEventAction({ eventId, ownerId, action, snoozedUntil = null, feedback = null, nowIso }) {
+      const row = await db.prepare("SELECT * FROM proactive_events WHERE id = ?").bind(eventId).first();
+      if (!row) return { ok: false, status: 404, code: "PROACTIVE_EVENT_NOT_FOUND", event: null };
+      if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "PROACTIVE_EVENT_FORBIDDEN", event: null };
+      let nextStatus = row.status;
+      let nextSnooze = row.snoozed_until;
+      let nextFeedback = row.feedback;
+      if (action === "snooze") {
+        nextStatus = "snoozed";
+        nextSnooze = snoozedUntil ? String(snoozedUntil).slice(0, 40) : null;
+      } else if (action === "dismiss") {
+        nextStatus = "dismissed";
+      } else if (action === "feedback" && feedback) {
+        nextFeedback = String(feedback).slice(0, 32);
+      }
+      await db
+        .prepare("UPDATE proactive_events SET status = ?, snoozed_until = ?, feedback = ?, updated_at = ? WHERE id = ? AND owner_id = ?")
+        .bind(nextStatus, nextSnooze, nextFeedback, nowIso, eventId, ownerId)
+        .run();
+      return {
+        ok: true,
+        status: 200,
+        code: "PROACTIVE_EVENT_UPDATED",
+        event: { ...row, status: nextStatus, snoozed_until: nextSnooze, feedback: nextFeedback, updated_at: nowIso }
+      };
+    },
+
+    async saveProactiveCandidate({ ownerId, candidate, nowIso }) {
+      const id = generateId("pcnd");
+      const row = {
+        id,
+        owner_id: ownerId,
+        source_kind: String(candidate.source_kind || "call_transcript").slice(0, 40),
+        source_ref_id: candidate.source_ref_id ? String(candidate.source_ref_id).slice(0, 64) : null,
+        candidate_type: String(candidate.candidate_type || "task_candidate").slice(0, 40),
+        title: String(candidate.title || "").slice(0, 160),
+        due_date_kst: candidate.due_date_kst ? String(candidate.due_date_kst).slice(0, 16) : null,
+        due_time_kst: candidate.due_time_kst ? String(candidate.due_time_kst).slice(0, 16) : null,
+        review_status: "pending",
+        approved_approval_id: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `INSERT INTO proactive_candidates (
+            id, owner_id, source_kind, source_ref_id, candidate_type, title,
+            due_date_kst, due_time_kst, review_status, approved_approval_id, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          row.id,
+          row.owner_id,
+          row.source_kind,
+          row.source_ref_id,
+          row.candidate_type,
+          row.title,
+          row.due_date_kst,
+          row.due_time_kst,
+          row.review_status,
+          row.approved_approval_id,
+          row.created_at,
+          row.updated_at
+        )
+        .run();
+      return row;
+    },
+
+    async listProactiveCandidates({ ownerId, reviewStatus = null }) {
+      const res = reviewStatus
+        ? await db
+            .prepare("SELECT * FROM proactive_candidates WHERE owner_id = ? AND review_status = ? ORDER BY created_at DESC LIMIT 100")
+            .bind(ownerId, reviewStatus)
+            .all()
+        : await db
+            .prepare("SELECT * FROM proactive_candidates WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100")
+            .bind(ownerId)
+            .all();
+      return res?.results || [];
+    },
+
+    async getProactiveCandidate({ candidateId, ownerId }) {
+      const row = await db
+        .prepare("SELECT * FROM proactive_candidates WHERE id = ? AND owner_id = ?")
+        .bind(candidateId, ownerId)
+        .first();
+      return row || null;
+    },
+
+    async reviewProactiveCandidate({ candidateId, ownerId, reviewStatus, approvedApprovalId = null, nowIso }) {
+      const row = await db.prepare("SELECT * FROM proactive_candidates WHERE id = ?").bind(candidateId).first();
+      if (!row) return { ok: false, status: 404, code: "PROACTIVE_CANDIDATE_NOT_FOUND", candidate: null };
+      if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "PROACTIVE_CANDIDATE_FORBIDDEN", candidate: null };
+      if (row.review_status !== "pending") {
+        return { ok: false, status: 409, code: "PROACTIVE_CANDIDATE_ALREADY_REVIEWED", candidate: row };
+      }
+      const nextStatus = reviewStatus === "approved" ? "approved" : "rejected";
+      await db
+        .prepare("UPDATE proactive_candidates SET review_status = ?, approved_approval_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?")
+        .bind(nextStatus, approvedApprovalId || null, nowIso, candidateId, ownerId)
+        .run();
+      return {
+        ok: true,
+        status: 200,
+        code: "PROACTIVE_CANDIDATE_REVIEWED",
+        candidate: { ...row, review_status: nextStatus, approved_approval_id: approvedApprovalId || null, updated_at: nowIso }
+      };
+    },
+
+    async recordAiRouterLog({ ownerId, kstMonth, logEntry }) {
+      const id = generateId("arl");
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_month: String(kstMonth || String(logEntry.ts || "").slice(0, 7)),
+        route: String(logEntry.route || "deterministic_code").slice(0, 40),
+        provider: String(logEntry.provider || "none").slice(0, 40),
+        task_type: String(logEntry.task_type || "unknown").slice(0, 64),
+        reason_code: String(logEntry.reason_code || "UNKNOWN").slice(0, 64),
+        estimated_cost_cents: Math.max(0, Math.floor(Number(logEntry.estimated_cost_cents) || 0)),
+        input_hash: String(logEntry.input_hash || "").slice(0, 12),
+        created_at: String(logEntry.ts || new Date().toISOString())
+      };
+      await db
+        .prepare(
+          `INSERT INTO ai_router_logs (
+            id, owner_id, kst_month, route, provider, task_type, reason_code, estimated_cost_cents, input_hash, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          row.id,
+          row.owner_id,
+          row.kst_month,
+          row.route,
+          row.provider,
+          row.task_type,
+          row.reason_code,
+          row.estimated_cost_cents,
+          row.input_hash,
+          row.created_at
+        )
+        .run();
+      return row;
+    },
+
+    async getAiRouterMonthlySummary({ ownerId, kstMonth, limit = 20 }) {
+      const clamped = Math.min(50, Math.max(1, Number(limit) || 20));
+      const allRes = await db
+        .prepare("SELECT route, provider, estimated_cost_cents FROM ai_router_logs WHERE owner_id = ? AND kst_month = ?")
+        .bind(ownerId, kstMonth)
+        .all();
+      let spentCents = 0;
+      const byProvider = {};
+      for (const l of allRes?.results || []) {
+        if (l.route === "cloud_ai") {
+          spentCents += Number(l.estimated_cost_cents || 0);
+          byProvider[l.provider] = (byProvider[l.provider] || 0) + Number(l.estimated_cost_cents || 0);
+        }
+      }
+      const recentRes = await db
+        .prepare("SELECT * FROM ai_router_logs WHERE owner_id = ? AND kst_month = ? ORDER BY created_at DESC LIMIT ?")
+        .bind(ownerId, kstMonth, clamped)
+        .all();
+      return {
+        kst_month: kstMonth,
+        spent_cents: spentCents,
+        by_provider: byProvider,
+        recent_logs: recentRes?.results || []
+      };
     },
 
     async recordAudit({ layer, requestId, action, decision, code, queryHash = null, nowIso }) {

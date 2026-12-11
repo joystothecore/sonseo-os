@@ -26,17 +26,26 @@ import {
   buildDeterministicMorningMotivation,
   buildDeterministicRecoveryGuidance,
   buildEveningComparison,
+  buildMinimalRouterLog,
   buildPurposeMemoryView,
   buildSafetyFirstResponse,
+  computeEffectiveMonthlyCapCents,
   computeRemainingScheduleBudget,
   createCoreEngine,
   detectCrisisOrSafetyConcern,
   evaluateGoalCompassDrift,
+  evaluateProactiveEvent,
+  extractCallTranscriptCandidates,
+  extractEmailCandidates,
   isoToKstDate,
   RECOVERY_ACTION_CHOICES,
   RECOVERY_STALL_TYPES,
+  reverifyBeforeDispatch,
+  routeAiTask,
   selectDeterministicCoreTask,
   selectRecoveryContext,
+  validateLocalHelperOutput,
+  validateLocalNodeConfig,
   VALID_PURPOSE_VIEW_KEYS,
   VALID_STALL_TYPES
 } from "@sonseo/core";
@@ -1584,9 +1593,32 @@ export function createWorkerApp(deps = {}) {
             patch.default_core_task_count = Number(parsed.data.default_core_task_count);
           }
           if (parsed.data.channel_prefs && typeof parsed.data.channel_prefs === "object") {
+            const existingPrefs = await store.getProactivePrefs({ ownerId });
+            const cur = existingPrefs?.channel_prefs && typeof existingPrefs.channel_prefs === "object" ? existingPrefs.channel_prefs : {};
+            const cp = parsed.data.channel_prefs;
             patch.channel_prefs = {
-              web: Boolean(parsed.data.channel_prefs.web),
-              telegram: Boolean(parsed.data.channel_prefs.telegram)
+              web: cp.web !== undefined ? Boolean(cp.web) : cur.web !== false,
+              telegram: cp.telegram !== undefined ? Boolean(cp.telegram) : cur.telegram !== false,
+              email_extraction_enabled:
+                cp.email_extraction_enabled !== undefined
+                  ? Boolean(cp.email_extraction_enabled)
+                  : Boolean(cur.email_extraction_enabled),
+              enabled_channels: Array.isArray(cp.enabled_channels)
+                ? cp.enabled_channels.map((c) => String(c).slice(0, 32)).slice(0, 5)
+                : Array.isArray(cur.enabled_channels)
+                  ? cur.enabled_channels
+                  : ["web"],
+              muted_types: Array.isArray(cp.muted_types)
+                ? cp.muted_types.map((t) => String(t).slice(0, 64)).slice(0, 20)
+                : Array.isArray(cur.muted_types)
+                  ? cur.muted_types
+                  : [],
+              paused_until_kst_date:
+                cp.paused_until_kst_date !== undefined
+                  ? cp.paused_until_kst_date
+                    ? String(cp.paused_until_kst_date).slice(0, 16)
+                    : null
+                  : cur.paused_until_kst_date || null
             };
           }
           const nowIso = new Date(nowFn()).toISOString();
@@ -1991,6 +2023,9 @@ export function createWorkerApp(deps = {}) {
         }
         if (hasSecretContent(currentActivity)) {
           return jsonResponse({ ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+        if (hasFormulaInjection(currentActivity)) {
+          return jsonResponse({ ok: false, code: "FORMULA_INJECTION_BLOCKED", request_id: requestId }, { status: 400, requestId });
         }
         const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
         const check = evaluateGoalCompassDrift({ currentActivity, activeGoals: goals });
@@ -3449,6 +3484,426 @@ export function createWorkerApp(deps = {}) {
             request_id: requestId
           },
           { status: aiRes.ok ? 200 : 429, requestId }
+        );
+      }
+
+      // =========================================================================
+      // Stage 2 S2-M4: Proactive Event Control & Call/Email Candidate Extraction
+      // =========================================================================
+
+      // S2-M4-01 & S2-M4-02: GET/POST /api/proactive/events
+      if (pathname === "/proactive/events" || pathname === "/api/proactive/events") {
+        const nowIso = new Date(nowFn()).toISOString();
+        const kstDate = isoToKstDate(nowIso);
+        const prefs = await store.getProactivePrefs({ ownerId });
+        const chPrefs = prefs?.channel_prefs && typeof prefs.channel_prefs === "object" ? prefs.channel_prefs : {};
+        const mergedPrefs = {
+          ...prefs,
+          enabled_channels: Array.isArray(chPrefs.enabled_channels) ? chPrefs.enabled_channels : ["web"],
+          muted_types: Array.isArray(chPrefs.muted_types) ? chPrefs.muted_types : [],
+          paused_until_kst_date: chPrefs.paused_until_kst_date || null
+        };
+
+        if (method === "GET") {
+          const rawDateFilter = url.searchParams.get("date");
+          if (rawDateFilter && !DATE_KST_REGEX.test(rawDateFilter)) {
+            return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+          }
+          const dateFilter = rawDateFilter || kstDate;
+          const events = await store.listProactiveEvents({ ownerId, kstDate: dateFilter });
+          const sentNonEssential = events.filter((e) => e.decision === "allow" && !e.is_essential).length;
+          return jsonResponse(
+            {
+              ok: true,
+              kst_date: dateFilter,
+              budget_used: sentNonEssential,
+              budget_cap: Number(prefs?.max_non_essential_per_day ?? 2),
+              events,
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        }
+
+        if (method === "POST") {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok) {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          // P0 [M-02]: Always use authoritative server clock (never trust client-supplied now_iso)
+          const evalNowIso = nowIso;
+          const evalKstDate = kstDate;
+          const todayEvents = await store.listProactiveEvents({ ownerId, kstDate: evalKstDate });
+          const sentNonEssential = todayEvents.filter((e) => e.decision === "allow" && !e.is_essential).length;
+          const existingDedupKeys = todayEvents.map((e) => e.dedup_key);
+
+          const evaluation = evaluateProactiveEvent({
+            event: parsed.data,
+            prefs: mergedPrefs,
+            sentTodayCount: sentNonEssential,
+            existingDedupKeys,
+            nowIso: evalNowIso
+          });
+
+          if (evaluation.decision === "blocked_secret" || evaluation.decision === "blocked_formula") {
+            await safeAudit(store, {
+              layer: "WORKER_SECURITY",
+              requestId,
+              action: "PROACTIVE_EVENT_BLOCKED",
+              decision: "DENY",
+              code: evaluation.reason_code
+            });
+            return jsonResponse({ ok: false, evaluation, request_id: requestId }, { status: 400, requestId });
+          }
+
+          if (evaluation.decision === "reject") {
+            return jsonResponse({ ok: false, evaluation, request_id: requestId }, { status: 400, requestId });
+          }
+
+          let saved = null;
+          if (evaluation.decision === "allow") {
+            saved = await store.saveProactiveEvent({
+              ownerId,
+              event: {
+                kst_date: evalKstDate,
+                event_type: parsed.data.event_type || "general_nudge",
+                channel: parsed.data.channel || "web",
+                dedup_key: evaluation.dedup_key,
+                is_essential: Boolean(parsed.data.is_essential),
+                decision: evaluation.decision,
+                reason_code: evaluation.reason_code,
+                title: parsed.data.title,
+                summary: parsed.data.summary || ""
+              },
+              nowIso: evalNowIso
+            });
+          }
+
+          return jsonResponse(
+            {
+              ok: true,
+              evaluation,
+              event: saved,
+              request_id: requestId
+            },
+            { status: evaluation.decision === "allow" ? 201 : 200, requestId }
+          );
+        }
+
+        return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      // S2-M4-02: POST /api/proactive/events/:id/action (snooze | dismiss | feedback)
+      const pevActionMatch = pathname.match(/^\/(?:api\/)?proactive\/events\/([^/]+)\/action$/);
+      if (pevActionMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        if (!/^pev_[A-Za-z0-9_-]{3,80}$/.test(pevActionMatch[1])) {
+          return jsonResponse({ ok: false, code: "INVALID_PROACTIVE_EVENT_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const action = String(parsed.data.action || "").trim();
+        if (!["snooze", "dismiss", "feedback"].includes(action)) {
+          return jsonResponse({ ok: false, code: "INVALID_PROACTIVE_ACTION", request_id: requestId }, { status: 400, requestId });
+        }
+        const res = await store.updateProactiveEventAction({
+          eventId: pevActionMatch[1],
+          ownerId,
+          action,
+          snoozedUntil: parsed.data.snoozed_until || null,
+          feedback: parsed.data.feedback || null,
+          nowIso: new Date(nowFn()).toISOString()
+        });
+        return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
+      }
+
+      // S2-M4-03: POST /api/proactive/extract/call (P0: source_access_approved required, zero external AI)
+      if (pathname === "/proactive/extract/call" || pathname === "/api/proactive/extract/call") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const kstDate = isoToKstDate(nowIso);
+        const extracted = extractCallTranscriptCandidates({
+          transcript: parsed.data.transcript,
+          callMeta: parsed.data.call_meta || {},
+          sourceAccessApproved: parsed.data.source_access_approved === true,
+          kstDate
+        });
+        if (!extracted.ok) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "CALL_EXTRACT_BLOCKED",
+            decision: "DENY",
+            code: extracted.code
+          });
+          const status = extracted.code === "SOURCE_ACCESS_NOT_APPROVED" ? 403 : 400;
+          return jsonResponse({ ...extracted, request_id: requestId }, { status, requestId });
+        }
+
+        const savedCandidates = [];
+        for (const c of extracted.candidates) {
+          const saved = await store.saveProactiveCandidate({ ownerId, candidate: c, nowIso });
+          savedCandidates.push(saved);
+        }
+        return jsonResponse(
+          {
+            ok: true,
+            code: extracted.code,
+            external_ai_sent: false,
+            auto_mutated: false,
+            raw_transcript_stored: false,
+            candidates: savedCandidates,
+            request_id: requestId
+          },
+          { status: 201, requestId }
+        );
+      }
+
+      // S2-M4-04: POST /api/proactive/extract/email (P0: email scope opt-in + source_access_approved, zero external AI)
+      if (pathname === "/proactive/extract/email" || pathname === "/api/proactive/extract/email") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const kstDate = isoToKstDate(nowIso);
+        const prefs = await store.getProactivePrefs({ ownerId });
+        const emailEnabled = Boolean(prefs?.channel_prefs?.email_extraction_enabled);
+
+        const extracted = extractEmailCandidates({
+          email: parsed.data.email || {},
+          emailExtractionEnabled: emailEnabled,
+          sourceAccessApproved: parsed.data.source_access_approved === true,
+          kstDate
+        });
+        if (!extracted.ok) {
+          await safeAudit(store, {
+            layer: "WORKER_SECURITY",
+            requestId,
+            action: "EMAIL_EXTRACT_BLOCKED",
+            decision: "DENY",
+            code: extracted.code
+          });
+          const status = extracted.code === "SECRET_OR_SENSITIVE_EMAIL_BLOCKED" ? 400 : 403;
+          return jsonResponse({ ...extracted, request_id: requestId }, { status, requestId });
+        }
+
+        const savedCandidates = [];
+        for (const c of extracted.candidates) {
+          const saved = await store.saveProactiveCandidate({ ownerId, candidate: c, nowIso });
+          savedCandidates.push(saved);
+        }
+        return jsonResponse(
+          {
+            ok: true,
+            code: extracted.code,
+            external_ai_sent: false,
+            auto_mutated: false,
+            raw_email_stored: false,
+            candidates: savedCandidates,
+            request_id: requestId
+          },
+          { status: 201, requestId }
+        );
+      }
+
+      // S2-M4-03/04: GET /api/proactive/candidates
+      if (pathname === "/proactive/candidates" || pathname === "/api/proactive/candidates") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const statusFilter = url.searchParams.get("status") || null;
+        const candidates = await store.listProactiveCandidates({ ownerId, reviewStatus: statusFilter });
+        return jsonResponse({ ok: true, candidates, request_id: requestId }, { status: 200, requestId });
+      }
+
+      // S2-M4-03/04: POST /api/proactive/candidates/:id/review (approve -> creates 1-time approval card, zero direct write)
+      const pcndReviewMatch = pathname.match(/^\/(?:api\/)?proactive\/candidates\/([^/]+)\/review$/);
+      if (pcndReviewMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        if (!/^pcnd_[A-Za-z0-9_-]{3,80}$/.test(pcndReviewMatch[1])) {
+          return jsonResponse({ ok: false, code: "INVALID_PROACTIVE_CANDIDATE_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const decision = String(parsed.data.decision || "").trim();
+        if (!["approve", "reject"].includes(decision)) {
+          return jsonResponse({ ok: false, code: "INVALID_REVIEW_DECISION", request_id: requestId }, { status: 400, requestId });
+        }
+        const nowMs = nowFn();
+        const nowIso = new Date(nowMs).toISOString();
+        const target = await store.getProactiveCandidate({ candidateId: pcndReviewMatch[1], ownerId });
+        if (!target) {
+          return jsonResponse({ ok: false, code: "PROACTIVE_CANDIDATE_NOT_FOUND", request_id: requestId }, { status: 404, requestId });
+        }
+        if (target.review_status !== "pending") {
+          return jsonResponse({ ok: false, code: "PROACTIVE_CANDIDATE_ALREADY_REVIEWED", request_id: requestId }, { status: 409, requestId });
+        }
+
+        let approvalCard = null;
+        if (decision === "approve") {
+          const actionType = target.candidate_type === "schedule_candidate" ? "calendar_create" : "task_create";
+          const expiresAtIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
+          const apprRes = await store.createApproval({
+            ownerId,
+            actionType,
+            payload: {
+              title: target.title,
+              summary: target.title,
+              due_date_kst: target.due_date_kst,
+              due_time_kst: target.due_time_kst,
+              source_kind: target.source_kind,
+              source_ref_id: target.source_ref_id
+            },
+            expiresAtIso,
+            nowIso
+          });
+          approvalCard = apprRes?.approval || null;
+        }
+
+        const res = await store.reviewProactiveCandidate({
+          candidateId: target.id,
+          ownerId,
+          reviewStatus: decision === "approve" ? "approved" : "rejected",
+          approvedApprovalId: approvalCard?.id || null,
+          nowIso
+        });
+        return jsonResponse(
+          {
+            ...res,
+            approval: approvalCard,
+            auto_mutated: false,
+            request_id: requestId
+          },
+          { status: res.status, requestId }
+        );
+      }
+
+      // =========================================================================
+      // Stage 2 S2-M5: Deterministic AI Router Policy, Combined Budget & Local Guard
+      // =========================================================================
+
+      // S2-M5-01 & S2-M5-02: POST /api/ai/route-preview (read-only simulation: zero budget deduction)
+      if (pathname === "/ai/route-preview" || pathname === "/api/ai/route-preview") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const kstMonth = isoToKstDate(nowIso).slice(0, 7);
+        const capCents = computeEffectiveMonthlyCapCents(Number(env.AI_MONTHLY_BUDGET_USD || 2) * 100);
+        const summary = await store.getAiRouterMonthlySummary({ ownerId, kstMonth });
+        const remainingBudgetCents =
+          parsed.data.simulate_unknown_budget === true ? null : Math.max(0, capCents - Number(summary.spent_cents || 0));
+
+        const killSwitch = String(env.EMERGENCY_KILL_SWITCH || "false").toLowerCase() === "true" || parsed.data.kill_switch === true;
+        const externalSendEnabled =
+          String(env.EXTERNAL_SEND_ENABLED || "false").toLowerCase() === "true" && parsed.data.external_send_enabled !== false;
+        const cloudConfigured =
+          isConfiguredValue(env.OPENAI_API_KEY) ||
+          isConfiguredValue(env.GEMINI_PAID_API_KEY) ||
+          parsed.data.cloud_provider_configured === true;
+
+        const payloadText = String(parsed.data.payload_text || "");
+        const clampedEstCost = Math.min(200, Math.max(0, Math.floor(Number(parsed.data.estimated_cost_cents ?? 1) || 0)));
+        const decision = routeAiTask({
+          taskType: parsed.data.task_type,
+          sensitivity: parsed.data.sensitivity || "non_sensitive",
+          containsPii: Boolean(parsed.data.contains_pii),
+          payloadText,
+          explicitCloudConsent: parsed.data.explicit_cloud_consent === true,
+          requestedProvider: parsed.data.requested_provider || "auto",
+          killSwitch,
+          externalSendEnabled,
+          cloudProviderConfigured: cloudConfigured,
+          localNode: parsed.data.local_node || { enabled: false, online: false },
+          remainingBudgetCents,
+          estimatedCostCents: clampedEstCost
+        });
+
+        const preDispatch = reverifyBeforeDispatch({
+          decision,
+          payloadText,
+          sensitivity: parsed.data.sensitivity || "non_sensitive",
+          containsPii: Boolean(parsed.data.contains_pii),
+          explicitCloudConsent: parsed.data.explicit_cloud_consent === true,
+          killSwitch,
+          remainingBudgetCents
+        });
+
+        const inputHash = (await sha256Hex(payloadText || String(parsed.data.task_type || ""))).slice(0, 12);
+        // [L-01]: Preview logs record estimated_cost_cents = 0 so previews never deplete actual monthly spend ledger
+        const logEntry = buildMinimalRouterLog({
+          decision: { ...decision, estimated_cost_cents: 0 },
+          inputHash12: inputHash,
+          nowIso
+        });
+        await store.recordAiRouterLog({ ownerId, kstMonth, logEntry });
+
+        return jsonResponse(
+          {
+            ok: true,
+            decision,
+            pre_dispatch_verification: preDispatch,
+            minimal_log: logEntry,
+            budget: {
+              cap_cents: capCents,
+              spent_cents: summary.spent_cents,
+              remaining_cents: remainingBudgetCents
+            },
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // S2-M5-02 & S2-M5-03: GET /api/ai/router/status
+      if (pathname === "/ai/router/status" || pathname === "/api/ai/router/status") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const kstMonth = isoToKstDate(nowIso).slice(0, 7);
+        const capCents = computeEffectiveMonthlyCapCents(Number(env.AI_MONTHLY_BUDGET_USD || 2) * 100);
+        const summary = await store.getAiRouterMonthlySummary({ ownerId, kstMonth, limit: 20 });
+        return jsonResponse(
+          {
+            ok: true,
+            kst_month: kstMonth,
+            cap_cents: capCents,
+            spent_cents: summary.spent_cents,
+            remaining_cents: Math.max(0, capCents - summary.spent_cents),
+            by_provider: summary.by_provider,
+            local_ai_policy: {
+              core_reasoning_substitution_allowed: false,
+              loopback_only_required: true,
+              external_egress_allowed: false,
+              direct_mutation_allowed: false
+            },
+            recent_logs: summary.recent_logs,
+            request_id: requestId
+          },
+          { status: 200, requestId }
         );
       }
 

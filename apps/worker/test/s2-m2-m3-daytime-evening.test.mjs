@@ -189,7 +189,7 @@ test("S2-M3: Evening Review (skip normal, unverified vs confirmed, pending memor
     )
   ).json();
   assert.equal(rev1.ok, true);
-  assert.equal(rev1.review.id, "drv_2026-12-11");
+  assert.match(rev1.review.id, /^drv_/);
   assert.equal(rev1.review.goodnight_mode, "deterministic_fallback");
   assert.equal(rev1.auto_rolled_over, false);
   assert.ok(rev1.saved_idea_memo?.id);
@@ -211,7 +211,7 @@ test("S2-M3: Evening Review (skip normal, unverified vs confirmed, pending memor
       env
     )
   ).json();
-  assert.equal(rev2.review.id, "drv_2026-12-11");
+  assert.equal(rev2.review.id, rev1.review.id);
   assert.equal(rev2.review.achievements_text, "S2-M1~M3 테스트 모두 통과");
 
   // 5. Next day (2026-12-12) GET /api/daily/today surfaces previous review as reference ONLY (auto_rolled_over: false)
