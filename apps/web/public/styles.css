@@ -2522,3 +2522,165 @@ textarea:focus {
 .optional-timer-details summary::-webkit-details-marker {
   display: none;
 }
+
+/* ==================== Stage 2 Daily Life Cycle Visual Cards ==================== */
+.s2-lifecycle-card {
+  gap: 12px;
+}
+.s2-subtab-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.s2-subtab {
+  padding: 7px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-sub);
+  color: var(--text-muted);
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.s2-subtab.active {
+  background: var(--accent-primary);
+  color: #ffffff;
+  border-color: var(--accent-primary);
+}
+.s2-subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.s2-launcher-box {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-default);
+  background: var(--bg-sub);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+.s2-meter-wrap,
+.s2-core-box {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-sub);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.s2-core-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+}
+.s2-meter {
+  height: 9px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  overflow: hidden;
+  display: flex;
+}
+.s2-meter-passed {
+  background: var(--border-default);
+  height: 100%;
+}
+.s2-meter-avail {
+  background: var(--accent-primary);
+  height: 100%;
+}
+.s2-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.s2-banner {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border-left: 3px solid var(--accent-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.s2-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+@media (max-width: 420px) {
+  .s2-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.s2-metric-tile {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+}
+.s2-lite-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-default);
+  background: var(--bg-surface);
+}
+.s2-seg-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.s2-seg-btn {
+  padding: 11px 10px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-default);
+  background: var(--bg-sub);
+  color: var(--text-primary);
+  font-family: var(--font-pixel);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.s2-seg-btn.active {
+  border-color: var(--accent-primary);
+  background: var(--bg-surface);
+  box-shadow: var(--focus-glow);
+}
+.s2-suggest-card {
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-secondary);
+  background: var(--bg-sub);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.s2-charge-link {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-default);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-pixel);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}

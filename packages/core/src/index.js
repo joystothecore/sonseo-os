@@ -31,3 +31,20 @@ export {
   buildDeterministicRecoveryGuidance,
   buildCloudRecoveryContextBlock
 } from "./recovery-dialogue.js";
+
+export {
+  hhmmToMinutes,
+  minutesToHhmm,
+  isoToKstMinutes,
+  isoToKstDate,
+  computeRemainingScheduleBudget,
+  buildDataFreshnessReport,
+  selectDeterministicCoreTask,
+  buildDeterministicMorningMotivation,
+  buildCloudMorningPrompt,
+  buildAdaptiveDayProposal,
+  evaluateGoalCompassDrift,
+  buildEveningComparison,
+  buildDeterministicGoodnightMessage,
+  buildCloudGoodnightPrompt
+} from "./daily-lifecycle.js";

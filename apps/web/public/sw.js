@@ -2,7 +2,7 @@
  * SONSEO OS PWA Service Worker (App Shell Only — Dust Mist v2)
  * Security invariant: NEVER caches /api/*, /chat, /briefing, /memory/*, or personal data.
  */
-const SHELL_CACHE = "sonseo-os-shell-v27";
+const SHELL_CACHE = "sonseo-os-shell-v28";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

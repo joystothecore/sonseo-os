@@ -682,6 +682,247 @@ export function createInMemoryOperationalStore() {
       return { ok: true, status: 200, code: "RECOVERY_FEEDBACK_SAVED", session: structuredClone(found) };
     },
 
+    async getProactivePrefs({ ownerId }) {
+      const stored = this._proactivePrefs?.get(ownerId);
+      if (stored) return structuredClone(stored);
+      return {
+        owner_id: ownerId,
+        morning_time_kst: "06:30",
+        evening_time_kst: "21:30",
+        dnd_start_kst: "22:30",
+        dnd_end_kst: "06:30",
+        max_non_essential_per_day: 2,
+        default_core_task_count: 1,
+        channel_prefs: { web: true, telegram: true },
+        paused_until: null,
+        updated_at: null
+      };
+    },
+
+    async upsertProactivePrefs({ ownerId, patch = {}, nowIso }) {
+      if (!this._proactivePrefs) this._proactivePrefs = new Map();
+      const cur = await this.getProactivePrefs({ ownerId });
+      const next = {
+        ...cur,
+        morning_time_kst: patch.morning_time_kst ?? cur.morning_time_kst,
+        evening_time_kst: patch.evening_time_kst ?? cur.evening_time_kst,
+        dnd_start_kst: patch.dnd_start_kst ?? cur.dnd_start_kst,
+        dnd_end_kst: patch.dnd_end_kst ?? cur.dnd_end_kst,
+        max_non_essential_per_day:
+          patch.max_non_essential_per_day !== undefined
+            ? Math.max(0, Math.min(10, Math.floor(Number(patch.max_non_essential_per_day))))
+            : cur.max_non_essential_per_day,
+        default_core_task_count:
+          patch.default_core_task_count !== undefined
+            ? Math.max(1, Math.min(5, Math.floor(Number(patch.default_core_task_count))))
+            : cur.default_core_task_count,
+        channel_prefs: patch.channel_prefs ? { ...cur.channel_prefs, ...patch.channel_prefs } : cur.channel_prefs,
+        paused_until: patch.paused_until !== undefined ? patch.paused_until : cur.paused_until,
+        updated_at: nowIso
+      };
+      this._proactivePrefs.set(ownerId, next);
+      return structuredClone(next);
+    },
+
+    async getDailyCycle({ ownerId, kstDate }) {
+      const key = `${ownerId}::${kstDate}`;
+      const found = this._dailyCycles?.get(key);
+      return found ? structuredClone(found) : null;
+    },
+
+    async upsertDailyCycle({ ownerId, kstDate, data = {}, nowIso }) {
+      if (!this._dailyCycles) this._dailyCycles = new Map();
+      const key = `${ownerId}::${kstDate}`;
+      const existing = this._dailyCycles.get(key);
+      const id = existing?.id || `dcy_${kstDate}`;
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_date: kstDate,
+        timezone: data.timezone || existing?.timezone || "Asia/Seoul",
+        morning_started_at: data.morning_started_at ?? existing?.morning_started_at ?? null,
+        is_late_start: data.is_late_start !== undefined ? Boolean(data.is_late_start) : Boolean(existing?.is_late_start),
+        energy_mode: ["normal", "low", "recovery"].includes(data.energy_mode)
+          ? data.energy_mode
+          : existing?.energy_mode || "normal",
+        available_minutes:
+          data.available_minutes !== undefined ? Number(data.available_minutes) : Number(existing?.available_minutes || 0),
+        conflicts: Array.isArray(data.conflicts) ? structuredClone(data.conflicts) : existing?.conflicts || [],
+        data_freshness:
+          data.data_freshness && typeof data.data_freshness === "object"
+            ? structuredClone(data.data_freshness)
+            : existing?.data_freshness || {},
+        morning_analysis_mode:
+          data.morning_analysis_mode === "cloud_ai"
+            ? "cloud_ai"
+            : data.morning_analysis_mode === "deterministic_fallback"
+              ? "deterministic_fallback"
+              : existing?.morning_analysis_mode || "deterministic_fallback",
+        morning_ai_calls:
+          data.morning_ai_calls !== undefined ? Number(data.morning_ai_calls) : Number(existing?.morning_ai_calls || 0),
+        morning_summary:
+          data.morning_summary !== undefined
+            ? String(data.morning_summary).slice(0, 1200)
+            : existing?.morning_summary || "",
+        motivation_note:
+          data.motivation_note !== undefined
+            ? String(data.motivation_note).slice(0, 800)
+            : existing?.motivation_note || "",
+        status: ["not_started", "started", "paused", "skipped"].includes(data.status)
+          ? data.status
+          : existing?.status || "not_started",
+        created_at: existing?.created_at || nowIso,
+        updated_at: nowIso
+      };
+      this._dailyCycles.set(key, row);
+      return structuredClone(row);
+    },
+
+    async listDailyCoreTasks({ ownerId, kstDate }) {
+      return structuredClone(
+        (this._dailyCoreTasks || []).filter((t) => t.owner_id === ownerId && t.kst_date === kstDate)
+      );
+    },
+
+    async saveDailyCoreTask({ ownerId, cycleId, kstDate, task = {}, nowIso }) {
+      if (!this._dailyCoreTasks) this._dailyCoreTasks = [];
+      const row = {
+        id: task.id || generateId("dct"),
+        cycle_id: cycleId,
+        owner_id: ownerId,
+        kst_date: kstDate,
+        source_kind: ["google_event", "google_task", "goal", "recovery_task", "new_candidate"].includes(task.source_kind)
+          ? task.source_kind
+          : "new_candidate",
+        source_ref_id: task.source_ref_id ? String(task.source_ref_id) : null,
+        title: String(task.title || "오늘의 핵심 행동").slice(0, 200),
+        selection_reason: String(task.selection_reason || "").slice(0, 400),
+        start_time_kst: String(task.start_time_kst || "").slice(0, 32),
+        estimated_minutes: Math.max(5, Math.min(480, Math.floor(Number(task.estimated_minutes) || 30))),
+        steps: Array.isArray(task.steps) ? structuredClone(task.steps) : [],
+        reduced_fallback:
+          task.reduced_fallback && typeof task.reduced_fallback === "object"
+            ? structuredClone(task.reduced_fallback)
+            : {},
+        done_criteria: String(task.done_criteria || "").slice(0, 300),
+        is_lite_mode: Boolean(task.is_lite_mode),
+        approval_status: ["candidate", "approved", "rejected", "deferred"].includes(task.approval_status)
+          ? task.approval_status
+          : "candidate",
+        execution_status: ["pending", "in_progress", "completed", "paused", "deferred"].includes(task.execution_status)
+          ? task.execution_status
+          : "pending",
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      this._dailyCoreTasks.push(row);
+      return structuredClone(row);
+    },
+
+    async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso }) {
+      const found = (this._dailyCoreTasks || []).find((t) => t.id === taskId);
+      if (!found) return { ok: false, status: 404, code: "CORE_TASK_NOT_FOUND", task: null };
+      if (found.owner_id !== ownerId) return { ok: false, status: 403, code: "CORE_TASK_FORBIDDEN", task: null };
+      if (patch.title !== undefined) found.title = String(patch.title).slice(0, 200);
+      if (patch.start_time_kst !== undefined) found.start_time_kst = String(patch.start_time_kst).slice(0, 32);
+      if (patch.estimated_minutes !== undefined) {
+        found.estimated_minutes = Math.max(5, Math.min(480, Math.floor(Number(patch.estimated_minutes) || 30)));
+      }
+      if (Array.isArray(patch.steps)) found.steps = structuredClone(patch.steps);
+      if (patch.done_criteria !== undefined) found.done_criteria = String(patch.done_criteria).slice(0, 300);
+      if (patch.is_lite_mode !== undefined) found.is_lite_mode = Boolean(patch.is_lite_mode);
+      if (["candidate", "approved", "rejected", "deferred"].includes(patch.approval_status)) {
+        found.approval_status = patch.approval_status;
+      }
+      if (["pending", "in_progress", "completed", "paused", "deferred"].includes(patch.execution_status)) {
+        found.execution_status = patch.execution_status;
+      }
+      found.updated_at = nowIso;
+      return { ok: true, status: 200, code: "CORE_TASK_UPDATED", task: structuredClone(found) };
+    },
+
+    async listRecentDailyCycles({ ownerId, limit = 7 }) {
+      const clamped = Math.min(Math.max(1, Number(limit) || 7), 30);
+      const list = [];
+      for (const row of (this._dailyCycles || new Map()).values()) {
+        if (row.owner_id === ownerId) list.push(structuredClone(row));
+      }
+      return list.sort((a, b) => b.kst_date.localeCompare(a.kst_date)).slice(0, clamped);
+    },
+
+    async getDailyReview({ ownerId, kstDate }) {
+      const key = `${ownerId}::${kstDate}`;
+      const found = this._dailyReviews?.get(key);
+      return found ? structuredClone(found) : null;
+    },
+
+    async getLatestDailyReviewBefore({ ownerId, beforeKstDate }) {
+      const list = [];
+      for (const row of (this._dailyReviews || new Map()).values()) {
+        if (row.owner_id === ownerId && row.kst_date < beforeKstDate) list.push(row);
+      }
+      list.sort((a, b) => b.kst_date.localeCompare(a.kst_date));
+      return list[0] ? structuredClone(list[0]) : null;
+    },
+
+    async upsertDailyReview({ ownerId, kstDate, data = {}, nowIso }) {
+      if (!this._dailyReviews) this._dailyReviews = new Map();
+      const key = `${ownerId}::${kstDate}`;
+      const existing = this._dailyReviews.get(key);
+      const id = existing?.id || `drv_${kstDate}`;
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_date: kstDate,
+        status: ["completed", "skipped", "snoozed"].includes(data.status)
+          ? data.status
+          : existing?.status || "completed",
+        confirmed_outcomes: Array.isArray(data.confirmed_outcomes)
+          ? structuredClone(data.confirmed_outcomes)
+          : existing?.confirmed_outcomes || [],
+        achievements_text:
+          data.achievements_text !== undefined
+            ? String(data.achievements_text).slice(0, 800)
+            : existing?.achievements_text || "",
+        difficulties_text:
+          data.difficulties_text !== undefined
+            ? String(data.difficulties_text).slice(0, 800)
+            : existing?.difficulties_text || "",
+        helpful_methods_text:
+          data.helpful_methods_text !== undefined
+            ? String(data.helpful_methods_text).slice(0, 800)
+            : existing?.helpful_methods_text || "",
+        incomplete_reason:
+          data.incomplete_reason !== undefined
+            ? String(data.incomplete_reason).slice(0, 400)
+            : existing?.incomplete_reason || "",
+        next_day_handoff_note:
+          data.next_day_handoff_note !== undefined
+            ? String(data.next_day_handoff_note).slice(0, 600)
+            : existing?.next_day_handoff_note || "",
+        linked_memo_ids: Array.isArray(data.linked_memo_ids)
+          ? [...new Set([...(existing?.linked_memo_ids || []), ...data.linked_memo_ids.map(String)])]
+          : existing?.linked_memo_ids || [],
+        created_candidate_ids: Array.isArray(data.created_candidate_ids)
+          ? [...new Set([...(existing?.created_candidate_ids || []), ...data.created_candidate_ids.map(String)])]
+          : existing?.created_candidate_ids || [],
+        goodnight_mode:
+          data.goodnight_mode === "cloud_ai"
+            ? "cloud_ai"
+            : data.goodnight_mode === "deterministic_fallback"
+              ? "deterministic_fallback"
+              : existing?.goodnight_mode || "deterministic_fallback",
+        goodnight_message:
+          data.goodnight_message !== undefined
+            ? String(data.goodnight_message).slice(0, 800)
+            : existing?.goodnight_message || "",
+        created_at: existing?.created_at || nowIso,
+        updated_at: nowIso
+      };
+      this._dailyReviews.set(key, row);
+      return structuredClone(row);
+    },
+
     getAuditLogs() {
       return auditLogs.map((a) => ({ ...a }));
     }
@@ -1834,6 +2075,526 @@ export function createD1OperationalStore(db) {
           updated_at: nowIso
         }
       };
+    },
+
+    async getProactivePrefs({ ownerId }) {
+      const row = await db
+        .prepare("SELECT * FROM proactive_prefs WHERE owner_id = ?")
+        .bind(ownerId)
+        .first();
+      if (!row) {
+        return {
+          owner_id: ownerId,
+          morning_time_kst: "06:30",
+          evening_time_kst: "21:30",
+          dnd_start_kst: "22:30",
+          dnd_end_kst: "06:30",
+          max_non_essential_per_day: 2,
+          default_core_task_count: 1,
+          channel_prefs: { web: true, telegram: true },
+          paused_until: null,
+          updated_at: null
+        };
+      }
+      return {
+        owner_id: row.owner_id,
+        morning_time_kst: row.morning_time_kst,
+        evening_time_kst: row.evening_time_kst,
+        dnd_start_kst: row.dnd_start_kst,
+        dnd_end_kst: row.dnd_end_kst,
+        max_non_essential_per_day: Number(row.max_non_essential_per_day),
+        default_core_task_count: Number(row.default_core_task_count),
+        channel_prefs: safeParseJson(row.channel_prefs_json, { web: true, telegram: true }),
+        paused_until: row.paused_until || null,
+        updated_at: row.updated_at
+      };
+    },
+
+    async upsertProactivePrefs({ ownerId, patch = {}, nowIso }) {
+      const cur = await this.getProactivePrefs({ ownerId });
+      const next = {
+        ...cur,
+        morning_time_kst: patch.morning_time_kst ?? cur.morning_time_kst,
+        evening_time_kst: patch.evening_time_kst ?? cur.evening_time_kst,
+        dnd_start_kst: patch.dnd_start_kst ?? cur.dnd_start_kst,
+        dnd_end_kst: patch.dnd_end_kst ?? cur.dnd_end_kst,
+        max_non_essential_per_day:
+          patch.max_non_essential_per_day !== undefined
+            ? Math.max(0, Math.min(10, Math.floor(Number(patch.max_non_essential_per_day))))
+            : cur.max_non_essential_per_day,
+        default_core_task_count:
+          patch.default_core_task_count !== undefined
+            ? Math.max(1, Math.min(5, Math.floor(Number(patch.default_core_task_count))))
+            : cur.default_core_task_count,
+        channel_prefs: patch.channel_prefs ? { ...cur.channel_prefs, ...patch.channel_prefs } : cur.channel_prefs,
+        paused_until: patch.paused_until !== undefined ? patch.paused_until : cur.paused_until,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `INSERT INTO proactive_prefs (
+            owner_id, morning_time_kst, evening_time_kst, dnd_start_kst, dnd_end_kst,
+            max_non_essential_per_day, default_core_task_count, channel_prefs_json, paused_until, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(owner_id) DO UPDATE SET
+            morning_time_kst = excluded.morning_time_kst,
+            evening_time_kst = excluded.evening_time_kst,
+            dnd_start_kst = excluded.dnd_start_kst,
+            dnd_end_kst = excluded.dnd_end_kst,
+            max_non_essential_per_day = excluded.max_non_essential_per_day,
+            default_core_task_count = excluded.default_core_task_count,
+            channel_prefs_json = excluded.channel_prefs_json,
+            paused_until = excluded.paused_until,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          ownerId,
+          next.morning_time_kst,
+          next.evening_time_kst,
+          next.dnd_start_kst,
+          next.dnd_end_kst,
+          next.max_non_essential_per_day,
+          next.default_core_task_count,
+          JSON.stringify(next.channel_prefs),
+          next.paused_until,
+          nowIso
+        )
+        .run();
+      return next;
+    },
+
+    async getDailyCycle({ ownerId, kstDate }) {
+      const row = await db
+        .prepare("SELECT * FROM daily_cycles WHERE owner_id = ? AND kst_date = ?")
+        .bind(ownerId, kstDate)
+        .first();
+      if (!row) return null;
+      return {
+        id: row.id,
+        owner_id: row.owner_id,
+        kst_date: row.kst_date,
+        timezone: row.timezone,
+        morning_started_at: row.morning_started_at,
+        is_late_start: Boolean(row.is_late_start),
+        energy_mode: row.energy_mode,
+        available_minutes: Number(row.available_minutes || 0),
+        conflicts: safeParseJson(row.conflicts_json, []),
+        data_freshness: safeParseJson(row.data_freshness_json, {}),
+        morning_analysis_mode: row.morning_analysis_mode,
+        morning_ai_calls: Number(row.morning_ai_calls || 0),
+        morning_summary: row.morning_summary || "",
+        motivation_note: row.motivation_note || "",
+        status: row.status,
+        created_at: row.created_at,
+        updated_at: row.updated_at
+      };
+    },
+
+    async upsertDailyCycle({ ownerId, kstDate, data = {}, nowIso }) {
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      const id = existing?.id || `dcy_${kstDate}`;
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_date: kstDate,
+        timezone: data.timezone || existing?.timezone || "Asia/Seoul",
+        morning_started_at: data.morning_started_at ?? existing?.morning_started_at ?? null,
+        is_late_start: data.is_late_start !== undefined ? Boolean(data.is_late_start) : Boolean(existing?.is_late_start),
+        energy_mode: ["normal", "low", "recovery"].includes(data.energy_mode)
+          ? data.energy_mode
+          : existing?.energy_mode || "normal",
+        available_minutes:
+          data.available_minutes !== undefined ? Number(data.available_minutes) : Number(existing?.available_minutes || 0),
+        conflicts: Array.isArray(data.conflicts) ? data.conflicts : existing?.conflicts || [],
+        data_freshness:
+          data.data_freshness && typeof data.data_freshness === "object"
+            ? data.data_freshness
+            : existing?.data_freshness || {},
+        morning_analysis_mode:
+          data.morning_analysis_mode === "cloud_ai"
+            ? "cloud_ai"
+            : data.morning_analysis_mode === "deterministic_fallback"
+              ? "deterministic_fallback"
+              : existing?.morning_analysis_mode || "deterministic_fallback",
+        morning_ai_calls:
+          data.morning_ai_calls !== undefined ? Number(data.morning_ai_calls) : Number(existing?.morning_ai_calls || 0),
+        morning_summary:
+          data.morning_summary !== undefined
+            ? String(data.morning_summary).slice(0, 1200)
+            : existing?.morning_summary || "",
+        motivation_note:
+          data.motivation_note !== undefined
+            ? String(data.motivation_note).slice(0, 800)
+            : existing?.motivation_note || "",
+        status: ["not_started", "started", "paused", "skipped"].includes(data.status)
+          ? data.status
+          : existing?.status || "not_started",
+        created_at: existing?.created_at || nowIso,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `INSERT INTO daily_cycles (
+            id, owner_id, kst_date, timezone, morning_started_at, is_late_start,
+            energy_mode, available_minutes, conflicts_json, data_freshness_json,
+            morning_analysis_mode, morning_ai_calls, morning_summary, motivation_note,
+            status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(owner_id, kst_date) DO UPDATE SET
+            morning_started_at = excluded.morning_started_at,
+            is_late_start = excluded.is_late_start,
+            energy_mode = excluded.energy_mode,
+            available_minutes = excluded.available_minutes,
+            conflicts_json = excluded.conflicts_json,
+            data_freshness_json = excluded.data_freshness_json,
+            morning_analysis_mode = excluded.morning_analysis_mode,
+            morning_ai_calls = excluded.morning_ai_calls,
+            morning_summary = excluded.morning_summary,
+            motivation_note = excluded.motivation_note,
+            status = excluded.status,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          row.id,
+          row.owner_id,
+          row.kst_date,
+          row.timezone,
+          row.morning_started_at,
+          row.is_late_start ? 1 : 0,
+          row.energy_mode,
+          row.available_minutes,
+          JSON.stringify(row.conflicts),
+          JSON.stringify(row.data_freshness),
+          row.morning_analysis_mode,
+          row.morning_ai_calls,
+          row.morning_summary,
+          row.motivation_note,
+          row.status,
+          row.created_at,
+          row.updated_at
+        )
+        .run();
+      return row;
+    },
+
+    async listDailyCoreTasks({ ownerId, kstDate }) {
+      const res = await db
+        .prepare("SELECT * FROM daily_core_tasks WHERE owner_id = ? AND kst_date = ? ORDER BY created_at ASC")
+        .bind(ownerId, kstDate)
+        .all();
+      return (res?.results || []).map((row) => ({
+        id: row.id,
+        cycle_id: row.cycle_id,
+        owner_id: row.owner_id,
+        kst_date: row.kst_date,
+        source_kind: row.source_kind,
+        source_ref_id: row.source_ref_id,
+        title: row.title,
+        selection_reason: row.selection_reason,
+        start_time_kst: row.start_time_kst,
+        estimated_minutes: Number(row.estimated_minutes || 30),
+        steps: safeParseJson(row.steps_json, []),
+        reduced_fallback: safeParseJson(row.reduced_fallback_json, {}),
+        done_criteria: row.done_criteria,
+        is_lite_mode: Boolean(row.is_lite_mode),
+        approval_status: row.approval_status,
+        execution_status: row.execution_status,
+        created_at: row.created_at,
+        updated_at: row.updated_at
+      }));
+    },
+
+    async saveDailyCoreTask({ ownerId, cycleId, kstDate, task = {}, nowIso }) {
+      const id = task.id || generateId("dct");
+      const row = {
+        id,
+        cycle_id: cycleId,
+        owner_id: ownerId,
+        kst_date: kstDate,
+        source_kind: ["google_event", "google_task", "goal", "recovery_task", "new_candidate"].includes(task.source_kind)
+          ? task.source_kind
+          : "new_candidate",
+        source_ref_id: task.source_ref_id ? String(task.source_ref_id) : null,
+        title: String(task.title || "오늘의 핵심 행동").slice(0, 200),
+        selection_reason: String(task.selection_reason || "").slice(0, 400),
+        start_time_kst: String(task.start_time_kst || "").slice(0, 32),
+        estimated_minutes: Math.max(5, Math.min(480, Math.floor(Number(task.estimated_minutes) || 30))),
+        steps: Array.isArray(task.steps) ? task.steps : [],
+        reduced_fallback:
+          task.reduced_fallback && typeof task.reduced_fallback === "object" ? task.reduced_fallback : {},
+        done_criteria: String(task.done_criteria || "").slice(0, 300),
+        is_lite_mode: Boolean(task.is_lite_mode),
+        approval_status: ["candidate", "approved", "rejected", "deferred"].includes(task.approval_status)
+          ? task.approval_status
+          : "candidate",
+        execution_status: ["pending", "in_progress", "completed", "paused", "deferred"].includes(task.execution_status)
+          ? task.execution_status
+          : "pending",
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `INSERT INTO daily_core_tasks (
+            id, cycle_id, owner_id, kst_date, source_kind, source_ref_id, title,
+            selection_reason, start_time_kst, estimated_minutes, steps_json,
+            reduced_fallback_json, done_criteria, is_lite_mode, approval_status,
+            execution_status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          row.id,
+          row.cycle_id,
+          row.owner_id,
+          row.kst_date,
+          row.source_kind,
+          row.source_ref_id,
+          row.title,
+          row.selection_reason,
+          row.start_time_kst,
+          row.estimated_minutes,
+          JSON.stringify(row.steps),
+          JSON.stringify(row.reduced_fallback),
+          row.done_criteria,
+          row.is_lite_mode ? 1 : 0,
+          row.approval_status,
+          row.execution_status,
+          row.created_at,
+          row.updated_at
+        )
+        .run();
+      return row;
+    },
+
+    async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso }) {
+      const row = await db.prepare("SELECT * FROM daily_core_tasks WHERE id = ?").bind(taskId).first();
+      if (!row) return { ok: false, status: 404, code: "CORE_TASK_NOT_FOUND", task: null };
+      if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "CORE_TASK_FORBIDDEN", task: null };
+      const next = {
+        id: row.id,
+        cycle_id: row.cycle_id,
+        owner_id: row.owner_id,
+        kst_date: row.kst_date,
+        source_kind: row.source_kind,
+        source_ref_id: row.source_ref_id,
+        title: patch.title !== undefined ? String(patch.title).slice(0, 200) : row.title,
+        selection_reason: row.selection_reason,
+        start_time_kst: patch.start_time_kst !== undefined ? String(patch.start_time_kst).slice(0, 32) : row.start_time_kst,
+        estimated_minutes:
+          patch.estimated_minutes !== undefined
+            ? Math.max(5, Math.min(480, Math.floor(Number(patch.estimated_minutes) || 30)))
+            : Number(row.estimated_minutes || 30),
+        steps: Array.isArray(patch.steps) ? patch.steps : safeParseJson(row.steps_json, []),
+        reduced_fallback: safeParseJson(row.reduced_fallback_json, {}),
+        done_criteria: patch.done_criteria !== undefined ? String(patch.done_criteria).slice(0, 300) : row.done_criteria,
+        is_lite_mode: patch.is_lite_mode !== undefined ? Boolean(patch.is_lite_mode) : Boolean(row.is_lite_mode),
+        approval_status: ["candidate", "approved", "rejected", "deferred"].includes(patch.approval_status)
+          ? patch.approval_status
+          : row.approval_status,
+        execution_status: ["pending", "in_progress", "completed", "paused", "deferred"].includes(patch.execution_status)
+          ? patch.execution_status
+          : row.execution_status,
+        created_at: row.created_at,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `UPDATE daily_core_tasks SET
+            title = ?, start_time_kst = ?, estimated_minutes = ?, steps_json = ?,
+            done_criteria = ?, is_lite_mode = ?, approval_status = ?, execution_status = ?, updated_at = ?
+           WHERE id = ? AND owner_id = ?`
+        )
+        .bind(
+          next.title,
+          next.start_time_kst,
+          next.estimated_minutes,
+          JSON.stringify(next.steps),
+          next.done_criteria,
+          next.is_lite_mode ? 1 : 0,
+          next.approval_status,
+          next.execution_status,
+          nowIso,
+          taskId,
+          ownerId
+        )
+        .run();
+      return { ok: true, status: 200, code: "CORE_TASK_UPDATED", task: next };
+    },
+
+    async listRecentDailyCycles({ ownerId, limit = 7 }) {
+      const clamped = Math.min(Math.max(1, Number(limit) || 7), 30);
+      const res = await db
+        .prepare("SELECT * FROM daily_cycles WHERE owner_id = ? ORDER BY kst_date DESC LIMIT ?")
+        .bind(ownerId, clamped)
+        .all();
+      return (res?.results || []).map((row) => ({
+        id: row.id,
+        owner_id: row.owner_id,
+        kst_date: row.kst_date,
+        timezone: row.timezone,
+        morning_started_at: row.morning_started_at,
+        is_late_start: Boolean(row.is_late_start),
+        energy_mode: row.energy_mode,
+        available_minutes: Number(row.available_minutes || 0),
+        conflicts: safeParseJson(row.conflicts_json, []),
+        data_freshness: safeParseJson(row.data_freshness_json, {}),
+        morning_analysis_mode: row.morning_analysis_mode,
+        morning_ai_calls: Number(row.morning_ai_calls || 0),
+        morning_summary: row.morning_summary || "",
+        motivation_note: row.motivation_note || "",
+        status: row.status,
+        created_at: row.created_at,
+        updated_at: row.updated_at
+      }));
+    },
+
+    async getDailyReview({ ownerId, kstDate }) {
+      const row = await db
+        .prepare("SELECT * FROM daily_reviews WHERE owner_id = ? AND kst_date = ?")
+        .bind(ownerId, kstDate)
+        .first();
+      if (!row) return null;
+      return {
+        id: row.id,
+        owner_id: row.owner_id,
+        kst_date: row.kst_date,
+        status: row.status,
+        confirmed_outcomes: safeParseJson(row.confirmed_outcomes_json, []),
+        achievements_text: row.achievements_text || "",
+        difficulties_text: row.difficulties_text || "",
+        helpful_methods_text: row.helpful_methods_text || "",
+        incomplete_reason: row.incomplete_reason || "",
+        next_day_handoff_note: row.next_day_handoff_note || "",
+        linked_memo_ids: safeParseJson(row.linked_memo_ids_json, []),
+        created_candidate_ids: safeParseJson(row.created_candidate_ids_json, []),
+        goodnight_mode: row.goodnight_mode || "deterministic_fallback",
+        goodnight_message: row.goodnight_message || "",
+        created_at: row.created_at,
+        updated_at: row.updated_at
+      };
+    },
+
+    async getLatestDailyReviewBefore({ ownerId, beforeKstDate }) {
+      const row = await db
+        .prepare("SELECT * FROM daily_reviews WHERE owner_id = ? AND kst_date < ? ORDER BY kst_date DESC LIMIT 1")
+        .bind(ownerId, beforeKstDate)
+        .first();
+      if (!row) return null;
+      return {
+        id: row.id,
+        owner_id: row.owner_id,
+        kst_date: row.kst_date,
+        status: row.status,
+        confirmed_outcomes: safeParseJson(row.confirmed_outcomes_json, []),
+        achievements_text: row.achievements_text || "",
+        difficulties_text: row.difficulties_text || "",
+        helpful_methods_text: row.helpful_methods_text || "",
+        incomplete_reason: row.incomplete_reason || "",
+        next_day_handoff_note: row.next_day_handoff_note || "",
+        linked_memo_ids: safeParseJson(row.linked_memo_ids_json, []),
+        created_candidate_ids: safeParseJson(row.created_candidate_ids_json, []),
+        goodnight_mode: row.goodnight_mode || "deterministic_fallback",
+        goodnight_message: row.goodnight_message || "",
+        created_at: row.created_at,
+        updated_at: row.updated_at
+      };
+    },
+
+    async upsertDailyReview({ ownerId, kstDate, data = {}, nowIso }) {
+      const existing = await this.getDailyReview({ ownerId, kstDate });
+      const id = existing?.id || `drv_${kstDate}`;
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_date: kstDate,
+        status: ["completed", "skipped", "snoozed"].includes(data.status)
+          ? data.status
+          : existing?.status || "completed",
+        confirmed_outcomes: Array.isArray(data.confirmed_outcomes)
+          ? data.confirmed_outcomes
+          : existing?.confirmed_outcomes || [],
+        achievements_text:
+          data.achievements_text !== undefined
+            ? String(data.achievements_text).slice(0, 800)
+            : existing?.achievements_text || "",
+        difficulties_text:
+          data.difficulties_text !== undefined
+            ? String(data.difficulties_text).slice(0, 800)
+            : existing?.difficulties_text || "",
+        helpful_methods_text:
+          data.helpful_methods_text !== undefined
+            ? String(data.helpful_methods_text).slice(0, 800)
+            : existing?.helpful_methods_text || "",
+        incomplete_reason:
+          data.incomplete_reason !== undefined
+            ? String(data.incomplete_reason).slice(0, 400)
+            : existing?.incomplete_reason || "",
+        next_day_handoff_note:
+          data.next_day_handoff_note !== undefined
+            ? String(data.next_day_handoff_note).slice(0, 600)
+            : existing?.next_day_handoff_note || "",
+        linked_memo_ids: Array.isArray(data.linked_memo_ids)
+          ? [...new Set([...(existing?.linked_memo_ids || []), ...data.linked_memo_ids.map(String)])]
+          : existing?.linked_memo_ids || [],
+        created_candidate_ids: Array.isArray(data.created_candidate_ids)
+          ? [...new Set([...(existing?.created_candidate_ids || []), ...data.created_candidate_ids.map(String)])]
+          : existing?.created_candidate_ids || [],
+        goodnight_mode:
+          data.goodnight_mode === "cloud_ai"
+            ? "cloud_ai"
+            : data.goodnight_mode === "deterministic_fallback"
+              ? "deterministic_fallback"
+              : existing?.goodnight_mode || "deterministic_fallback",
+        goodnight_message:
+          data.goodnight_message !== undefined
+            ? String(data.goodnight_message).slice(0, 800)
+            : existing?.goodnight_message || "",
+        created_at: existing?.created_at || nowIso,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `INSERT INTO daily_reviews (
+            id, owner_id, kst_date, status, confirmed_outcomes_json,
+            achievements_text, difficulties_text, helpful_methods_text,
+            incomplete_reason, next_day_handoff_note, linked_memo_ids_json,
+            created_candidate_ids_json, goodnight_mode, goodnight_message,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(owner_id, kst_date) DO UPDATE SET
+            status = excluded.status,
+            confirmed_outcomes_json = excluded.confirmed_outcomes_json,
+            achievements_text = excluded.achievements_text,
+            difficulties_text = excluded.difficulties_text,
+            helpful_methods_text = excluded.helpful_methods_text,
+            incomplete_reason = excluded.incomplete_reason,
+            next_day_handoff_note = excluded.next_day_handoff_note,
+            linked_memo_ids_json = excluded.linked_memo_ids_json,
+            created_candidate_ids_json = excluded.created_candidate_ids_json,
+            goodnight_mode = excluded.goodnight_mode,
+            goodnight_message = excluded.goodnight_message,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          row.id,
+          row.owner_id,
+          row.kst_date,
+          row.status,
+          JSON.stringify(row.confirmed_outcomes),
+          row.achievements_text,
+          row.difficulties_text,
+          row.helpful_methods_text,
+          row.incomplete_reason,
+          row.next_day_handoff_note,
+          JSON.stringify(row.linked_memo_ids),
+          JSON.stringify(row.created_candidate_ids),
+          row.goodnight_mode,
+          row.goodnight_message,
+          row.created_at,
+          row.updated_at
+        )
+        .run();
+      return row;
     },
 
     async recordAudit({ layer, requestId, action, decision, code, queryHash = null, nowIso }) {

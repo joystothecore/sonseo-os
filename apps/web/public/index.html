@@ -106,6 +106,178 @@
             <p id="heroGoal" class="hero-desc">오전엔 가볍게 점검하고, 집중 블록에 에너지를 모아보세요. 30분 전에 먼저 체크인해 드릴게요.</p>
           </article>
 
+          <!-- Stage 2: Daily Life Cycle Visual Panel (Approved S2-M0 v3 + Option A) -->
+          <section id="s2DailyLifecycleCard" class="card s2-lifecycle-card" aria-label="Daily Life Cycle">
+            <div class="card-head">
+              <div>
+                <div class="micro-label">DAILY LIFE CYCLE · Stage 2</div>
+                <h3 id="s2PanelHeading" style="margin:3px 0 0;font-size:15px;">☀️ 오늘 하루 시작</h3>
+              </div>
+              <span id="s2LifecycleModePill" class="pill">06:30 기준</span>
+            </div>
+
+            <div id="s2SubTabs" class="s2-subtab-row" role="tablist" aria-label="하루 운영 단계">
+              <button type="button" class="s2-subtab active" data-s2-tab="morning" role="tab" aria-selected="true">☀️ 아침 시작</button>
+              <button type="button" class="s2-subtab" data-s2-tab="daytime" role="tab" aria-selected="false">⚡ 일상 지원</button>
+              <button type="button" class="s2-subtab" data-s2-tab="evening" role="tab" aria-selected="false">🌙 저녁 마무리</button>
+              <button type="button" class="s2-subtab" data-s2-tab="prefs" role="tab" aria-selected="false">🔔 알림·DND</button>
+            </div>
+
+            <!-- 1. 아침 시작 (Morning Start & Core Task) -->
+            <div id="s2PanelMorning" class="s2-subpanel">
+              <div id="s2PrevRefBanner" class="s2-banner hidden"></div>
+
+              <div id="s2BeforeStartBox" class="s2-launcher-box">
+                <div class="micro-label" id="s2LauncherBench">정시 알림 06:30 KST · 클릭 시각 기점 자동 계산</div>
+                <p class="body-muted" style="margin:0;">정시가 지났더라도 괜찮아요. 버튼을 누르는 지금 이 순간을 기점으로 남은 시간과 핵심 행동 1개를 정리합니다.</p>
+                <div class="btn-row" style="justify-content:center;flex-wrap:wrap;">
+                  <button id="btnS2StartMorning" class="btn primary" type="button">☀️ 지금 시각 기점으로 오늘 하루 시작!</button>
+                  <button id="btnS2StartMorningFallback" class="btn outline sm" type="button">🛡 ₩0 규칙으로 바로 시작</button>
+                </div>
+              </div>
+
+              <div id="s2AfterStartBox" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+                <div class="s2-meter-wrap">
+                  <div class="card-head">
+                    <strong id="s2StartedAtLabel" style="font-size:13px;">☀️ 오늘 시작됨</strong>
+                    <span id="s2RemainTimeLabel" class="pill ok">남은 가용 시간</span>
+                  </div>
+                  <div class="s2-meter"><div id="s2MeterPassed" class="s2-meter-passed" style="width:0%"></div><div id="s2MeterAvail" class="s2-meter-avail" style="width:100%"></div></div>
+                  <div class="s2-chips-row" id="s2MorningChips"></div>
+                </div>
+
+                <div class="s2-core-box">
+                  <div class="card-head">
+                    <span class="micro-label accent-rose-text">🎯 TODAY'S CORE TASK · 핵심 1개</span>
+                    <span id="s2CoreSourceBadge" class="pill">원본 참조</span>
+                  </div>
+                  <h4 id="s2CoreTitle" class="s2-core-title">오늘의 핵심 행동</h4>
+                  <div id="s2CoreWhyBanner" class="s2-banner"></div>
+
+                  <div class="s2-metrics-grid">
+                    <div class="s2-metric-tile">
+                      <span class="micro-label">⏰ 추천 시간</span>
+                      <strong id="s2CoreSlot">-</strong>
+                    </div>
+                    <div class="s2-metric-tile">
+                      <span class="micro-label">⏳ 예상 소요</span>
+                      <strong id="s2CoreDur">-</strong>
+                    </div>
+                    <div class="s2-metric-tile">
+                      <span class="micro-label">🏁 완료 기준</span>
+                      <strong id="s2CoreDone">-</strong>
+                    </div>
+                  </div>
+
+                  <div id="s2CoreStepsList" class="stack-list"></div>
+
+                  <div class="s2-lite-box" id="s2LiteBox">
+                    <div>
+                      <strong style="font-size:12px;">🪶 지금 조금 버겁다면?</strong>
+                      <p class="body-muted" style="margin:2px 0 0;font-size:11.5px;">10분 초경량 스텝 1개로 바로 축소합니다</p>
+                    </div>
+                    <button id="btnS2ReduceCore" class="btn outline sm" type="button">10분 버전 켜기</button>
+                  </div>
+
+                  <div class="btn-row" style="flex-wrap:wrap;">
+                    <button id="btnS2ApproveCore" class="btn primary sm" type="button">✓ 이 핵심 행동으로 시작 (승인)</button>
+                    <button id="btnS2DeferCore" class="btn outline sm" type="button">⏸ 오늘은 보류</button>
+                  </div>
+                </div>
+
+                <div id="s2MotivationStrip" class="recovery-guidance-box"></div>
+              </div>
+            </div>
+
+            <!-- 2. 일상 지원 (Daytime Support · Option A 2-Stage Adaptive Day · Goal Compass) -->
+            <div id="s2PanelDaytime" class="s2-subpanel hidden">
+              <div id="s2ChargeSuggestCard" class="s2-suggest-card hidden">
+                <div class="card-head">
+                  <strong style="font-size:12.5px;">🔋 오늘은 충전 데이 어떠세요?</strong>
+                  <span class="pill">내 선택 기록 기반</span>
+                </div>
+                <p class="body-muted" style="margin:0;">최근 3일 중 2일 이상 ‘가볍게 가기’를 선택하셨어요. 무리하지 않고 내일의 페이스를 지키는 것도 전략이에요.</p>
+                <div class="btn-row">
+                  <button id="btnS2AcceptCharge" class="btn secondary sm" type="button">🔋 충전 데이로 정비</button>
+                  <button id="btnS2DismissCharge" class="btn outline sm" type="button">괜찮아요, 계속 갈게요</button>
+                </div>
+              </div>
+
+              <div class="s2-seg-2" id="s2PaceSegs" role="group" aria-label="오늘의 페이스">
+                <button type="button" class="s2-seg-btn active" data-s2-energy="normal">☀️ 기본 페이스</button>
+                <button type="button" class="s2-seg-btn" data-s2-energy="low">🌿 가볍게 가기</button>
+              </div>
+
+              <div id="s2DaytimeMetrics" class="s2-metrics-grid"></div>
+              <div id="s2DaytimeBanner" class="s2-banner"></div>
+              <div id="s2ChargeStep2Box" class="hidden"></div>
+
+              <div class="s2-core-box">
+                <div class="card-head">
+                  <span class="micro-label">📌 CORE TASK 수행 확인 (직접 확인 전용)</span>
+                  <span id="s2ExecStatusBadge" class="pill">대기</span>
+                </div>
+                <div class="btn-row" style="flex-wrap:wrap;">
+                  <button id="btnS2ExecDone" class="btn secondary sm" type="button">✓ 완료 확인</button>
+                  <button id="btnS2ExecPause" class="btn outline sm" type="button">⏸ 잠시 보류</button>
+                  <button id="btnS2GoRecovery" class="btn outline sm" type="button">🔄 막힘 → 재시작 탭</button>
+                </div>
+              </div>
+
+              <div class="s2-core-box">
+                <div class="card-head">
+                  <span class="micro-label">🧭 GOAL COMPASS · 목표 점검 (추정 안내)</span>
+                  <span class="pill">자동 목표 변경 0건</span>
+                </div>
+                <div class="btn-row" style="flex-wrap:wrap;">
+                  <input id="s2GoalCheckInput" type="text" maxlength="200" placeholder="지금 하고 있는 일이나 새로 떠오른 관심사를 적어보세요..." />
+                  <button id="btnS2GoalCheck" class="btn outline sm" type="button">🧭 점검</button>
+                  <button id="btnS2GoalSaveIdea" class="btn secondary sm" type="button">💡 아이디어 보관</button>
+                </div>
+                <p id="s2GoalCheckResult" class="body-muted" style="margin:0;"></p>
+              </div>
+            </div>
+
+            <!-- 3. 저녁 마무리 (Evening Review · 수고했어, 오늘도) -->
+            <div id="s2PanelEvening" class="s2-subpanel hidden">
+              <div id="s2EveningSummaryGrid" class="s2-metrics-grid"></div>
+              <div id="s2EveningItemsList" class="stack-list"></div>
+              <textarea id="s2EveningAchieve" rows="2" placeholder="오늘 작게라도 해낸 것, 도움이 된 방법, 내일 참고할 한 줄..."></textarea>
+              <input id="s2EveningCandidateInput" type="text" maxlength="200" placeholder="(선택) 장기 기억 후보(pending)로 남길 한 줄" />
+              <div class="btn-row" style="flex-wrap:wrap;">
+                <button id="btnS2SaveEvening" class="btn primary sm" type="button">📘 일일 리뷰 저장</button>
+                <button id="btnS2SkipEvening" class="btn outline sm" type="button">⏭ 오늘은 건너뛰기</button>
+              </div>
+              <div id="s2GoodnightStrip" class="recovery-guidance-box hidden"></div>
+            </div>
+
+            <!-- 4. 알림·DND 설정 -->
+            <div id="s2PanelPrefs" class="s2-subpanel hidden">
+              <div class="s2-metrics-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+                <label class="s2-metric-tile">
+                  <span class="micro-label">☀️ 아침 시작 (KST)</span>
+                  <input id="s2PrefMorning" type="time" value="06:30" />
+                </label>
+                <label class="s2-metric-tile">
+                  <span class="micro-label">🌙 저녁 마무리 (KST)</span>
+                  <input id="s2PrefEvening" type="time" value="21:30" />
+                </label>
+                <label class="s2-metric-tile">
+                  <span class="micro-label">🔕 DND 시작</span>
+                  <input id="s2PrefDndStart" type="time" value="22:30" />
+                </label>
+                <label class="s2-metric-tile">
+                  <span class="micro-label">🔕 DND 종료</span>
+                  <input id="s2PrefDndEnd" type="time" value="06:30" />
+                </label>
+              </div>
+              <div class="btn-row">
+                <button id="btnS2SavePrefs" class="btn primary sm" type="button">✓ 알림·DND 설정 저장</button>
+                <span id="s2PrefStatus" class="body-muted" style="margin:0;">비필수 안내 일 최대 2회</span>
+              </div>
+            </div>
+          </section>
+
           <section class="section-block">
             <div class="section-head cal-head-row">
               <div class="cal-head-left">

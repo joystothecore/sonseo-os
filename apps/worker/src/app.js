@@ -17,14 +17,25 @@ import {
   toKstMonth
 } from "@sonseo/ai-adapters";
 import {
+  buildAdaptiveDayProposal,
+  buildCloudGoodnightPrompt,
+  buildCloudMorningPrompt,
   buildCloudRecoveryContextBlock,
+  buildDataFreshnessReport,
+  buildDeterministicGoodnightMessage,
+  buildDeterministicMorningMotivation,
   buildDeterministicRecoveryGuidance,
+  buildEveningComparison,
   buildPurposeMemoryView,
   buildSafetyFirstResponse,
+  computeRemainingScheduleBudget,
   createCoreEngine,
   detectCrisisOrSafetyConcern,
+  evaluateGoalCompassDrift,
+  isoToKstDate,
   RECOVERY_ACTION_CHOICES,
   RECOVERY_STALL_TYPES,
+  selectDeterministicCoreTask,
   selectRecoveryContext,
   VALID_PURPOSE_VIEW_KEYS,
   VALID_STALL_TYPES
@@ -61,6 +72,8 @@ const SAFE_NOTIFICATION_ID_REGEX = /^ntf_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_GOAL_ID_REGEX = /^goal_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_RECOVERY_ID_REGEX = /^rec_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_RECOVERY_SESSION_ID_REGEX = /^rsess_[A-Za-z0-9_-]{3,80}$/;
+const SAFE_CORE_TASK_ID_REGEX = /^dct_[A-Za-z0-9_-]{3,80}$/;
+const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const SAFE_CANDIDATE_ID_REGEX = /^cand_[A-Za-z0-9_-]{3,80}$/;
 const SAFE_MEMORY_ID_REGEX = /^mem_[A-Za-z0-9_-]{3,80}$/;
 const DATE_KST_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -1525,6 +1538,676 @@ export function createWorkerApp(deps = {}) {
             code: updated.code,
             session: updated.session,
             candidate: createdCandidate,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-6. Stage 2 S2-M1 Proactive Prefs: GET/PATCH /api/proactive/prefs
+      if (pathname === "/proactive/prefs" || pathname === "/api/proactive/prefs") {
+        if (method === "GET") {
+          const prefs =
+            typeof store.getProactivePrefs === "function"
+              ? await store.getProactivePrefs({ ownerId })
+              : {
+                  owner_id: ownerId,
+                  morning_time_kst: "06:30",
+                  evening_time_kst: "21:30",
+                  dnd_start_kst: "22:30",
+                  dnd_end_kst: "06:30",
+                  max_non_essential_per_day: 2,
+                  default_core_task_count: 1,
+                  channel_prefs: { web: true, telegram: true }
+                };
+          return jsonResponse({ ok: true, prefs, request_id: requestId }, { status: 200, requestId });
+        }
+        if (method === "PATCH") {
+          const parsed = await readSafeJsonBody(request);
+          if (!parsed.ok) {
+            return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+          }
+          const patch = {};
+          for (const field of ["morning_time_kst", "evening_time_kst", "dnd_start_kst", "dnd_end_kst"]) {
+            if (parsed.data[field] !== undefined) {
+              const val = String(parsed.data[field]).trim();
+              if (!HHMM_REGEX.test(val)) {
+                return jsonResponse({ ok: false, code: "INVALID_TIME_FORMAT", field, request_id: requestId }, { status: 400, requestId });
+              }
+              patch[field] = val;
+            }
+          }
+          if (parsed.data.max_non_essential_per_day !== undefined) {
+            patch.max_non_essential_per_day = Number(parsed.data.max_non_essential_per_day);
+          }
+          if (parsed.data.default_core_task_count !== undefined) {
+            patch.default_core_task_count = Number(parsed.data.default_core_task_count);
+          }
+          if (parsed.data.channel_prefs && typeof parsed.data.channel_prefs === "object") {
+            patch.channel_prefs = {
+              web: Boolean(parsed.data.channel_prefs.web),
+              telegram: Boolean(parsed.data.channel_prefs.telegram)
+            };
+          }
+          const nowIso = new Date(nowFn()).toISOString();
+          const prefs = await store.upsertProactivePrefs({ ownerId, patch, nowIso });
+          return jsonResponse({ ok: true, prefs, request_id: requestId }, { status: 200, requestId });
+        }
+        return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+      }
+
+      // 6b-7. Stage 2 S2-M1 Daily Life Cycle Read: GET /api/daily/today
+      if (pathname === "/daily/today" || pathname === "/api/daily/today") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const rawDate = url.searchParams.get("date");
+        if (rawDate && !DATE_KST_REGEX.test(rawDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const kstDate = rawDate || isoToKstDate(new Date(nowFn()).toISOString());
+        const prefs = typeof store.getProactivePrefs === "function" ? await store.getProactivePrefs({ ownerId }) : null;
+        const cycle = typeof store.getDailyCycle === "function" ? await store.getDailyCycle({ ownerId, kstDate }) : null;
+        const coreTasks =
+          typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+        const recentCycles =
+          typeof store.listRecentDailyCycles === "function"
+            ? await store.listRecentDailyCycles({ ownerId, limit: 3 })
+            : [];
+        const prevReview =
+          typeof store.getLatestDailyReviewBefore === "function"
+            ? await store.getLatestDailyReviewBefore({ ownerId, beforeKstDate: kstDate })
+            : null;
+        const adaptiveProposal = buildAdaptiveDayProposal({
+          energyMode: cycle?.energy_mode || "normal",
+          recentCycles,
+          coreTasks
+        });
+        return jsonResponse(
+          {
+            ok: true,
+            kst_date: kstDate,
+            prefs,
+            cycle,
+            core_tasks: coreTasks,
+            adaptive_proposal: adaptiveProposal,
+            previous_review_reference: prevReview
+              ? {
+                  kst_date: prevReview.kst_date,
+                  status: prevReview.status,
+                  next_day_handoff_note: prevReview.next_day_handoff_note,
+                  incomplete_reason: prevReview.incomplete_reason,
+                  helpful_methods_text: prevReview.helpful_methods_text,
+                  auto_rolled_over: false
+                }
+              : null,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-8. Stage 2 S2-M1 Morning Start & Core Task Proposal: POST /api/daily/morning/start
+      if (pathname === "/daily/morning/start" || pathname === "/api/daily/morning/start") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok && parsed.code !== "EMPTY_BODY") {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const body = parsed.ok ? parsed.data || {} : {};
+        const nowIso = new Date(nowFn()).toISOString();
+        const startedAtIso =
+          body.started_at && Number.isFinite(Date.parse(String(body.started_at)))
+            ? new Date(Date.parse(String(body.started_at))).toISOString()
+            : nowIso;
+        const rawDate = body.date ? String(body.date).trim() : "";
+        if (rawDate && !DATE_KST_REGEX.test(rawDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const kstDate = rawDate || isoToKstDate(startedAtIso) || isoToKstDate(nowIso);
+        const energyMode = ["normal", "low", "recovery"].includes(String(body.energy_mode || "").toLowerCase())
+          ? String(body.energy_mode).toLowerCase()
+          : "normal";
+        const forceReplan = Boolean(body.force_replan);
+        const useAi = body.use_ai !== false;
+        const requestedProvider = String(body.provider ?? "openai_api").trim().toLowerCase();
+
+        // Idempotent reuse on duplicate clicks / reconnects (prevents duplicate cloud AI calls per date)
+        const existingCycle =
+          typeof store.getDailyCycle === "function" ? await store.getDailyCycle({ ownerId, kstDate }) : null;
+        if (existingCycle && existingCycle.status === "started" && !forceReplan) {
+          const existingTasks =
+            typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+          return jsonResponse(
+            {
+              ok: true,
+              reused: true,
+              kst_date: kstDate,
+              cycle: existingCycle,
+              core_tasks: existingTasks,
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        }
+
+        const prefs =
+          typeof store.getProactivePrefs === "function"
+            ? await store.getProactivePrefs({ ownerId })
+            : { morning_time_kst: "06:30", evening_time_kst: "21:30" };
+
+        let events = [];
+        let eventsDegraded = false;
+        try {
+          events =
+            typeof runtime.calendarTasks.listEventsByDate === "function"
+              ? await runtime.calendarTasks.listEventsByDate(kstDate)
+              : await runtime.calendarTasks.listTodayEvents();
+        } catch {
+          eventsDegraded = true;
+        }
+
+        let tasks = [];
+        let tasksDegraded = false;
+        try {
+          tasks = await runtime.calendarTasks.listOpenTasks();
+        } catch {
+          tasksDegraded = true;
+        }
+
+        let memories = [];
+        try {
+          if (typeof memoryCore.listMemories === "function") {
+            const listed = await memoryCore.listMemories({ limit: 300 });
+            memories = safeFilterShareableMemories(listed?.items || []);
+          }
+        } catch {
+          memories = [];
+        }
+
+        const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
+        const recoveryTasks =
+          typeof store.listRecoveryTasks === "function" ? await store.listRecoveryTasks({ ownerId }) : [];
+        const recoverySessions =
+          typeof store.listRecoverySessions === "function" ? await store.listRecoverySessions({ ownerId, limit: 10 }) : [];
+
+        const budget = computeRemainingScheduleBudget({
+          startedAtIso,
+          events,
+          morningTimeKst: prefs.morning_time_kst || "06:30",
+          eveningTimeKst: prefs.evening_time_kst || "21:30"
+        });
+        const freshness = buildDataFreshnessReport({
+          eventsDegraded,
+          tasksDegraded,
+          goals,
+          memories,
+          recoverySessions,
+          nowMs: nowFn()
+        });
+        const candidateTask = selectDeterministicCoreTask({
+          budget,
+          energyMode,
+          tasks,
+          goals,
+          recoveryTasks
+        });
+
+        let analysisMode = "deterministic_fallback";
+        let motivationNote = buildDeterministicMorningMotivation({ budget, energyMode, coreTask: candidateTask });
+        let aiCallsDelta = 0;
+        const isAllowedCloud = requestedProvider === "openai_api" || requestedProvider === "gemini_paid_api";
+
+        if (useAi && isAllowedCloud) {
+          const policy = evaluateExternalSendPolicy(env, { provider: requestedProvider });
+          if (policy.allowed) {
+            const promptPack = buildCloudMorningPrompt({
+              kstDate,
+              budget,
+              freshness,
+              energyMode,
+              coreTask: candidateTask,
+              goals,
+              memories
+            });
+            try {
+              const aiRes = await aiRouter.generate({
+                provider: requestedProvider,
+                prompt: promptPack.userPrompt,
+                systemPrompt: promptPack.systemPrompt,
+                kind: "morning_start"
+              });
+              await persistLatestUsageEvent(store, usageLimiter);
+              if (aiRes?.ok && String(aiRes.text || "").trim()) {
+                analysisMode = "cloud_ai";
+                motivationNote = String(aiRes.text).trim().slice(0, 800);
+                aiCallsDelta = 1;
+              }
+            } catch {
+              // Fall back cleanly to ₩0 deterministic guidance (NEVER local AI)
+            }
+          }
+        }
+
+        const savedCycle = await store.upsertDailyCycle({
+          ownerId,
+          kstDate,
+          data: {
+            morning_started_at: startedAtIso,
+            is_late_start: budget.is_late_start,
+            energy_mode: energyMode,
+            available_minutes: budget.available_minutes,
+            conflicts: budget.conflicts,
+            data_freshness: freshness,
+            morning_analysis_mode: analysisMode,
+            morning_ai_calls: Number(existingCycle?.morning_ai_calls || 0) + aiCallsDelta,
+            morning_summary: `${budget.started_at_kst} 기점 · 남은 가용 ${budget.available_minutes}분 · 충돌 ${budget.conflicts.length}건`,
+            motivation_note: motivationNote,
+            status: "started"
+          },
+          nowIso
+        });
+
+        const existingTasks =
+          typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+        let coreTasks = existingTasks;
+        if (existingTasks.length === 0 || forceReplan) {
+          const savedTask = await store.saveDailyCoreTask({
+            ownerId,
+            cycleId: savedCycle.id,
+            kstDate,
+            task: candidateTask,
+            nowIso
+          });
+          coreTasks = [...existingTasks, savedTask];
+        }
+
+        return jsonResponse(
+          {
+            ok: true,
+            reused: false,
+            kst_date: kstDate,
+            cycle: savedCycle,
+            core_tasks: coreTasks,
+            budget,
+            freshness,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-9. Stage 2 S2-M1 Core Task Decision (approve / reduce / defer / reject): POST /api/daily/core-task/:id/decision
+      const coreTaskDecisionMatch = pathname.match(/^\/(?:api\/)?daily\/core-task\/([^/]+)\/decision$/);
+      if (coreTaskDecisionMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const taskId = coreTaskDecisionMatch[1];
+        if (!SAFE_CORE_TASK_ID_REGEX.test(taskId)) {
+          return jsonResponse({ ok: false, code: "INVALID_CORE_TASK_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const decision = String(parsed.data.decision ?? "").trim().toLowerCase();
+        if (!["approve", "reduce", "defer", "reject"].includes(decision)) {
+          return jsonResponse({ ok: false, code: "INVALID_DECISION", request_id: requestId }, { status: 400, requestId });
+        }
+        const editedTitle = parsed.data.title !== undefined ? String(parsed.data.title).trim() : undefined;
+        const editedCriteria = parsed.data.done_criteria !== undefined ? String(parsed.data.done_criteria).trim() : undefined;
+        if ((editedTitle && hasSecretContent(editedTitle)) || (editedCriteria && hasSecretContent(editedCriteria))) {
+          return jsonResponse({ ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+        if ((editedTitle && hasFormulaInjection(editedTitle)) || (editedCriteria && hasFormulaInjection(editedCriteria))) {
+          return jsonResponse({ ok: false, code: "FORMULA_INJECTION_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+
+        const patch = {};
+        if (editedTitle) patch.title = editedTitle;
+        if (editedCriteria) patch.done_criteria = editedCriteria;
+        if (parsed.data.start_time_kst !== undefined) {
+          const stTime = String(parsed.data.start_time_kst).trim();
+          if (stTime && !HHMM_REGEX.test(stTime)) {
+            return jsonResponse({ ok: false, code: "INVALID_TIME_FORMAT", request_id: requestId }, { status: 400, requestId });
+          }
+          patch.start_time_kst = stTime;
+        }
+        if (decision === "approve") {
+          patch.approval_status = "approved";
+          patch.execution_status = "in_progress";
+        } else if (decision === "reduce") {
+          patch.approval_status = "approved";
+          patch.execution_status = "in_progress";
+          patch.is_lite_mode = true;
+          patch.estimated_minutes = 10;
+          patch.steps = [{ text: "10분만 열어서 첫 1단계만 가볍게 확인하기", minutes: 10 }];
+        } else if (decision === "defer") {
+          patch.approval_status = "deferred";
+          patch.execution_status = "deferred";
+        } else {
+          patch.approval_status = "rejected";
+          patch.execution_status = "deferred";
+        }
+
+        const nowIso = new Date(nowFn()).toISOString();
+        const updated = await store.updateDailyCoreTask({ taskId, ownerId, patch, nowIso });
+        if (!updated.ok) {
+          return jsonResponse({ ok: false, code: updated.code, request_id: requestId }, { status: updated.status, requestId });
+        }
+        return jsonResponse({ ok: true, code: updated.code, task: updated.task, request_id: requestId }, { status: 200, requestId });
+      }
+
+      // 6b-10. Stage 2 S2-M2 User-Confirmed Core Task Execution Status: POST /api/daily/core-task/:id/status
+      const coreTaskStatusMatch = pathname.match(/^\/(?:api\/)?daily\/core-task\/([^/]+)\/status$/);
+      if (coreTaskStatusMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const taskId = coreTaskStatusMatch[1];
+        if (!SAFE_CORE_TASK_ID_REGEX.test(taskId)) {
+          return jsonResponse({ ok: false, code: "INVALID_CORE_TASK_ID", request_id: requestId }, { status: 400, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        if (parsed.data.user_confirmed !== true) {
+          return jsonResponse(
+            { ok: false, code: "USER_CONFIRMATION_REQUIRED", message: "일정 경과나 추정만으로 자동 완료할 수 없습니다.", request_id: requestId },
+            { status: 403, requestId }
+          );
+        }
+        const execStatus = String(parsed.data.execution_status ?? "").trim().toLowerCase();
+        if (!["pending", "in_progress", "completed", "paused", "deferred"].includes(execStatus)) {
+          return jsonResponse({ ok: false, code: "INVALID_EXECUTION_STATUS", request_id: requestId }, { status: 400, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const updated = await store.updateDailyCoreTask({
+          taskId,
+          ownerId,
+          patch: { execution_status: execStatus },
+          nowIso
+        });
+        if (!updated.ok) {
+          return jsonResponse({ ok: false, code: updated.code, request_id: requestId }, { status: updated.status, requestId });
+        }
+        return jsonResponse({ ok: true, code: updated.code, task: updated.task, auto_completed: false, request_id: requestId }, { status: 200, requestId });
+      }
+
+      // 6b-11. Stage 2 S2-M2 Adaptive Day Condition Update (Option A): POST /api/daily/condition
+      if (pathname === "/daily/condition" || pathname === "/api/daily/condition") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const energyMode = String(parsed.data.energy_mode ?? "").trim().toLowerCase();
+        if (!["normal", "low", "recovery"].includes(energyMode)) {
+          return jsonResponse({ ok: false, code: "INVALID_ENERGY_MODE", request_id: requestId }, { status: 400, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const rawDate = parsed.data.date ? String(parsed.data.date).trim() : "";
+        if (rawDate && !DATE_KST_REGEX.test(rawDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const kstDate = rawDate || isoToKstDate(nowIso);
+        const cycle = await store.upsertDailyCycle({
+          ownerId,
+          kstDate,
+          data: { energy_mode: energyMode },
+          nowIso
+        });
+        const recentCycles =
+          typeof store.listRecentDailyCycles === "function"
+            ? await store.listRecentDailyCycles({ ownerId, limit: 3 })
+            : [cycle];
+        const coreTasks =
+          typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+        const proposal = buildAdaptiveDayProposal({ energyMode, recentCycles, coreTasks });
+        return jsonResponse(
+          { ok: true, kst_date: kstDate, cycle, proposal, request_id: requestId },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-12. Stage 2 S2-M2 Goal Compass Non-Judgmental Drift Check: POST /api/daily/goal-check
+      if (pathname === "/daily/goal-check" || pathname === "/api/daily/goal-check") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const currentActivity = String(parsed.data.current_activity ?? "").trim().slice(0, 300);
+        if (!currentActivity) {
+          return jsonResponse({ ok: false, code: "EMPTY_ACTIVITY", request_id: requestId }, { status: 400, requestId });
+        }
+        if (hasSecretContent(currentActivity)) {
+          return jsonResponse({ ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+        const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
+        const check = evaluateGoalCompassDrift({ currentActivity, activeGoals: goals });
+
+        let savedIdeaMemo = null;
+        if (parsed.data.save_as_idea === true && typeof store.saveMemo === "function") {
+          const nowIso = new Date(nowFn()).toISOString();
+          savedIdeaMemo = await store.saveMemo({
+            ownerId,
+            kind: "idea",
+            content: currentActivity,
+            tags: ["목표점검", "아이디어보관"],
+            sourceChannel: "web",
+            nowIso
+          });
+        }
+        return jsonResponse(
+          { ok: true, check, saved_idea_memo: savedIdeaMemo, request_id: requestId },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-13. Stage 2 S2-M3 Evening Review Read: GET /api/daily/evening
+      if (pathname === "/daily/evening" || pathname === "/api/daily/evening") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const rawDate = url.searchParams.get("date");
+        if (rawDate && !DATE_KST_REGEX.test(rawDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const kstDate = rawDate || isoToKstDate(new Date(nowFn()).toISOString());
+        const coreTasks =
+          typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+        let events = [];
+        try {
+          events =
+            typeof runtime.calendarTasks.listEventsByDate === "function"
+              ? await runtime.calendarTasks.listEventsByDate(kstDate)
+              : await runtime.calendarTasks.listTodayEvents();
+        } catch {
+          events = [];
+        }
+        const comparison = buildEveningComparison({ coreTasks, events });
+        const review =
+          typeof store.getDailyReview === "function" ? await store.getDailyReview({ ownerId, kstDate }) : null;
+        return jsonResponse(
+          { ok: true, kst_date: kstDate, comparison, review, request_id: requestId },
+          { status: 200, requestId }
+        );
+      }
+
+      // 6b-14. Stage 2 S2-M3 Evening Review Save / Skip / Goodnight: POST /api/daily/evening/review
+      if (pathname === "/daily/evening/review" || pathname === "/api/daily/evening/review") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok && parsed.code !== "EMPTY_BODY") {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const body = parsed.ok ? parsed.data || {} : {};
+        const nowIso = new Date(nowFn()).toISOString();
+        const rawDate = body.date ? String(body.date).trim() : "";
+        if (rawDate && !DATE_KST_REGEX.test(rawDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const kstDate = rawDate || isoToKstDate(nowIso);
+        const status = ["completed", "skipped", "snoozed"].includes(String(body.status || "").toLowerCase())
+          ? String(body.status).toLowerCase()
+          : "completed";
+
+        const achievementsText = String(body.achievements_text ?? "").trim().slice(0, 800);
+        const difficultiesText = String(body.difficulties_text ?? "").trim().slice(0, 800);
+        const helpfulMethodsText = String(body.helpful_methods_text ?? "").trim().slice(0, 800);
+        const incompleteReason = String(body.incomplete_reason ?? "").trim().slice(0, 400);
+        const nextDayHandoffNote = String(body.next_day_handoff_note ?? "").trim().slice(0, 600);
+        const saveIdeaText = String(body.save_idea_text ?? "").trim().slice(0, 400);
+        const memoryCandidateText = String(body.memory_candidate_text ?? "").trim().slice(0, 400);
+
+        const allTexts = [
+          achievementsText,
+          difficultiesText,
+          helpfulMethodsText,
+          incompleteReason,
+          nextDayHandoffNote,
+          saveIdeaText,
+          memoryCandidateText
+        ].join("\n");
+
+        if (allTexts && hasSecretContent(allTexts)) {
+          return jsonResponse({ ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+        if ((memoryCandidateText && hasFormulaInjection(memoryCandidateText)) || (saveIdeaText && hasFormulaInjection(saveIdeaText))) {
+          return jsonResponse({ ok: false, code: "FORMULA_INJECTION_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+
+        // Safety-first crisis override
+        if (detectCrisisOrSafetyConcern(allTexts)) {
+          const safetyRes = buildSafetyFirstResponse();
+          return jsonResponse(
+            { ok: true, kst_date: kstDate, ...safetyRes, request_id: requestId },
+            { status: 200, requestId }
+          );
+        }
+
+        const prefs =
+          typeof store.getProactivePrefs === "function"
+            ? await store.getProactivePrefs({ ownerId })
+            : { dnd_start_kst: "22:30" };
+        const coreTasks =
+          typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+        const userConfirmedMap =
+          body.user_confirmed_map && typeof body.user_confirmed_map === "object" ? body.user_confirmed_map : {};
+        const comparison = buildEveningComparison({ coreTasks, events: [], userConfirmedMap });
+
+        const linkedMemoIds = [];
+        let savedIdeaMemo = null;
+        if (saveIdeaText && typeof store.saveMemo === "function") {
+          savedIdeaMemo = await store.saveMemo({
+            ownerId,
+            kind: "idea",
+            content: saveIdeaText,
+            tags: ["저녁리뷰", "아이디어"],
+            sourceChannel: "web",
+            nowIso
+          });
+          if (savedIdeaMemo?.id) linkedMemoIds.push(savedIdeaMemo.id);
+        }
+
+        const createdCandidateIds = [];
+        let createdCandidate = null;
+        if (memoryCandidateText && typeof memoryCore.createCandidate === "function") {
+          const candRes = await memoryCore.createCandidate({
+            category: "profile_preference",
+            subject: "owner",
+            attribute: "evening_reflection",
+            value: memoryCandidateText,
+            sensitivity_level: "personal",
+            source_label: `evening_review:${kstDate}`,
+            origin_type: "user_direct_statement",
+            fact_type: "user_stated_fact"
+          });
+          if (candRes?.ok) {
+            const cid = candRes.candidate?.candidate_id || candRes.candidate?.id || candRes.candidate_id || null;
+            createdCandidate = { id: cid, status: "pending" };
+            if (cid) createdCandidateIds.push(cid);
+          }
+        }
+
+        let goodnightMode = "deterministic_fallback";
+        let goodnightMessage = buildDeterministicGoodnightMessage({
+          comparison,
+          dndStartKst: prefs.dnd_start_kst || "22:30",
+          skipped: status === "skipped"
+        });
+
+        const useAi = body.use_ai !== false && status === "completed";
+        const requestedProvider = String(body.provider ?? "openai_api").trim().toLowerCase();
+        const isAllowedCloud = requestedProvider === "openai_api" || requestedProvider === "gemini_paid_api";
+        if (useAi && isAllowedCloud) {
+          const policy = evaluateExternalSendPolicy(env, { provider: requestedProvider });
+          if (policy.allowed) {
+            const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
+            const promptPack = buildCloudGoodnightPrompt({
+              kstDate,
+              comparison,
+              goals,
+              achievementsText,
+              difficultiesText
+            });
+            try {
+              const aiRes = await aiRouter.generate({
+                provider: requestedProvider,
+                prompt: promptPack.userPrompt,
+                systemPrompt: promptPack.systemPrompt,
+                kind: "evening_goodnight"
+              });
+              await persistLatestUsageEvent(store, usageLimiter);
+              if (aiRes?.ok && String(aiRes.text || "").trim()) {
+                goodnightMode = "cloud_ai";
+                goodnightMessage = String(aiRes.text).trim().slice(0, 800);
+              }
+            } catch {
+              // Clean ₩0 fallback (NEVER local AI)
+            }
+          }
+        }
+
+        const savedReview = await store.upsertDailyReview({
+          ownerId,
+          kstDate,
+          data: {
+            status,
+            confirmed_outcomes: comparison.items,
+            achievements_text: body.achievements_text !== undefined ? achievementsText : undefined,
+            difficulties_text: body.difficulties_text !== undefined ? difficultiesText : undefined,
+            helpful_methods_text: body.helpful_methods_text !== undefined ? helpfulMethodsText : undefined,
+            incomplete_reason: body.incomplete_reason !== undefined ? incompleteReason : undefined,
+            next_day_handoff_note: body.next_day_handoff_note !== undefined ? nextDayHandoffNote : undefined,
+            linked_memo_ids: linkedMemoIds,
+            created_candidate_ids: createdCandidateIds,
+            goodnight_mode: goodnightMode,
+            goodnight_message: goodnightMessage
+          },
+          nowIso
+        });
+
+        return jsonResponse(
+          {
+            ok: true,
+            kst_date: kstDate,
+            review: savedReview,
+            comparison,
+            saved_idea_memo: savedIdeaMemo,
+            candidate: createdCandidate,
+            auto_rolled_over: false,
             request_id: requestId
           },
           { status: 200, requestId }

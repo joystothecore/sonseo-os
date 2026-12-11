@@ -3529,9 +3529,443 @@ function wireM3PurposeAndRecovery() {
   $("btnSaveRecoveryCandidate")?.addEventListener("click", () => submitRecoveryFeedback("helpful", true));
 }
 
+/* ==================== Stage 2 Daily Life Cycle UI (S2-M1~M3 + Option A) ==================== */
+const S2_STATE = {
+  subTab: "morning",
+  cycle: null,
+  coreTasks: [],
+  prefs: null,
+  proposal: null,
+  prevRef: null,
+  dismissedChargeSuggest: false,
+  eveningComparison: null,
+  eveningUserMap: {}
+};
+
+function s2CreateMetricTile(label, value) {
+  const box = document.createElement("div");
+  box.className = "s2-metric-tile";
+  const k = document.createElement("span");
+  k.className = "micro-label";
+  k.textContent = label;
+  const v = document.createElement("strong");
+  v.textContent = String(value ?? "-");
+  box.appendChild(k);
+  box.appendChild(v);
+  return box;
+}
+
+function renderS2Morning() {
+  const beforeBox = $("s2BeforeStartBox");
+  const afterBox = $("s2AfterStartBox");
+  const prevBanner = $("s2PrevRefBanner");
+  if (!beforeBox || !afterBox) return;
+
+  if (prevBanner) {
+    if (S2_STATE.prevRef && (S2_STATE.prevRef.next_day_handoff_note || S2_STATE.prevRef.incomplete_reason)) {
+      prevBanner.classList.remove("hidden");
+      prevBanner.textContent = `📌 이전 리뷰(${S2_STATE.prevRef.kst_date} · 자동 이월 아님): ${S2_STATE.prevRef.next_day_handoff_note || S2_STATE.prevRef.incomplete_reason}`;
+    } else {
+      prevBanner.classList.add("hidden");
+    }
+  }
+
+  const cycle = S2_STATE.cycle;
+  const isStarted = Boolean(cycle && cycle.status === "started");
+  beforeBox.classList.toggle("hidden", isStarted);
+  afterBox.classList.toggle("hidden", !isStarted);
+  if (!isStarted) return;
+
+  const startHhmm = cycle.morning_started_at
+    ? new Date(Date.parse(cycle.morning_started_at) + 9 * 3600 * 1000).toISOString().slice(11, 16)
+    : "06:30";
+  if ($("s2StartedAtLabel")) {
+    $("s2StartedAtLabel").textContent = cycle.is_late_start
+      ? `🕑 ${startHhmm} 기점으로 시작됨`
+      : `☀️ ${startHhmm} 정시 출발`;
+  }
+  const avail = Number(cycle.available_minutes || 0);
+  const h = Math.floor(avail / 60);
+  const m = avail % 60;
+  if ($("s2RemainTimeLabel")) {
+    $("s2RemainTimeLabel").textContent = `가용 여유 ${h > 0 ? `${h}시간 ` : ""}${m}분`;
+  }
+
+  const [sh, sm] = startHhmm.split(":").map(Number);
+  const startMin = (Number.isFinite(sh) ? sh : 6) * 60 + (Number.isFinite(sm) ? sm : 30);
+  const passedPct = Math.max(0, Math.min(100, Math.round(((startMin - 390) / 900) * 100)));
+  if ($("s2MeterPassed")) $("s2MeterPassed").style.width = `${passedPct}%`;
+  if ($("s2MeterAvail")) $("s2MeterAvail").style.width = `${100 - passedPct}%`;
+
+  const chipsEl = $("s2MorningChips");
+  if (chipsEl) {
+    chipsEl.innerHTML = "";
+    const chipTexts = [
+      cycle.morning_analysis_mode === "cloud_ai" ? "✨ 클라우드 AI (일 1회)" : "🛡 ₩0 규칙 폴백",
+      `⚡ 충돌 ${(cycle.conflicts || []).length}건`,
+      cycle.data_freshness?.health_status?.note ? `🩺 ${cycle.data_freshness.health_status.note}` : null
+    ].filter(Boolean);
+    for (const txt of chipTexts) {
+      const p = document.createElement("span");
+      p.className = "pill";
+      p.textContent = txt;
+      chipsEl.appendChild(p);
+    }
+  }
+
+  const ct = S2_STATE.coreTasks[0] || null;
+  if (ct) {
+    if ($("s2CoreTitle")) $("s2CoreTitle").textContent = ct.title || "오늘의 핵심 행동";
+    if ($("s2CoreSourceBadge")) $("s2CoreSourceBadge").textContent = `🔗 ${ct.source_kind || "candidate"}`;
+    if ($("s2CoreWhyBanner")) $("s2CoreWhyBanner").textContent = `🧭 ${ct.selection_reason || "오늘 가장 중요한 1단계"}`;
+    if ($("s2CoreSlot")) $("s2CoreSlot").textContent = ct.start_time_kst || "-";
+    if ($("s2CoreDur")) $("s2CoreDur").textContent = `${ct.estimated_minutes || 30}분${ct.is_lite_mode ? " (초경량)" : ""}`;
+    if ($("s2CoreDone")) $("s2CoreDone").textContent = ct.done_criteria || "사용자 직접 확인";
+
+    const stepsEl = $("s2CoreStepsList");
+    if (stepsEl) {
+      stepsEl.innerHTML = "";
+      (ct.steps || []).forEach((stItem, idx) => {
+        const row = document.createElement("div");
+        row.className = "list-item";
+        const head = document.createElement("div");
+        head.className = "card-head";
+        const t = document.createElement("span");
+        t.textContent = `${idx + 1}. ${stItem.text || ""}`;
+        const d = document.createElement("span");
+        d.className = "pill";
+        d.textContent = `${stItem.minutes || 10}분`;
+        head.appendChild(t);
+        head.appendChild(d);
+        row.appendChild(head);
+        stepsEl.appendChild(row);
+      });
+    }
+    if ($("s2ExecStatusBadge")) $("s2ExecStatusBadge").textContent = ct.execution_status || "pending";
+  }
+
+  if ($("s2MotivationStrip")) {
+    $("s2MotivationStrip").textContent = cycle.motivation_note || "";
+    $("s2MotivationStrip").classList.toggle("fallback", cycle.morning_analysis_mode !== "cloud_ai");
+  }
+}
+
+function renderS2Daytime() {
+  const prop = S2_STATE.proposal || {
+    energy_mode: "normal",
+    workload_pct: 100,
+    rest_buffer_minutes: 10,
+    strategy: "핵심 1개 유지",
+    banner: "오늘의 기본 페이스 · 예정된 Core Task와 휴식 여유를 그대로 유지합니다.",
+    suggest_charge_day: false
+  };
+
+  document.querySelectorAll("#s2PaceSegs .s2-seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.s2Energy === prop.energy_mode);
+  });
+
+  const suggestCard = $("s2ChargeSuggestCard");
+  if (suggestCard) {
+    suggestCard.classList.toggle(
+      "hidden",
+      !(prop.suggest_charge_day && prop.energy_mode !== "recovery" && !S2_STATE.dismissedChargeSuggest)
+    );
+  }
+
+  const metricsEl = $("s2DaytimeMetrics");
+  if (metricsEl) {
+    metricsEl.innerHTML = "";
+    metricsEl.appendChild(s2CreateMetricTile("📊 제안 업무량", `${prop.workload_pct ?? 100}%`));
+    metricsEl.appendChild(s2CreateMetricTile("☕ 휴식 버퍼", `+${prop.rest_buffer_minutes ?? 10}분`));
+    metricsEl.appendChild(s2CreateMetricTile("🎯 적용 전략", prop.strategy || "핵심 1개 유지"));
+  }
+
+  if ($("s2DaytimeBanner")) $("s2DaytimeBanner").textContent = prop.banner || "";
+
+  const step2Box = $("s2ChargeStep2Box");
+  if (step2Box) {
+    step2Box.innerHTML = "";
+    if (prop.energy_mode === "low") {
+      step2Box.classList.remove("hidden");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "s2-charge-link";
+      const s1 = document.createElement("span");
+      s1.textContent = "🔋 오늘은 에너지를 더 아끼고 싶다면 (충전 데이)";
+      const s2 = document.createElement("span");
+      s2.textContent = "›";
+      btn.appendChild(s1);
+      btn.appendChild(s2);
+      btn.addEventListener("click", () => updateS2Condition("recovery"));
+      step2Box.appendChild(btn);
+    } else if (prop.energy_mode === "recovery") {
+      step2Box.classList.remove("hidden");
+      const row = document.createElement("div");
+      row.className = "card-head";
+      const pill = document.createElement("span");
+      pill.className = "pill";
+      pill.textContent = "🔋 충전 데이 사용 중 (무승인 일정 변경 0건)";
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "btn outline sm";
+      back.textContent = "☀️ 기본 페이스로 복귀";
+      back.addEventListener("click", () => updateS2Condition("normal"));
+      row.appendChild(pill);
+      row.appendChild(back);
+      step2Box.appendChild(row);
+    } else {
+      step2Box.classList.add("hidden");
+    }
+  }
+}
+
+async function loadS2Evening() {
+  const res = await apiFetch("/api/daily/evening");
+  if (!res.ok || !res.data?.ok) return;
+  S2_STATE.eveningComparison = res.data.comparison || { items: [], summary: { completed: 0, deferred_or_paused: 0, unverified: 0 } };
+  const review = res.data.review;
+  renderS2Evening(review);
+}
+
+function renderS2Evening(review = null) {
+  const comp = S2_STATE.eveningComparison || { items: [], summary: { completed: 0, deferred_or_paused: 0, unverified: 0 } };
+  const sumEl = $("s2EveningSummaryGrid");
+  if (sumEl) {
+    sumEl.innerHTML = "";
+    sumEl.appendChild(s2CreateMetricTile("✅ 확인 완료", `${comp.summary.completed || 0}건`));
+    sumEl.appendChild(s2CreateMetricTile("⏸ 보류·중단", `${comp.summary.deferred_or_paused || 0}건`));
+    sumEl.appendChild(s2CreateMetricTile("❔ 미확인", `${comp.summary.unverified || 0}건`));
+  }
+
+  const listEl = $("s2EveningItemsList");
+  if (listEl) {
+    listEl.innerHTML = "";
+    const order = ["completed", "deferred", "unverified"];
+    const labels = { completed: "확인 완료 ✓", deferred: "보류 ⏸", paused: "중단 ⏸", unverified: "미확인 ?" };
+    for (const item of comp.items || []) {
+      const curStatus = S2_STATE.eveningUserMap[item.id] || item.status || "unverified";
+      const row = document.createElement("div");
+      row.className = "list-item";
+      row.style.cursor = "pointer";
+      const head = document.createElement("div");
+      head.className = "card-head";
+      const t = document.createElement("span");
+      t.textContent = item.title || "";
+      const b = document.createElement("span");
+      b.className = "pill";
+      b.textContent = labels[curStatus] || curStatus;
+      head.appendChild(t);
+      head.appendChild(b);
+      row.appendChild(head);
+      row.addEventListener("click", () => {
+        const next = order[(order.indexOf(curStatus) + 1) % order.length];
+        S2_STATE.eveningUserMap[item.id] = next;
+        item.status = next;
+        comp.summary = {
+          completed: comp.items.filter((i) => i.status === "completed").length,
+          deferred_or_paused: comp.items.filter((i) => i.status === "deferred" || i.status === "paused").length,
+          unverified: comp.items.filter((i) => i.status === "unverified").length
+        };
+        renderS2Evening(review);
+      });
+      listEl.appendChild(row);
+    }
+  }
+
+  const strip = $("s2GoodnightStrip");
+  if (strip && review?.goodnight_message) {
+    strip.classList.remove("hidden");
+    strip.textContent = review.goodnight_message;
+    strip.classList.toggle("fallback", review.goodnight_mode !== "cloud_ai");
+  }
+}
+
+async function loadS2Today() {
+  if (!$("s2DailyLifecycleCard")) return;
+  const res = await apiFetch("/api/daily/today");
+  if (!res.ok || !res.data?.ok) return;
+  S2_STATE.prefs = res.data.prefs || null;
+  S2_STATE.cycle = res.data.cycle || null;
+  S2_STATE.coreTasks = res.data.core_tasks || [];
+  S2_STATE.proposal = res.data.adaptive_proposal || null;
+  S2_STATE.prevRef = res.data.previous_review_reference || null;
+
+  if (S2_STATE.prefs) {
+    if ($("s2LifecycleModePill")) $("s2LifecycleModePill").textContent = `${S2_STATE.prefs.morning_time_kst || "06:30"} 기준`;
+    if ($("s2PrefMorning")) $("s2PrefMorning").value = S2_STATE.prefs.morning_time_kst || "06:30";
+    if ($("s2PrefEvening")) $("s2PrefEvening").value = S2_STATE.prefs.evening_time_kst || "21:30";
+    if ($("s2PrefDndStart")) $("s2PrefDndStart").value = S2_STATE.prefs.dnd_start_kst || "22:30";
+    if ($("s2PrefDndEnd")) $("s2PrefDndEnd").value = S2_STATE.prefs.dnd_end_kst || "06:30";
+  }
+
+  renderS2Morning();
+  renderS2Daytime();
+}
+
+async function startS2Morning(useAi = true) {
+  const res = await apiFetch("/api/daily/morning/start", {
+    method: "POST",
+    body: JSON.stringify({ use_ai: useAi })
+  });
+  if (!res.ok || !res.data?.ok) {
+    showToast("아침 시작 계획을 불러오지 못했습니다.");
+    return;
+  }
+  S2_STATE.cycle = res.data.cycle;
+  S2_STATE.coreTasks = res.data.core_tasks || [];
+  renderS2Morning();
+  showToast(res.data.reused ? "오늘 이미 시작된 계획을 불러왔습니다." : "☀️ 오늘 하루 시작 계획이 준비되었습니다!");
+}
+
+async function decideS2CoreTask(decision) {
+  const ct = S2_STATE.coreTasks[0];
+  if (!ct?.id) return showToast("먼저 [오늘 하루 시작!]을 눌러주세요.");
+  const res = await apiFetch(`/api/daily/core-task/${ct.id}/decision`, {
+    method: "POST",
+    body: JSON.stringify({ decision })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("처리에 실패했습니다.");
+  S2_STATE.coreTasks[0] = res.data.task;
+  renderS2Morning();
+  showToast(decision === "reduce" ? "🪶 10분 초경량 버전으로 축소했습니다!" : decision === "approve" ? "✅ 핵심 행동으로 승인되었습니다!" : "⏸ 오늘 핵심 행동을 보류했습니다.");
+}
+
+async function updateS2CoreStatus(executionStatus) {
+  const ct = S2_STATE.coreTasks[0];
+  if (!ct?.id) return showToast("먼저 [오늘 하루 시작!]을 눌러주세요.");
+  const res = await apiFetch(`/api/daily/core-task/${ct.id}/status`, {
+    method: "POST",
+    body: JSON.stringify({ execution_status: executionStatus, user_confirmed: true })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("상태 저장에 실패했습니다.");
+  S2_STATE.coreTasks[0] = res.data.task;
+  renderS2Morning();
+  showToast(`수행 상태 확인됨: ${executionStatus}`);
+}
+
+async function updateS2Condition(energyMode) {
+  const res = await apiFetch("/api/daily/condition", {
+    method: "POST",
+    body: JSON.stringify({ energy_mode: energyMode })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("컨디션 변경에 실패했습니다.");
+  S2_STATE.cycle = res.data.cycle;
+  S2_STATE.proposal = res.data.proposal;
+  renderS2Daytime();
+  showToast(`페이스 전환: ${res.data.proposal?.ui_label || energyMode}`);
+}
+
+async function runS2GoalCheck(saveAsIdea = false) {
+  const activity = String($("s2GoalCheckInput")?.value || "").trim();
+  if (!activity) return showToast("지금 활동이나 관심사를 입력해 주세요.");
+  const res = await apiFetch("/api/daily/goal-check", {
+    method: "POST",
+    body: JSON.stringify({ current_activity: activity, save_as_idea: saveAsIdea })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("목표 점검에 실패했습니다.");
+  if ($("s2GoalCheckResult")) {
+    $("s2GoalCheckResult").textContent = saveAsIdea
+      ? `💡 아이디어 보관함에 저장했습니다! · ${res.data.check?.guidance || ""}`
+      : res.data.check?.guidance || "";
+  }
+  if (saveAsIdea) showToast("💡 D1 메모함에 아이디어를 안전 보관했습니다!");
+}
+
+async function submitS2EveningReview(status = "completed") {
+  const ach = String($("s2EveningAchieve")?.value || "").trim();
+  const cand = String($("s2EveningCandidateInput")?.value || "").trim();
+  const res = await apiFetch("/api/daily/evening/review", {
+    method: "POST",
+    body: JSON.stringify({
+      status,
+      achievements_text: ach,
+      next_day_handoff_note: ach,
+      memory_candidate_text: cand,
+      user_confirmed_map: S2_STATE.eveningUserMap,
+      use_ai: status === "completed"
+    })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("저녁 리뷰 저장에 실패했습니다.");
+  if (res.data.safety_override) {
+    if ($("s2GoodnightStrip")) {
+      $("s2GoodnightStrip").classList.remove("hidden");
+      $("s2GoodnightStrip").textContent = res.data.guidance_text || "";
+    }
+    return;
+  }
+  renderS2Evening(res.data.review);
+  showToast(status === "skipped" ? "⏭ 오늘 리뷰를 건너뛰었습니다 (정상 처리)." : "🌙 오늘의 일일 리뷰가 저장되었습니다!");
+  if (cand) loadMemoryPurposeView(M3_STATE.purposeView);
+}
+
+async function saveS2Prefs() {
+  const res = await apiFetch("/api/proactive/prefs", {
+    method: "PATCH",
+    body: JSON.stringify({
+      morning_time_kst: $("s2PrefMorning")?.value || "06:30",
+      evening_time_kst: $("s2PrefEvening")?.value || "21:30",
+      dnd_start_kst: $("s2PrefDndStart")?.value || "22:30",
+      dnd_end_kst: $("s2PrefDndEnd")?.value || "06:30"
+    })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("설정 저장에 실패했습니다.");
+  S2_STATE.prefs = res.data.prefs;
+  if ($("s2LifecycleModePill")) $("s2LifecycleModePill").textContent = `${S2_STATE.prefs.morning_time_kst} 기준`;
+  showToast("✅ 알림·DND 설정이 저장되었습니다!");
+}
+
+function wireS2DailyLifecycle() {
+  const panelMap = {
+    morning: ["s2PanelMorning", "☀️ 오늘 하루 시작"],
+    daytime: ["s2PanelDaytime", "⚡ 일상 지원 (안 A)"],
+    evening: ["s2PanelEvening", "🌙 수고했어, 오늘도"],
+    prefs: ["s2PanelPrefs", "🔔 알림·DND 설정"]
+  };
+  document.querySelectorAll("#s2SubTabs .s2-subtab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = btn.dataset.s2Tab || "morning";
+      S2_STATE.subTab = t;
+      document.querySelectorAll("#s2SubTabs .s2-subtab").forEach((b) => {
+        b.classList.toggle("active", b.dataset.s2Tab === t);
+        b.setAttribute("aria-selected", b.dataset.s2Tab === t ? "true" : "false");
+      });
+      for (const [k, [id, heading]] of Object.entries(panelMap)) {
+        $(id)?.classList.toggle("hidden", k !== t);
+        if (k === t && $("s2PanelHeading")) $("s2PanelHeading").textContent = heading;
+      }
+      if (t === "evening") loadS2Evening();
+    });
+  });
+
+  $("btnS2StartMorning")?.addEventListener("click", () => startS2Morning(true));
+  $("btnS2StartMorningFallback")?.addEventListener("click", () => startS2Morning(false));
+  $("btnS2ApproveCore")?.addEventListener("click", () => decideS2CoreTask("approve"));
+  $("btnS2ReduceCore")?.addEventListener("click", () => decideS2CoreTask("reduce"));
+  $("btnS2DeferCore")?.addEventListener("click", () => decideS2CoreTask("defer"));
+  $("btnS2ExecDone")?.addEventListener("click", () => updateS2CoreStatus("completed"));
+  $("btnS2ExecPause")?.addEventListener("click", () => updateS2CoreStatus("paused"));
+  $("btnS2GoRecovery")?.addEventListener("click", () => switchTab("recovery"));
+
+  document.querySelectorAll("#s2PaceSegs .s2-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => updateS2Condition(btn.dataset.s2Energy || "normal"));
+  });
+  $("btnS2AcceptCharge")?.addEventListener("click", () => updateS2Condition("recovery"));
+  $("btnS2DismissCharge")?.addEventListener("click", () => {
+    S2_STATE.dismissedChargeSuggest = true;
+    renderS2Daytime();
+  });
+
+  $("btnS2GoalCheck")?.addEventListener("click", () => runS2GoalCheck(false));
+  $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
+  $("btnS2SaveEvening")?.addEventListener("click", () => submitS2EveningReview("completed"));
+  $("btnS2SkipEvening")?.addEventListener("click", () => submitS2EveningReview("skipped"));
+  $("btnS2SavePrefs")?.addEventListener("click", saveS2Prefs);
+}
+
 applyTheme("light");
 wireEvents();
 wireM3PurposeAndRecovery();
+wireS2DailyLifecycle();
 renderCalendarViews();
 renderGoogleTasksBoard();
 scrollTimetableToNow(false);
@@ -3548,6 +3982,7 @@ loadWeather();
 syncWithBackend().then(() => {
   loadMemoryPurposeView("direction");
   loadRecoverySessions();
+  loadS2Today();
 });
 setInterval(() => {
   if (state.calendarView === "day") renderTimetable();
