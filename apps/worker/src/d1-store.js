@@ -778,6 +778,59 @@ export function createInMemoryOperationalStore() {
       return structuredClone(row);
     },
 
+    async claimDailyCycleMorningStart({ ownerId, kstDate, claimToken, nowIso, staleBeforeIso }) {
+      if (!this._dailyCycles) this._dailyCycles = new Map();
+      const key = `${ownerId}::${kstDate}`;
+      const existing = this._dailyCycles.get(key);
+      if (!existing) {
+        const created = await this.upsertDailyCycle({
+          ownerId,
+          kstDate,
+          data: {
+            status: "not_started",
+            data_freshness: {
+              morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+            }
+          },
+          nowIso
+        });
+        return { claimed: true, state: "claimed", cycle: created };
+      }
+      if (existing.status === "started") {
+        return { claimed: false, state: "already_started", cycle: structuredClone(existing) };
+      }
+      const mc = existing.data_freshness?.morning_claim;
+      if (mc?.state === "uncertain" || (mc?.state === "ai_dispatched" && mc.claimed_at <= staleBeforeIso)) {
+        return { claimed: false, state: "uncertain_fallback", cycle: structuredClone(existing) };
+      }
+      if ((mc?.state === "in_progress" || mc?.state === "ai_dispatched") && mc.claimed_at > staleBeforeIso) {
+        return { claimed: false, state: "in_progress", cycle: structuredClone(existing) };
+      }
+      existing.data_freshness = {
+        ...(existing.data_freshness || {}),
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      };
+      existing.updated_at = nowIso;
+      return { claimed: true, state: "claimed", cycle: structuredClone(existing) };
+    },
+
+    async updateDailyCycleClaimState({ ownerId, kstDate, claimToken, state, nowIso }) {
+      const key = `${ownerId}::${kstDate}`;
+      const existing = this._dailyCycles?.get(key);
+      if (!existing) return false;
+      existing.data_freshness = {
+        ...(existing.data_freshness || {}),
+        morning_claim: {
+          token: claimToken,
+          state,
+          claimed_at: existing.data_freshness?.morning_claim?.claimed_at || nowIso,
+          updated_at: nowIso
+        }
+      };
+      existing.updated_at = nowIso;
+      return true;
+    },
+
     async listDailyCoreTasks({ ownerId, kstDate }) {
       return structuredClone(
         (this._dailyCoreTasks || []).filter((t) => t.owner_id === ownerId && t.kst_date === kstDate)
@@ -865,6 +918,15 @@ export function createInMemoryOperationalStore() {
       return list[0] ? structuredClone(list[0]) : null;
     },
 
+    async listRecentDailyReviews({ ownerId, limit = 30 }) {
+      const clamped = Math.min(Math.max(1, Number(limit) || 30), 60);
+      const list = [];
+      for (const row of (this._dailyReviews || new Map()).values()) {
+        if (row.owner_id === ownerId) list.push(structuredClone(row));
+      }
+      return list.sort((a, b) => b.kst_date.localeCompare(a.kst_date)).slice(0, clamped);
+    },
+
     async upsertDailyReview({ ownerId, kstDate, data = {}, nowIso }) {
       if (!this._dailyReviews) this._dailyReviews = new Map();
       const key = `${ownerId}::${kstDate}`;
@@ -949,14 +1011,40 @@ export function createInMemoryOperationalStore() {
         reason_code: String(event.reason_code || "ALLOWED").slice(0, 64),
         title: String(event.title || "").slice(0, 160),
         summary: String(event.summary || "").slice(0, 400),
-        status: event.decision === "allow" ? "active" : "suppressed",
-        snoozed_until: null,
+        status: event.status ? String(event.status).slice(0, 32) : (event.decision === "allow" ? "active" : "suppressed"),
+        snoozed_until: event.snoozed_until ? String(event.snoozed_until).slice(0, 40) : null,
         feedback: null,
         created_at: nowIso,
         updated_at: nowIso
       };
       this._proactiveEvents.set(id, row);
       return structuredClone(row);
+    },
+
+    async upsertProactiveEventByDedup({ ownerId, event, nowIso }) {
+      if (!this._proactiveEvents) this._proactiveEvents = new Map();
+      const dedupKey = String(event.dedup_key || "").slice(0, 160);
+      let existing = null;
+      for (const e of this._proactiveEvents.values()) {
+        if (e.owner_id === ownerId && e.dedup_key === dedupKey) {
+          existing = e;
+          break;
+        }
+      }
+      if (existing) {
+        if (event.channel !== undefined) existing.channel = String(event.channel).slice(0, 32);
+        if (event.decision !== undefined) existing.decision = String(event.decision).slice(0, 48);
+        if (event.reason_code !== undefined) existing.reason_code = String(event.reason_code).slice(0, 64);
+        if (event.title !== undefined) existing.title = String(event.title).slice(0, 160);
+        if (event.summary !== undefined) existing.summary = String(event.summary).slice(0, 400);
+        if (event.status !== undefined) existing.status = String(event.status).slice(0, 32);
+        if (event.snoozed_until !== undefined) {
+          existing.snoozed_until = event.snoozed_until ? String(event.snoozed_until).slice(0, 40) : null;
+        }
+        existing.updated_at = nowIso;
+        return structuredClone(existing);
+      }
+      return this.saveProactiveEvent({ ownerId, event, nowIso });
     },
 
     async updateProactiveEventAction({ eventId, ownerId, action, snoozedUntil = null, feedback = null, nowIso }) {
@@ -1012,12 +1100,21 @@ export function createInMemoryOperationalStore() {
       return structuredClone(row);
     },
 
-    async reviewProactiveCandidate({ candidateId, ownerId, reviewStatus, approvedApprovalId = null, nowIso }) {
+    async reviewProactiveCandidate({ candidateId, ownerId, reviewStatus, approvedApprovalId = null, patch = null, nowIso }) {
       const row = this._proactiveCandidates?.get(candidateId);
       if (!row) return { ok: false, status: 404, code: "PROACTIVE_CANDIDATE_NOT_FOUND", candidate: null };
       if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "PROACTIVE_CANDIDATE_FORBIDDEN", candidate: null };
       if (row.review_status !== "pending") {
         return { ok: false, status: 409, code: "PROACTIVE_CANDIDATE_ALREADY_REVIEWED", candidate: structuredClone(row) };
+      }
+      if (patch && typeof patch === "object") {
+        if (patch.title !== undefined && String(patch.title).trim()) row.title = String(patch.title).trim().slice(0, 160);
+        if (patch.due_date_kst !== undefined) row.due_date_kst = patch.due_date_kst ? String(patch.due_date_kst).slice(0, 16) : null;
+        if (patch.due_time_kst !== undefined) row.due_time_kst = patch.due_time_kst ? String(patch.due_time_kst).slice(0, 16) : null;
+        if (patch.candidate_type && ["schedule_candidate", "task_candidate"].includes(patch.candidate_type)) {
+          row.candidate_type = patch.candidate_type;
+        }
+        if (patch.source_ref_id !== undefined) row.source_ref_id = patch.source_ref_id ? String(patch.source_ref_id).slice(0, 64) : null;
       }
       row.review_status = reviewStatus === "approved" ? "approved" : "rejected";
       row.approved_approval_id = approvedApprovalId || null;
@@ -2415,6 +2512,92 @@ export function createD1OperationalStore(db) {
       return row;
     },
 
+    async claimDailyCycleMorningStart({ ownerId, kstDate, claimToken, nowIso, staleBeforeIso }) {
+      const id = generateId("dcy");
+      const freshJson = JSON.stringify({
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const ins = await db
+        .prepare(
+          `INSERT OR IGNORE INTO daily_cycles (
+            id, owner_id, kst_date, timezone, status, data_freshness_json, created_at, updated_at
+          ) VALUES (?, ?, ?, 'Asia/Seoul', 'not_started', ?, ?, ?)`
+        )
+        .bind(id, ownerId, kstDate, freshJson, nowIso, nowIso)
+        .run();
+
+      if (Number(ins?.meta?.changes || 0) === 1) {
+        const created = await this.getDailyCycle({ ownerId, kstDate });
+        return { claimed: true, state: "claimed", cycle: created };
+      }
+
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) {
+        return { claimed: false, state: "in_progress", cycle: null };
+      }
+      if (existing.status === "started") {
+        return { claimed: false, state: "already_started", cycle: existing };
+      }
+      const mc = existing.data_freshness?.morning_claim;
+      if (mc?.state === "uncertain" || (mc?.state === "ai_dispatched" && String(mc.claimed_at || "") <= staleBeforeIso)) {
+        return { claimed: false, state: "uncertain_fallback", cycle: existing };
+      }
+      if ((mc?.state === "in_progress" || mc?.state === "ai_dispatched") && String(mc.claimed_at || "") > staleBeforeIso) {
+        return { claimed: false, state: "in_progress", cycle: existing };
+      }
+
+      const nextFreshJson = JSON.stringify({
+        ...(existing.data_freshness || {}),
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const upd = await db
+        .prepare(
+          `UPDATE daily_cycles
+           SET data_freshness_json = ?, updated_at = ?
+           WHERE owner_id = ? AND kst_date = ?
+             AND status = 'not_started'
+             AND (
+               json_extract(data_freshness_json, '$.morning_claim.state') IS NULL
+               OR json_extract(data_freshness_json, '$.morning_claim.state') = 'pre_call_failed'
+               OR (
+                 json_extract(data_freshness_json, '$.morning_claim.state') = 'in_progress'
+                 AND json_extract(data_freshness_json, '$.morning_claim.claimed_at') <= ?
+               )
+             )`
+        )
+        .bind(nextFreshJson, nowIso, ownerId, kstDate, staleBeforeIso)
+        .run();
+
+      const after = await this.getDailyCycle({ ownerId, kstDate });
+      if (Number(upd?.meta?.changes || 0) === 1) {
+        return { claimed: true, state: "claimed", cycle: after };
+      }
+      return {
+        claimed: false,
+        state: after?.status === "started" ? "already_started" : "in_progress",
+        cycle: after
+      };
+    },
+
+    async updateDailyCycleClaimState({ ownerId, kstDate, claimToken, state, nowIso }) {
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) return false;
+      const nextFresh = {
+        ...(existing.data_freshness || {}),
+        morning_claim: {
+          token: claimToken,
+          state,
+          claimed_at: existing.data_freshness?.morning_claim?.claimed_at || nowIso,
+          updated_at: nowIso
+        }
+      };
+      await db
+        .prepare("UPDATE daily_cycles SET data_freshness_json = ?, updated_at = ? WHERE owner_id = ? AND kst_date = ?")
+        .bind(JSON.stringify(nextFresh), nowIso, ownerId, kstDate)
+        .run();
+      return true;
+    },
+
     async listDailyCoreTasks({ ownerId, kstDate }) {
       const res = await db
         .prepare("SELECT * FROM daily_core_tasks WHERE owner_id = ? AND kst_date = ? ORDER BY created_at ASC")
@@ -2502,6 +2685,93 @@ export function createD1OperationalStore(db) {
         )
         .run();
       return row;
+    },
+
+
+    async claimDailyCycleMorningStart({ ownerId, kstDate, claimToken, nowIso, staleBeforeIso }) {
+      const id = generateId("dcy");
+      const freshJson = JSON.stringify({
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const ins = await db
+        .prepare(
+          `INSERT OR IGNORE INTO daily_cycles (
+            id, owner_id, kst_date, timezone, status, data_freshness_json, created_at, updated_at
+          ) VALUES (?, ?, ?, 'Asia/Seoul', 'not_started', ?, ?, ?)`
+        )
+        .bind(id, ownerId, kstDate, freshJson, nowIso, nowIso)
+        .run();
+
+      if (Number(ins?.meta?.changes || 0) === 1) {
+        const created = await this.getDailyCycle({ ownerId, kstDate });
+        return { claimed: true, state: "claimed", cycle: created };
+      }
+
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) {
+        return { claimed: false, state: "in_progress", cycle: null };
+      }
+      if (existing.status === "started") {
+        return { claimed: false, state: "already_started", cycle: existing };
+      }
+      const mc = existing.data_freshness?.morning_claim;
+      if (mc?.state === "uncertain" || (mc?.state === "ai_dispatched" && String(mc.claimed_at || "") <= staleBeforeIso)) {
+        return { claimed: false, state: "uncertain_fallback", cycle: existing };
+      }
+      if ((mc?.state === "in_progress" || mc?.state === "ai_dispatched") && String(mc.claimed_at || "") > staleBeforeIso) {
+        return { claimed: false, state: "in_progress", cycle: existing };
+      }
+
+      const nextFreshJson = JSON.stringify({
+        ...(existing.data_freshness || {}),
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const upd = await db
+        .prepare(
+          `UPDATE daily_cycles
+           SET data_freshness_json = ?, updated_at = ?
+           WHERE owner_id = ? AND kst_date = ?
+             AND status = 'not_started'
+             AND (
+               json_extract(data_freshness_json, '$.morning_claim.state') IS NULL
+               OR json_extract(data_freshness_json, '$.morning_claim.state') = 'pre_call_failed'
+               OR (
+                 json_extract(data_freshness_json, '$.morning_claim.state') = 'in_progress'
+                 AND json_extract(data_freshness_json, '$.morning_claim.claimed_at') <= ?
+               )
+             )`
+        )
+        .bind(nextFreshJson, nowIso, ownerId, kstDate, staleBeforeIso)
+        .run();
+
+      const after = await this.getDailyCycle({ ownerId, kstDate });
+      if (Number(upd?.meta?.changes || 0) === 1) {
+        return { claimed: true, state: "claimed", cycle: after };
+      }
+      return {
+        claimed: false,
+        state: after?.status === "started" ? "already_started" : "in_progress",
+        cycle: after
+      };
+    },
+
+    async updateDailyCycleClaimState({ ownerId, kstDate, claimToken, state, nowIso }) {
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) return false;
+      const nextFresh = {
+        ...(existing.data_freshness || {}),
+        morning_claim: {
+          token: claimToken,
+          state,
+          claimed_at: existing.data_freshness?.morning_claim?.claimed_at || nowIso,
+          updated_at: nowIso
+        }
+      };
+      await db
+        .prepare("UPDATE daily_cycles SET data_freshness_json = ?, updated_at = ? WHERE owner_id = ? AND kst_date = ?")
+        .bind(JSON.stringify(nextFresh), nowIso, ownerId, kstDate)
+        .run();
+      return true;
     },
 
     async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso }) {
@@ -2638,6 +2908,32 @@ export function createD1OperationalStore(db) {
       };
     },
 
+    async listRecentDailyReviews({ ownerId, limit = 30 }) {
+      const clamped = Math.min(Math.max(1, Number(limit) || 30), 60);
+      const res = await db
+        .prepare("SELECT * FROM daily_reviews WHERE owner_id = ? ORDER BY kst_date DESC LIMIT ?")
+        .bind(ownerId, clamped)
+        .all();
+      return (res?.results || []).map((row) => ({
+        id: row.id,
+        owner_id: row.owner_id,
+        kst_date: row.kst_date,
+        status: row.status,
+        confirmed_outcomes: safeParseJson(row.confirmed_outcomes_json, []),
+        achievements_text: row.achievements_text || "",
+        difficulties_text: row.difficulties_text || "",
+        helpful_methods_text: row.helpful_methods_text || "",
+        incomplete_reason: row.incomplete_reason || "",
+        next_day_handoff_note: row.next_day_handoff_note || "",
+        linked_memo_ids: safeParseJson(row.linked_memo_ids_json, []),
+        created_candidate_ids: safeParseJson(row.created_candidate_ids_json, []),
+        goodnight_mode: row.goodnight_mode || "deterministic_fallback",
+        goodnight_message: row.goodnight_message || "",
+        created_at: row.created_at,
+        updated_at: row.updated_at
+      }));
+    },
+
     async upsertDailyReview({ ownerId, kstDate, data = {}, nowIso }) {
       const existing = await this.getDailyReview({ ownerId, kstDate });
       const id = existing?.id || generateId("drv");
@@ -2735,6 +3031,93 @@ export function createD1OperationalStore(db) {
       return row;
     },
 
+
+    async claimDailyCycleMorningStart({ ownerId, kstDate, claimToken, nowIso, staleBeforeIso }) {
+      const id = generateId("dcy");
+      const freshJson = JSON.stringify({
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const ins = await db
+        .prepare(
+          `INSERT OR IGNORE INTO daily_cycles (
+            id, owner_id, kst_date, timezone, status, data_freshness_json, created_at, updated_at
+          ) VALUES (?, ?, ?, 'Asia/Seoul', 'not_started', ?, ?, ?)`
+        )
+        .bind(id, ownerId, kstDate, freshJson, nowIso, nowIso)
+        .run();
+
+      if (Number(ins?.meta?.changes || 0) === 1) {
+        const created = await this.getDailyCycle({ ownerId, kstDate });
+        return { claimed: true, state: "claimed", cycle: created };
+      }
+
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) {
+        return { claimed: false, state: "in_progress", cycle: null };
+      }
+      if (existing.status === "started") {
+        return { claimed: false, state: "already_started", cycle: existing };
+      }
+      const mc = existing.data_freshness?.morning_claim;
+      if (mc?.state === "uncertain" || (mc?.state === "ai_dispatched" && String(mc.claimed_at || "") <= staleBeforeIso)) {
+        return { claimed: false, state: "uncertain_fallback", cycle: existing };
+      }
+      if ((mc?.state === "in_progress" || mc?.state === "ai_dispatched") && String(mc.claimed_at || "") > staleBeforeIso) {
+        return { claimed: false, state: "in_progress", cycle: existing };
+      }
+
+      const nextFreshJson = JSON.stringify({
+        ...(existing.data_freshness || {}),
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const upd = await db
+        .prepare(
+          `UPDATE daily_cycles
+           SET data_freshness_json = ?, updated_at = ?
+           WHERE owner_id = ? AND kst_date = ?
+             AND status = 'not_started'
+             AND (
+               json_extract(data_freshness_json, '$.morning_claim.state') IS NULL
+               OR json_extract(data_freshness_json, '$.morning_claim.state') = 'pre_call_failed'
+               OR (
+                 json_extract(data_freshness_json, '$.morning_claim.state') = 'in_progress'
+                 AND json_extract(data_freshness_json, '$.morning_claim.claimed_at') <= ?
+               )
+             )`
+        )
+        .bind(nextFreshJson, nowIso, ownerId, kstDate, staleBeforeIso)
+        .run();
+
+      const after = await this.getDailyCycle({ ownerId, kstDate });
+      if (Number(upd?.meta?.changes || 0) === 1) {
+        return { claimed: true, state: "claimed", cycle: after };
+      }
+      return {
+        claimed: false,
+        state: after?.status === "started" ? "already_started" : "in_progress",
+        cycle: after
+      };
+    },
+
+    async updateDailyCycleClaimState({ ownerId, kstDate, claimToken, state, nowIso }) {
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) return false;
+      const nextFresh = {
+        ...(existing.data_freshness || {}),
+        morning_claim: {
+          token: claimToken,
+          state,
+          claimed_at: existing.data_freshness?.morning_claim?.claimed_at || nowIso,
+          updated_at: nowIso
+        }
+      };
+      await db
+        .prepare("UPDATE daily_cycles SET data_freshness_json = ?, updated_at = ? WHERE owner_id = ? AND kst_date = ?")
+        .bind(JSON.stringify(nextFresh), nowIso, ownerId, kstDate)
+        .run();
+      return true;
+    },
+
     // --- Stage 2 S2-M4 & S2-M5 (D1) ---
     async listProactiveEvents({ ownerId, kstDate = null }) {
       const res = kstDate
@@ -2763,8 +3146,8 @@ export function createD1OperationalStore(db) {
         reason_code: String(event.reason_code || "ALLOWED").slice(0, 64),
         title: String(event.title || "").slice(0, 160),
         summary: String(event.summary || "").slice(0, 400),
-        status: event.decision === "allow" ? "active" : "suppressed",
-        snoozed_until: null,
+        status: event.status ? String(event.status).slice(0, 32) : (event.decision === "allow" ? "active" : "suppressed"),
+        snoozed_until: event.snoozed_until ? String(event.snoozed_until).slice(0, 40) : null,
         feedback: null,
         created_at: nowIso,
         updated_at: nowIso
@@ -2796,6 +3179,156 @@ export function createD1OperationalStore(db) {
         )
         .run();
       return row;
+    },
+
+
+    async claimDailyCycleMorningStart({ ownerId, kstDate, claimToken, nowIso, staleBeforeIso }) {
+      const id = generateId("dcy");
+      const freshJson = JSON.stringify({
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const ins = await db
+        .prepare(
+          `INSERT OR IGNORE INTO daily_cycles (
+            id, owner_id, kst_date, timezone, status, data_freshness_json, created_at, updated_at
+          ) VALUES (?, ?, ?, 'Asia/Seoul', 'not_started', ?, ?, ?)`
+        )
+        .bind(id, ownerId, kstDate, freshJson, nowIso, nowIso)
+        .run();
+
+      if (Number(ins?.meta?.changes || 0) === 1) {
+        const created = await this.getDailyCycle({ ownerId, kstDate });
+        return { claimed: true, state: "claimed", cycle: created };
+      }
+
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) {
+        return { claimed: false, state: "in_progress", cycle: null };
+      }
+      if (existing.status === "started") {
+        return { claimed: false, state: "already_started", cycle: existing };
+      }
+      const mc = existing.data_freshness?.morning_claim;
+      if (mc?.state === "uncertain" || (mc?.state === "ai_dispatched" && String(mc.claimed_at || "") <= staleBeforeIso)) {
+        return { claimed: false, state: "uncertain_fallback", cycle: existing };
+      }
+      if ((mc?.state === "in_progress" || mc?.state === "ai_dispatched") && String(mc.claimed_at || "") > staleBeforeIso) {
+        return { claimed: false, state: "in_progress", cycle: existing };
+      }
+
+      const nextFreshJson = JSON.stringify({
+        ...(existing.data_freshness || {}),
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const upd = await db
+        .prepare(
+          `UPDATE daily_cycles
+           SET data_freshness_json = ?, updated_at = ?
+           WHERE owner_id = ? AND kst_date = ?
+             AND status = 'not_started'
+             AND (
+               json_extract(data_freshness_json, '$.morning_claim.state') IS NULL
+               OR json_extract(data_freshness_json, '$.morning_claim.state') = 'pre_call_failed'
+               OR (
+                 json_extract(data_freshness_json, '$.morning_claim.state') = 'in_progress'
+                 AND json_extract(data_freshness_json, '$.morning_claim.claimed_at') <= ?
+               )
+             )`
+        )
+        .bind(nextFreshJson, nowIso, ownerId, kstDate, staleBeforeIso)
+        .run();
+
+      const after = await this.getDailyCycle({ ownerId, kstDate });
+      if (Number(upd?.meta?.changes || 0) === 1) {
+        return { claimed: true, state: "claimed", cycle: after };
+      }
+      return {
+        claimed: false,
+        state: after?.status === "started" ? "already_started" : "in_progress",
+        cycle: after
+      };
+    },
+
+    async updateDailyCycleClaimState({ ownerId, kstDate, claimToken, state, nowIso }) {
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) return false;
+      const nextFresh = {
+        ...(existing.data_freshness || {}),
+        morning_claim: {
+          token: claimToken,
+          state,
+          claimed_at: existing.data_freshness?.morning_claim?.claimed_at || nowIso,
+          updated_at: nowIso
+        }
+      };
+      await db
+        .prepare("UPDATE daily_cycles SET data_freshness_json = ?, updated_at = ? WHERE owner_id = ? AND kst_date = ?")
+        .bind(JSON.stringify(nextFresh), nowIso, ownerId, kstDate)
+        .run();
+      return true;
+    },
+
+    async upsertProactiveEventByDedup({ ownerId, event, nowIso }) {
+      const id = generateId("pev");
+      const dedupKey = String(event.dedup_key || id).slice(0, 160);
+      const row = {
+        id,
+        owner_id: ownerId,
+        kst_date: String(event.kst_date || nowIso.slice(0, 10)),
+        event_type: String(event.event_type || "general_nudge").slice(0, 64),
+        channel: String(event.channel || "web").slice(0, 32),
+        dedup_key: dedupKey,
+        is_essential: event.is_essential ? 1 : 0,
+        decision: String(event.decision || "allow").slice(0, 48),
+        reason_code: String(event.reason_code || "ALLOWED").slice(0, 64),
+        title: String(event.title || "").slice(0, 160),
+        summary: String(event.summary || "").slice(0, 400),
+        status: event.status ? String(event.status).slice(0, 32) : (event.decision === "allow" ? "active" : "suppressed"),
+        snoozed_until: event.snoozed_until ? String(event.snoozed_until).slice(0, 40) : null,
+        feedback: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      await db
+        .prepare(
+          `INSERT INTO proactive_events (
+            id, owner_id, kst_date, event_type, channel, dedup_key, is_essential,
+            decision, reason_code, title, summary, status, snoozed_until, feedback, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(owner_id, dedup_key) DO UPDATE SET
+            channel = excluded.channel,
+            decision = excluded.decision,
+            reason_code = excluded.reason_code,
+            title = excluded.title,
+            summary = excluded.summary,
+            status = excluded.status,
+            snoozed_until = excluded.snoozed_until,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          row.id,
+          row.owner_id,
+          row.kst_date,
+          row.event_type,
+          row.channel,
+          row.dedup_key,
+          row.is_essential,
+          row.decision,
+          row.reason_code,
+          row.title,
+          row.summary,
+          row.status,
+          row.snoozed_until,
+          row.feedback,
+          row.created_at,
+          row.updated_at
+        )
+        .run();
+      const saved = await db
+        .prepare("SELECT * FROM proactive_events WHERE owner_id = ? AND dedup_key = ?")
+        .bind(ownerId, dedupKey)
+        .first();
+      return saved || row;
     },
 
     async updateProactiveEventAction({ eventId, ownerId, action, snoozedUntil = null, feedback = null, nowIso }) {
@@ -2866,6 +3399,93 @@ export function createD1OperationalStore(db) {
       return row;
     },
 
+
+    async claimDailyCycleMorningStart({ ownerId, kstDate, claimToken, nowIso, staleBeforeIso }) {
+      const id = generateId("dcy");
+      const freshJson = JSON.stringify({
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const ins = await db
+        .prepare(
+          `INSERT OR IGNORE INTO daily_cycles (
+            id, owner_id, kst_date, timezone, status, data_freshness_json, created_at, updated_at
+          ) VALUES (?, ?, ?, 'Asia/Seoul', 'not_started', ?, ?, ?)`
+        )
+        .bind(id, ownerId, kstDate, freshJson, nowIso, nowIso)
+        .run();
+
+      if (Number(ins?.meta?.changes || 0) === 1) {
+        const created = await this.getDailyCycle({ ownerId, kstDate });
+        return { claimed: true, state: "claimed", cycle: created };
+      }
+
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) {
+        return { claimed: false, state: "in_progress", cycle: null };
+      }
+      if (existing.status === "started") {
+        return { claimed: false, state: "already_started", cycle: existing };
+      }
+      const mc = existing.data_freshness?.morning_claim;
+      if (mc?.state === "uncertain" || (mc?.state === "ai_dispatched" && String(mc.claimed_at || "") <= staleBeforeIso)) {
+        return { claimed: false, state: "uncertain_fallback", cycle: existing };
+      }
+      if ((mc?.state === "in_progress" || mc?.state === "ai_dispatched") && String(mc.claimed_at || "") > staleBeforeIso) {
+        return { claimed: false, state: "in_progress", cycle: existing };
+      }
+
+      const nextFreshJson = JSON.stringify({
+        ...(existing.data_freshness || {}),
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const upd = await db
+        .prepare(
+          `UPDATE daily_cycles
+           SET data_freshness_json = ?, updated_at = ?
+           WHERE owner_id = ? AND kst_date = ?
+             AND status = 'not_started'
+             AND (
+               json_extract(data_freshness_json, '$.morning_claim.state') IS NULL
+               OR json_extract(data_freshness_json, '$.morning_claim.state') = 'pre_call_failed'
+               OR (
+                 json_extract(data_freshness_json, '$.morning_claim.state') = 'in_progress'
+                 AND json_extract(data_freshness_json, '$.morning_claim.claimed_at') <= ?
+               )
+             )`
+        )
+        .bind(nextFreshJson, nowIso, ownerId, kstDate, staleBeforeIso)
+        .run();
+
+      const after = await this.getDailyCycle({ ownerId, kstDate });
+      if (Number(upd?.meta?.changes || 0) === 1) {
+        return { claimed: true, state: "claimed", cycle: after };
+      }
+      return {
+        claimed: false,
+        state: after?.status === "started" ? "already_started" : "in_progress",
+        cycle: after
+      };
+    },
+
+    async updateDailyCycleClaimState({ ownerId, kstDate, claimToken, state, nowIso }) {
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) return false;
+      const nextFresh = {
+        ...(existing.data_freshness || {}),
+        morning_claim: {
+          token: claimToken,
+          state,
+          claimed_at: existing.data_freshness?.morning_claim?.claimed_at || nowIso,
+          updated_at: nowIso
+        }
+      };
+      await db
+        .prepare("UPDATE daily_cycles SET data_freshness_json = ?, updated_at = ? WHERE owner_id = ? AND kst_date = ?")
+        .bind(JSON.stringify(nextFresh), nowIso, ownerId, kstDate)
+        .run();
+      return true;
+    },
+
     async listProactiveCandidates({ ownerId, reviewStatus = null }) {
       const res = reviewStatus
         ? await db
@@ -2887,7 +3507,7 @@ export function createD1OperationalStore(db) {
       return row || null;
     },
 
-    async reviewProactiveCandidate({ candidateId, ownerId, reviewStatus, approvedApprovalId = null, nowIso }) {
+    async reviewProactiveCandidate({ candidateId, ownerId, reviewStatus, approvedApprovalId = null, patch = null, nowIso }) {
       const row = await db.prepare("SELECT * FROM proactive_candidates WHERE id = ?").bind(candidateId).first();
       if (!row) return { ok: false, status: 404, code: "PROACTIVE_CANDIDATE_NOT_FOUND", candidate: null };
       if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "PROACTIVE_CANDIDATE_FORBIDDEN", candidate: null };
@@ -2895,15 +3515,48 @@ export function createD1OperationalStore(db) {
         return { ok: false, status: 409, code: "PROACTIVE_CANDIDATE_ALREADY_REVIEWED", candidate: row };
       }
       const nextStatus = reviewStatus === "approved" ? "approved" : "rejected";
+      const nextTitle =
+        patch?.title !== undefined && String(patch.title).trim()
+          ? String(patch.title).trim().slice(0, 160)
+          : row.title;
+      const nextDueDate =
+        patch && patch.due_date_kst !== undefined
+          ? (patch.due_date_kst ? String(patch.due_date_kst).slice(0, 16) : null)
+          : row.due_date_kst;
+      const nextDueTime =
+        patch && patch.due_time_kst !== undefined
+          ? (patch.due_time_kst ? String(patch.due_time_kst).slice(0, 16) : null)
+          : row.due_time_kst;
+      const nextType =
+        patch?.candidate_type && ["schedule_candidate", "task_candidate"].includes(patch.candidate_type)
+          ? patch.candidate_type
+          : row.candidate_type;
+      const nextRef =
+        patch && patch.source_ref_id !== undefined
+          ? (patch.source_ref_id ? String(patch.source_ref_id).slice(0, 64) : null)
+          : row.source_ref_id;
+
       await db
-        .prepare("UPDATE proactive_candidates SET review_status = ?, approved_approval_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?")
-        .bind(nextStatus, approvedApprovalId || null, nowIso, candidateId, ownerId)
+        .prepare(
+          "UPDATE proactive_candidates SET title = ?, due_date_kst = ?, due_time_kst = ?, candidate_type = ?, source_ref_id = ?, review_status = ?, approved_approval_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?"
+        )
+        .bind(nextTitle, nextDueDate, nextDueTime, nextType, nextRef, nextStatus, approvedApprovalId || null, nowIso, candidateId, ownerId)
         .run();
       return {
         ok: true,
         status: 200,
         code: "PROACTIVE_CANDIDATE_REVIEWED",
-        candidate: { ...row, review_status: nextStatus, approved_approval_id: approvedApprovalId || null, updated_at: nowIso }
+        candidate: {
+          ...row,
+          title: nextTitle,
+          due_date_kst: nextDueDate,
+          due_time_kst: nextDueTime,
+          candidate_type: nextType,
+          source_ref_id: nextRef,
+          review_status: nextStatus,
+          approved_approval_id: approvedApprovalId || null,
+          updated_at: nowIso
+        }
       };
     },
 
@@ -2941,6 +3594,93 @@ export function createD1OperationalStore(db) {
         )
         .run();
       return row;
+    },
+
+
+    async claimDailyCycleMorningStart({ ownerId, kstDate, claimToken, nowIso, staleBeforeIso }) {
+      const id = generateId("dcy");
+      const freshJson = JSON.stringify({
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const ins = await db
+        .prepare(
+          `INSERT OR IGNORE INTO daily_cycles (
+            id, owner_id, kst_date, timezone, status, data_freshness_json, created_at, updated_at
+          ) VALUES (?, ?, ?, 'Asia/Seoul', 'not_started', ?, ?, ?)`
+        )
+        .bind(id, ownerId, kstDate, freshJson, nowIso, nowIso)
+        .run();
+
+      if (Number(ins?.meta?.changes || 0) === 1) {
+        const created = await this.getDailyCycle({ ownerId, kstDate });
+        return { claimed: true, state: "claimed", cycle: created };
+      }
+
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) {
+        return { claimed: false, state: "in_progress", cycle: null };
+      }
+      if (existing.status === "started") {
+        return { claimed: false, state: "already_started", cycle: existing };
+      }
+      const mc = existing.data_freshness?.morning_claim;
+      if (mc?.state === "uncertain" || (mc?.state === "ai_dispatched" && String(mc.claimed_at || "") <= staleBeforeIso)) {
+        return { claimed: false, state: "uncertain_fallback", cycle: existing };
+      }
+      if ((mc?.state === "in_progress" || mc?.state === "ai_dispatched") && String(mc.claimed_at || "") > staleBeforeIso) {
+        return { claimed: false, state: "in_progress", cycle: existing };
+      }
+
+      const nextFreshJson = JSON.stringify({
+        ...(existing.data_freshness || {}),
+        morning_claim: { token: claimToken, state: "in_progress", claimed_at: nowIso }
+      });
+      const upd = await db
+        .prepare(
+          `UPDATE daily_cycles
+           SET data_freshness_json = ?, updated_at = ?
+           WHERE owner_id = ? AND kst_date = ?
+             AND status = 'not_started'
+             AND (
+               json_extract(data_freshness_json, '$.morning_claim.state') IS NULL
+               OR json_extract(data_freshness_json, '$.morning_claim.state') = 'pre_call_failed'
+               OR (
+                 json_extract(data_freshness_json, '$.morning_claim.state') = 'in_progress'
+                 AND json_extract(data_freshness_json, '$.morning_claim.claimed_at') <= ?
+               )
+             )`
+        )
+        .bind(nextFreshJson, nowIso, ownerId, kstDate, staleBeforeIso)
+        .run();
+
+      const after = await this.getDailyCycle({ ownerId, kstDate });
+      if (Number(upd?.meta?.changes || 0) === 1) {
+        return { claimed: true, state: "claimed", cycle: after };
+      }
+      return {
+        claimed: false,
+        state: after?.status === "started" ? "already_started" : "in_progress",
+        cycle: after
+      };
+    },
+
+    async updateDailyCycleClaimState({ ownerId, kstDate, claimToken, state, nowIso }) {
+      const existing = await this.getDailyCycle({ ownerId, kstDate });
+      if (!existing) return false;
+      const nextFresh = {
+        ...(existing.data_freshness || {}),
+        morning_claim: {
+          token: claimToken,
+          state,
+          claimed_at: existing.data_freshness?.morning_claim?.claimed_at || nowIso,
+          updated_at: nowIso
+        }
+      };
+      await db
+        .prepare("UPDATE daily_cycles SET data_freshness_json = ?, updated_at = ? WHERE owner_id = ? AND kst_date = ?")
+        .bind(JSON.stringify(nextFresh), nowIso, ownerId, kstDate)
+        .run();
+      return true;
     },
 
     async getAiRouterMonthlySummary({ ownerId, kstMonth, limit = 20 }) {

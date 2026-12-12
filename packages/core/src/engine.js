@@ -697,6 +697,7 @@ export function createCoreEngine({
 
       deliveries.push({
         notification_id: notif.id,
+        idempotency_key: notif.idempotency_key || null,
         channel: notif.channel,
         title: notif.title,
         status: deliveryStatus,
@@ -705,7 +706,14 @@ export function createCoreEngine({
       });
     }
 
-    return { ok: true, dispatched_count: deliveries.length, deliveries };
+    const deliveredCount = deliveries.filter((d) => d.delivery_state === "delivered").length;
+    return {
+      ok: true,
+      dispatched_count: deliveries.length,
+      delivered_count: deliveredCount,
+      attempted_count: deliveries.length,
+      deliveries
+    };
   }
 
   // --- M3-01: Goals Management (100% deterministic, ₩0) ---

@@ -298,12 +298,70 @@ export function buildDeterministicMorningMotivation({ budget, energyMode = "norm
   return `[₩0 규칙 안내] ${startLabel} 정시 출발 기준입니다. 남은 가용 시간(${budget?.available_minutes || 0}분) 안에 「${coreTask.title}」 1건부터 차분히 시작해 보세요.`;
 }
 
+export function buildCoreTaskCandidatePool({
+  tasks = [],
+  goals = [],
+  recoveryTasks = [],
+  previousHandoff = null
+} = {}) {
+  const pool = [];
+  if (previousHandoff && previousHandoff.next_day_handoff_note) {
+    const refId = `handoff:${previousHandoff.kst_date || "prev"}`;
+    pool.push({
+      cand_key: `new_candidate:${refId}`,
+      source_kind: "new_candidate",
+      source_ref_id: refId,
+      title: String(previousHandoff.next_day_handoff_note).slice(0, 180),
+      done_criteria: "어제 남긴 첫 행동 완료 확인",
+      default_reason: `어제(${previousHandoff.kst_date}) 저녁에 직접 남긴 ‘내일 첫 행동’입니다.`
+    });
+  }
+  for (const t of (tasks || []).filter((x) => x && x.status !== "completed").slice(0, 6)) {
+    const refId = String(t.id || "");
+    if (!refId) continue;
+    pool.push({
+      cand_key: `google_task:${refId}`,
+      source_kind: "google_task",
+      source_ref_id: refId,
+      title: String(t.title || "핵심 할 일").slice(0, 180),
+      done_criteria: "태스크 체크 완료 (사용자 직접 확인 전용)",
+      default_reason: "미완료 Google Task 중 우선 처리할 항목입니다."
+    });
+  }
+  for (const r of (recoveryTasks || []).filter((x) => x && x.status !== "completed").slice(0, 3)) {
+    const refId = String(r.id || "");
+    if (!refId) continue;
+    pool.push({
+      cand_key: `recovery_task:${refId}`,
+      source_kind: "recovery_task",
+      source_ref_id: refId,
+      title: String(r.title || "중단된 작업 이어가기").slice(0, 180),
+      done_criteria: r.first_tiny_step || "첫 작은 단계 1개 완료 확인",
+      default_reason: `이전에 멈춘 중단 지점("${r.last_checkpoint || ""}")에서 이어갈 수 있습니다.`
+    });
+  }
+  for (const g of (goals || []).filter((x) => x && x.status === "active").slice(0, 3)) {
+    const refId = String(g.id || "");
+    if (!refId) continue;
+    pool.push({
+      cand_key: `goal:${refId}`,
+      source_kind: "goal",
+      source_ref_id: refId,
+      title: `${String(g.title || "목표").slice(0, 140)} — 오늘 핵심 1단계 진행`,
+      done_criteria: g.done_criteria || "오늘 정한 1단계 완료 확인",
+      default_reason: `활성 목표("${g.reason || ""}")와 연결된 행동입니다.`
+    });
+  }
+  return pool;
+}
+
 export function buildCloudMorningPrompt({
   kstDate,
   budget,
   freshness,
   energyMode = "normal",
   coreTask,
+  candidatePool = [],
   goals = [],
   memories = []
 } = {}) {
@@ -318,6 +376,12 @@ export function buildCloudMorningPrompt({
     .slice(0, 4);
 
   const lines = [];
+  if (Array.isArray(candidatePool) && candidatePool.length > 0) {
+    lines.push("[기존 후보 목록 (cand_key | 제목)]");
+    for (const c of candidatePool.slice(0, 10)) {
+      lines.push(`- ${stripFenceDelimiters(c.cand_key)} | ${stripFenceDelimiters(c.title)}`);
+    }
+  }
   if (safeGoals.length) {
     lines.push("[승인된 활성 목표]");
     for (const g of safeGoals) {
@@ -334,19 +398,151 @@ export function buildCloudMorningPrompt({
   const systemPrompt = [
     "당신은 SONSEO OS의 Morning Start 개인 생활지원 비서입니다.",
     "규칙:",
-    "1. 아래 데이터 펜스(<<<OWNER_MEMORY_DATA_BEGIN>>>~END) 안의 사실만 근거로 사용하세요. 없는 기억을 지어내지 마세요.",
-    "2. 비난·죄책감·강압을 금지하고, 실제 시작 시각과 남은 가용 시간에 맞는 따뜻하고 간결한(2~3문장, 한국어) 아침 동기부여 문구만 작성하세요."
+    "1. 아래 데이터 펜스(<<<OWNER_MEMORY_DATA_BEGIN>>>~END) 안의 사실과 후보 목록만 사용하세요. 목록에 없는 후보 ID나 없는 기억을 절대 지어내지 마세요.",
+    "2. 반드시 JSON 한 객체만 출력하세요: {\"recommended_cand_key\":\"후보 cand_key\",\"selection_reason\":\"추천 이유 1문장\",\"recommended_start_kst\":\"HH:MM\",\"estimated_minutes\":30,\"motivation_note\":\"비난 없는 응원 2문장\"}"
   ].join("\n");
 
   const userPrompt = [
     `날짜: ${kstDate} | 실제 시작 기점: ${budget?.started_at_kst || "06:30"} (${budget?.is_late_start ? "늦은 시작" : "정시"})`,
-    `남은 가용 시간: ${budget?.available_minutes ?? 0}분 | 컨디션 모드: ${energyMode}`,
+    `남은 가용 시간: ${budget?.available_minutes ?? 0}분 | 기본 추천 슬롯: ${budget?.recommended_slot_start_kst || "07:00"} | 컨디션 모드: ${energyMode}`,
     `건강 기록 상태: ${freshness?.health_status?.note || "확인 불가"}`,
-    `선정된 Core Task 후보: ${stripFenceDelimiters(coreTask?.title || "")} (${coreTask?.estimated_minutes || 30}분)`,
+    `기본 규칙 후보: ${stripFenceDelimiters(coreTask?.title || "")} (${coreTask?.estimated_minutes || 30}분)`,
     `<<<OWNER_MEMORY_DATA_BEGIN>>>\n${lines.length ? lines.join("\n") : "(연결된 승인 기억 없음)"}\n<<<OWNER_MEMORY_DATA_END>>>`
   ].join("\n");
 
   return { systemPrompt, userPrompt, sentMemoryCount: safeMemories.length };
+}
+
+/**
+ * Item 2: Deterministic validation of Cloud AI Core Task recommendation.
+ * Verifies candidate ID exists in candidatePool, fits available_minutes, and avoids elapsed time & event conflicts.
+ * Falls back cleanly to deterministic fallbackTask on invalid/missing ID or malformed output.
+ */
+export function applyValidatedCloudMorningRecommendation({
+  rawAiText = "",
+  candidatePool = [],
+  fallbackTask,
+  budget,
+  events = [],
+  energyMode = "normal"
+} = {}) {
+  const trimmed = String(rawAiText || "").trim();
+  if (!trimmed) {
+    return {
+      coreTask: fallbackTask,
+      motivationNote: buildDeterministicMorningMotivation({ budget, energyMode, coreTask: fallbackTask }),
+      cloudCandidateAccepted: false,
+      validationCode: "EMPTY_AI_OUTPUT_FALLBACK"
+    };
+  }
+
+  // Try extracting JSON object (supports fenced ```json ... ``` or raw {...})
+  let parsed = null;
+  const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      parsed = JSON.parse(jsonMatch[0]);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  // Backward-compatible plain text motivation (no JSON candidate structure)
+  if (!parsed || typeof parsed !== "object") {
+    return {
+      coreTask: fallbackTask,
+      motivationNote: trimmed.slice(0, 800),
+      cloudCandidateAccepted: false,
+      validationCode: "PLAIN_TEXT_MOTIVATION_FALLBACK_TASK"
+    };
+  }
+
+  const motivationNote = String(parsed.motivation_note || "").trim().slice(0, 800) ||
+    buildDeterministicMorningMotivation({ budget, energyMode, coreTask: fallbackTask });
+
+  const reqKey = String(parsed.recommended_cand_key || parsed.source_ref_id || "").trim();
+  const pool = Array.isArray(candidatePool) ? candidatePool : [];
+  const matched = pool.find((c) => c.cand_key === reqKey || (c.source_ref_id && c.source_ref_id === reqKey));
+
+  if (!matched) {
+    return {
+      coreTask: fallbackTask,
+      motivationNote,
+      cloudCandidateAccepted: false,
+      validationCode: "INVALID_CANDIDATE_ID_FALLBACK"
+    };
+  }
+
+  const maxAvail = Math.max(10, Number(budget?.available_minutes || 0));
+  if (Number(budget?.available_minutes || 0) < 10) {
+    return {
+      coreTask: fallbackTask,
+      motivationNote,
+      cloudCandidateAccepted: false,
+      validationCode: "INSUFFICIENT_AVAILABLE_TIME_FALLBACK"
+    };
+  }
+
+  const rawEst = Number(parsed.estimated_minutes);
+  const isLite = energyMode === "low" || energyMode === "recovery" || maxAvail < 35;
+  const estMinutes = Number.isFinite(rawEst) && rawEst >= 5
+    ? Math.min(Math.floor(rawEst), maxAvail, isLite ? 20 : 90)
+    : fallbackTask.estimated_minutes;
+
+  // Validate start slot: must be >= started_at_kst AND must not overlap any remaining event
+  const startedMin = hhmmToMinutes(budget?.started_at_kst || "06:30", 390);
+  const proposedStart = String(parsed.recommended_start_kst || "").trim();
+  const propStartMin = /^([01]\d|2[0-3]):([0-5]\d)$/.test(proposedStart) ? hhmmToMinutes(proposedStart, -1) : -1;
+  const propEndMin = propStartMin >= 0 ? propStartMin + estMinutes : -1;
+
+  let slotValid = propStartMin >= startedMin;
+  if (slotValid && Array.isArray(events)) {
+    for (const ev of events) {
+      const es = hhmmToMinutes(String(ev?.start || "").slice(0, 5), -1);
+      const ee = hhmmToMinutes(String(ev?.end || "").slice(0, 5), -1);
+      if (es >= 0 && ee > es && propStartMin < ee && propEndMin > es) {
+        slotValid = false;
+        break;
+      }
+    }
+  }
+
+  const finalStartKst = slotValid ? proposedStart : (budget?.recommended_slot_start_kst || fallbackTask.start_time_kst);
+  const reason = String(parsed.selection_reason || "").trim().slice(0, 260) || matched.default_reason;
+  const title = matched.title;
+  const steps = isLite
+    ? [{ text: `부담 없이 「${title.slice(0, 40)}」 열어서 첫 부분만 확인하기`, minutes: estMinutes }]
+    : [
+        { text: "작업 자료·화면 열고 범위 확인하기", minutes: Math.min(10, Math.max(5, Math.round(estMinutes * 0.25))) },
+        { text: `「${title.slice(0, 40)}」 핵심 부분 집중 실행`, minutes: Math.max(10, Math.round(estMinutes * 0.55)) },
+        { text: "진행 상태 체크 및 다음 중단 지점 남기기", minutes: Math.max(5, Math.round(estMinutes * 0.2)) }
+      ];
+
+  return {
+    coreTask: {
+      source_kind: matched.source_kind,
+      source_ref_id: matched.source_ref_id,
+      title,
+      selection_reason: reason,
+      start_time_kst: finalStartKst,
+      estimated_minutes: estMinutes,
+      steps,
+      reduced_fallback: {
+        title: `[10분 초경량] ${title.slice(0, 60)}`,
+        estimated_minutes: 10,
+        steps: [{ text: "10분만 열어서 첫 1단계만 가볍게 확인하기", minutes: 10 }],
+        done_criteria: "10분 확인 또는 중단 지점 메모"
+      },
+      done_criteria: matched.done_criteria,
+      is_lite_mode: isLite,
+      approval_status: "candidate",
+      execution_status: "pending"
+    },
+    motivationNote,
+    cloudCandidateAccepted: true,
+    slotConflictCorrected: !slotValid && propStartMin >= 0,
+    validationCode: "CLOUD_CANDIDATE_VALIDATED"
+  };
 }
 
 /**

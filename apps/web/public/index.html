@@ -120,12 +120,23 @@
               <button type="button" class="s2-subtab active" data-s2-tab="morning" role="tab" aria-selected="true">☀️ 아침 시작</button>
               <button type="button" class="s2-subtab" data-s2-tab="daytime" role="tab" aria-selected="false">⚡ 일상 지원</button>
               <button type="button" class="s2-subtab" data-s2-tab="evening" role="tab" aria-selected="false">🌙 저녁 마무리</button>
+              <button type="button" class="s2-subtab" data-s2-tab="inbox" role="tab" aria-selected="false">📋 상담 검토함</button>
               <button type="button" class="s2-subtab" data-s2-tab="prefs" role="tab" aria-selected="false">🔔 알림·DND</button>
             </div>
 
             <!-- 1. 아침 시작 (Morning Start & Core Task) -->
             <div id="s2PanelMorning" class="s2-subpanel">
-              <div id="s2PrevRefBanner" class="s2-banner hidden"></div>
+              <div id="s2PrevRefBanner" class="s2-suggest-card hidden">
+                <div class="card-head">
+                  <strong id="s2PrevRefTitle" style="font-size:12.5px;">📌 전날 남긴 내일 첫 행동</strong>
+                  <span id="s2PrevRefBadge" class="pill">자동 이월 아님</span>
+                </div>
+                <p id="s2PrevRefText" class="body-muted" style="margin:0;font-weight:700;color:var(--text-primary);"></p>
+                <div id="s2PrevRefActions" class="btn-row" style="flex-wrap:wrap;">
+                  <button id="btnS2ImportHandoff" class="btn secondary sm" type="button">📥 오늘 핵심 행동 후보로 가져오기</button>
+                  <button id="btnS2SkipHandoff" class="btn outline sm" type="button">⏭ 건너뛰기</button>
+                </div>
+              </div>
 
               <div id="s2BeforeStartBox" class="s2-launcher-box">
                 <div class="micro-label" id="s2LauncherBench">정시 알림 06:30 KST · 클릭 시각 기점 자동 계산</div>
@@ -137,7 +148,7 @@
               </div>
 
               <div id="s2AfterStartBox" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
-                <div class="s2-meter-wrap">
+                <div id="s2MeterBox" class="s2-meter-wrap">
                   <div class="card-head">
                     <strong id="s2StartedAtLabel" style="font-size:13px;">☀️ 오늘 시작됨</strong>
                     <span id="s2RemainTimeLabel" class="pill ok">남은 가용 시간</span>
@@ -146,7 +157,7 @@
                   <div class="s2-chips-row" id="s2MorningChips"></div>
                 </div>
 
-                <div class="s2-core-box">
+                <div class="s2-core-box" id="s2CoreTaskCardBox">
                   <div class="card-head">
                     <span class="micro-label accent-rose-text">🎯 TODAY'S CORE TASK · 핵심 1개</span>
                     <span id="s2CoreSourceBadge" class="pill">원본 참조</span>
@@ -238,22 +249,84 @@
               </div>
             </div>
 
-            <!-- 3. 저녁 마무리 (Evening Review · 수고했어, 오늘도) -->
+            <!-- 3. 저녁 마무리 (Evening Review · 수고했어, 오늘도 + Feature A 내일 첫 행동 분리) -->
             <div id="s2PanelEvening" class="s2-subpanel hidden">
               <div id="s2EveningSummaryGrid" class="s2-metrics-grid"></div>
               <div id="s2EveningItemsList" class="stack-list"></div>
-              <textarea id="s2EveningAchieve" rows="2" placeholder="오늘 작게라도 해낸 것, 도움이 된 방법, 내일 참고할 한 줄..."></textarea>
-              <input id="s2EveningCandidateInput" type="text" maxlength="200" placeholder="(선택) 장기 기억 후보(pending)로 남길 한 줄" />
+              <label class="s2-field-block">
+                <span class="micro-label">✨ 오늘 해낸 일 · 도움이 된 방법 (선택)</span>
+                <textarea id="s2EveningAchieve" rows="2" placeholder="예: 고객 상담을 마쳤다 / 10분 초경량 시작이 도움이 됐다"></textarea>
+              </label>
+              <label class="s2-field-block">
+                <span class="micro-label">🌅 내일 첫 행동 (선택 · 내일 아침 후보로 연결)</span>
+                <input id="s2EveningNextAction" type="text" maxlength="200" placeholder="예: 요청받은 자료를 확인한다" />
+              </label>
+              <label class="s2-field-block">
+                <span class="micro-label">🧠 장기 기억 후보 (선택 · pending 검토함 분리)</span>
+                <input id="s2EveningCandidateInput" type="text" maxlength="200" placeholder="(선택) 장기 기억 후보로 남길 한 줄" />
+              </label>
               <div class="btn-row" style="flex-wrap:wrap;">
                 <button id="btnS2SaveEvening" class="btn primary sm" type="button">📘 일일 리뷰 저장</button>
                 <button id="btnS2SkipEvening" class="btn outline sm" type="button">⏭ 오늘은 건너뛰기</button>
               </div>
               <div id="s2GoodnightStrip" class="recovery-guidance-box hidden"></div>
+
+              <div class="s2-core-box" id="s2PatternSummaryBox">
+                <div class="card-head">
+                  <span class="micro-label">📊 장기 패턴 요약 (S2-OPT-01 · 참고용)</span>
+                  <div class="btn-row" style="gap:4px;">
+                    <button id="btnS2PatternWeekly" class="btn outline sm" type="button">7일</button>
+                    <button id="btnS2PatternMonthly" class="btn outline sm" type="button">30일</button>
+                  </div>
+                </div>
+                <div id="s2PatternMetrics" class="s2-metrics-grid"></div>
+                <p id="s2PatternInsight" class="body-muted" style="margin:0;">7일 또는 30일 버튼을 눌러 승인된 기록 기반 생활 패턴 요약을 확인해 보세요. (자동 목표 변경 없음 · 비진단)</p>
+              </div>
             </div>
 
-            <!-- 4. 알림·DND 설정 -->
+            <!-- 4. 상담 후 할 일 검토함 (Feature B · 통화/메일 추출 -> 수정 -> 승인 카드 -> 일정/할 일 등록) -->
+            <div id="s2PanelInbox" class="s2-subpanel hidden">
+              <div class="s2-core-box">
+                <div class="card-head">
+                  <span class="micro-label">📋 상담 후 할 일 추출 (외부 AI 전송 0건 · 승인 전 등록 0건)</span>
+                  <span id="s2InboxEmailScopeBadge" class="pill">메일 기본 꺼짐</span>
+                </div>
+                <div class="s2-inbox-controls">
+                  <label class="s2-metric-tile">
+                    <span class="micro-label">출처 선택</span>
+                    <select id="s2InboxSource">
+                      <option value="call">📞 통화 메모·문장</option>
+                      <option value="email">✉️ 메일 문장 (읽기 범위 켜짐 시)</option>
+                    </select>
+                  </label>
+                  <label class="s2-metric-tile">
+                    <span class="micro-label">상대방·제목 메모 (선택)</span>
+                    <input id="s2InboxCounterpart" type="text" maxlength="40" placeholder="예: 김팀장 / 파트너 미팅" />
+                  </label>
+                </div>
+                <textarea id="s2InboxText" rows="2" placeholder="직접 선택한 상담 문장을 적어주세요. 예: 금요일에 다시 연락드리기. 내일 오후 3시에 자료 검토 미팅 잡기."></textarea>
+                <label class="s2-check-row">
+                  <input id="s2InboxAccessApproved" type="checkbox" />
+                  <span>내가 직접 선택한 문장이며 후보 추출 접근을 승인합니다 (비밀번호·계좌·카드·인증번호 자동 차단)</span>
+                </label>
+                <div class="btn-row" style="flex-wrap:wrap;">
+                  <button id="btnS2ExtractInbox" class="btn primary sm" type="button">🔍 후보 추출하기</button>
+                  <button id="btnS2RefreshInbox" class="btn outline sm" type="button">↻ 검토함 새로고침</button>
+                </div>
+              </div>
+
+              <div class="s2-core-box">
+                <div class="card-head">
+                  <span class="micro-label">🗂 후보 검토 목록 (제목·날짜·시간 수정 후 승인 카드 → 등록)</span>
+                  <span id="s2InboxCountBadge" class="pill">0건</span>
+                </div>
+                <div id="s2InboxCandidatesList" class="stack-list"></div>
+              </div>
+            </div>
+
+            <!-- 5. 알림·DND 설정 + Feature C 발송 상태 확인란 -->
             <div id="s2PanelPrefs" class="s2-subpanel hidden">
-              <div class="s2-metrics-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+              <div class="s2-metrics-grid s2-prefs-grid">
                 <label class="s2-metric-tile">
                   <span class="micro-label">☀️ 아침 시작 (KST)</span>
                   <input id="s2PrefMorning" type="time" value="06:30" />
@@ -271,9 +344,41 @@
                   <input id="s2PrefDndEnd" type="time" value="06:30" />
                 </label>
               </div>
-              <div class="btn-row">
+              <label class="s2-check-row">
+                <input id="s2PrefEmailScope" type="checkbox" />
+                <span>✉️ 메일 후보 추출 최소 읽기 범위 허용 (기본 비활성화 유지 권장)</span>
+              </label>
+              <div class="btn-row" style="flex-wrap:wrap;">
                 <button id="btnS2SavePrefs" class="btn primary sm" type="button">✓ 알림·DND 설정 저장</button>
                 <span id="s2PrefStatus" class="body-muted" style="margin:0;">비필수 안내 일 최대 2회</span>
+              </div>
+
+              <div class="s2-core-box" id="s2DeliveryStatusBox">
+                <div class="card-head">
+                  <span class="micro-label">📡 정시 알림 발송 상태 (원문 제외 · 진단 전용)</span>
+                  <button id="btnS2RefreshDelivery" class="btn outline sm" type="button">↻ 상태 확인</button>
+                </div>
+                <div class="s2-metrics-grid">
+                  <div class="s2-metric-tile">
+                    <span class="micro-label">⏰ 다음 예정 시각</span>
+                    <strong id="s2DelivNextTime">확인 중...</strong>
+                  </div>
+                  <div class="s2-metric-tile">
+                    <span class="micro-label">📨 마지막 발송 결과·시각</span>
+                    <strong id="s2DelivLastSent">아직 발송 기록이 없어요</strong>
+                  </div>
+                  <div class="s2-metric-tile">
+                    <span class="micro-label">⏭ 최근에 건너뛴 이유</span>
+                    <strong id="s2DelivLastSkipped">건너뛴 기록 없음</strong>
+                  </div>
+                </div>
+                <div class="btn-row" style="flex-wrap:wrap;">
+                  <button id="btnS2SnoozeMorningSlot" class="btn outline sm" type="button">⏸ 오늘 아침 알림 30분 연기</button>
+                  <button id="btnS2DismissMorningSlot" class="btn outline sm" type="button">🔕 오늘 아침 알림 해제</button>
+                  <button id="btnS2SnoozeEveningSlot" class="btn outline sm" type="button">⏸ 오늘 저녁 알림 30분 연기</button>
+                  <button id="btnS2DismissEveningSlot" class="btn outline sm" type="button">🔕 오늘 저녁 알림 해제</button>
+                </div>
+                <div id="s2DelivRecentList" class="stack-list"></div>
               </div>
             </div>
           </section>

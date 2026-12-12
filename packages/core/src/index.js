@@ -40,8 +40,10 @@ export {
   computeRemainingScheduleBudget,
   buildDataFreshnessReport,
   selectDeterministicCoreTask,
+  buildCoreTaskCandidatePool,
   buildDeterministicMorningMotivation,
   buildCloudMorningPrompt,
+  applyValidatedCloudMorningRecommendation,
   buildAdaptiveDayProposal,
   evaluateGoalCompassDrift,
   buildEveningComparison,
@@ -55,8 +57,11 @@ export {
   sanitizeCandidateTitle,
   isWithinDndWindow,
   evaluateProactiveEvent,
+  parseKoreanDateHintWithMeta,
   extractCallTranscriptCandidates,
-  extractEmailCandidates
+  extractEmailCandidates,
+  mapProactiveReasonToKorean,
+  computeScheduledProactivePlan
 } from "./proactive-engine.js";
 
 export {
@@ -73,3 +78,8 @@ export {
   buildMinimalRouterLog,
   validateLocalHelperOutput
 } from "./ai-router.js";
+
+export {
+  buildLongTermPatternSummary,
+  runLocalAiBatchAssistant
+} from "./stage2-optional.js";

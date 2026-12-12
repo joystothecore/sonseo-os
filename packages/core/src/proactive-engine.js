@@ -234,27 +234,76 @@ export function evaluateProactiveEvent({
   };
 }
 
-function parseKoreanDateHint(text, baseKstDate) {
-  const isoMatch = text.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
-  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+const KOR_WEEKDAY_MAP = {
+  일: 0,
+  월: 1,
+  화: 2,
+  수: 3,
+  목: 4,
+  금: 5,
+  토: 6
+};
 
-  const mdMatch = text.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/);
+export function parseKoreanDateHintWithMeta(text, baseKstDate) {
+  const s = String(text || "");
+  const isoMatch = s.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (isoMatch) return { date: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`, needsConfirmation: false };
+
+  const mdMatch = s.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/);
   if (mdMatch) {
     const year = String(baseKstDate || "2026-12-11").slice(0, 4);
-    return `${year}-${String(mdMatch[1]).padStart(2, "0")}-${String(mdMatch[2]).padStart(2, "0")}`;
+    return {
+      date: `${year}-${String(mdMatch[1]).padStart(2, "0")}-${String(mdMatch[2]).padStart(2, "0")}`,
+      needsConfirmation: false
+    };
   }
 
   const baseMs = Date.parse(`${baseKstDate || "2026-12-11"}T00:00:00Z`);
-  if (/내일/.test(text) && Number.isFinite(baseMs)) {
-    return new Date(baseMs + 86400 * 1000).toISOString().slice(0, 10);
+  if (/내일/.test(s) && Number.isFinite(baseMs)) {
+    return { date: new Date(baseMs + 86400 * 1000).toISOString().slice(0, 10), needsConfirmation: false };
   }
-  if (/모레/.test(text) && Number.isFinite(baseMs)) {
-    return new Date(baseMs + 2 * 86400 * 1000).toISOString().slice(0, 10);
+  if (/모레/.test(s) && Number.isFinite(baseMs)) {
+    return { date: new Date(baseMs + 2 * 86400 * 1000).toISOString().slice(0, 10), needsConfirmation: false };
   }
-  if (/오늘/.test(text)) {
-    return baseKstDate || null;
+  if (/오늘/.test(s)) {
+    return { date: baseKstDate || null, needsConfirmation: false };
   }
-  return null;
+
+  const wdMatch = s.match(/(다음\s*주\s*|이번\s*주\s*)?([월화수목금토일])요일/);
+  if (wdMatch && Number.isFinite(baseMs)) {
+    const prefix = (wdMatch[1] || "").replace(/\s+/g, "");
+    const targetDow = KOR_WEEKDAY_MAP[wdMatch[2]];
+    const baseDow = new Date(baseMs).getUTCDay();
+    let diff = (targetDow - baseDow + 7) % 7;
+    if (prefix === "다음주") {
+      diff = diff === 0 ? 7 : diff + (targetDow <= baseDow ? 0 : 7);
+      // Ensure "다음주 X요일" always lands in next calendar week (Mon..Sun) or at least +7 if ambiguous
+      const daysToNextMon = ((1 - baseDow + 7) % 7) || 7;
+      const offsetFromMon = (targetDow + 6) % 7;
+      diff = daysToNextMon + offsetFromMon;
+    } else if (diff === 0) {
+      diff = 7; // e.g. on Friday saying "금요일에 다시 연락" proposes next Friday for confirmation
+    }
+    return {
+      date: new Date(baseMs + diff * 86400 * 1000).toISOString().slice(0, 10),
+      needsConfirmation: true
+    };
+  }
+
+  if (/다음\s*주/.test(s) && Number.isFinite(baseMs)) {
+    const baseDow = new Date(baseMs).getUTCDay();
+    const daysToNextMon = ((1 - baseDow + 7) % 7) || 7;
+    return {
+      date: new Date(baseMs + daysToNextMon * 86400 * 1000).toISOString().slice(0, 10),
+      needsConfirmation: true
+    };
+  }
+
+  return { date: null, needsConfirmation: false };
+}
+
+function parseKoreanDateHint(text, baseKstDate) {
+  return parseKoreanDateHintWithMeta(text, baseKstDate).date;
 }
 
 function parseKoreanTimeHint(text) {
@@ -277,7 +326,7 @@ function parseKoreanTimeHint(text) {
 }
 
 const ACTION_CUE_REGEX =
-  /(?:약속|미팅|회의|통화|전화|보내|전달|제출|마감|확인|예약|결제|방문|계약|수정|검토|공유|회신|답장|준비|만나|deadline|meeting|follow[\s-]?up|invoice|due)/i;
+  /(?:약속|미팅|회의|통화|전화|연락|안내|요청|보내|전달|제출|마감|확인|예약|결제|방문|계약|수정|검토|공유|회신|답장|준비|만나|정리|체크|발송|deadline|meeting|follow[\s-]?up|invoice|due)/i;
 const SCHEDULE_CUE_REGEX = /(?:약속|미팅|회의|예약|방문|만나|meeting|시\b|\d{1,2}:\d{2})/i;
 
 /**
@@ -333,21 +382,24 @@ export function extractCallTranscriptCandidates({
 
   for (const s of sentences) {
     if (!ACTION_CUE_REGEX.test(s)) continue;
-    const dueDate = parseKoreanDateHint(s, kstDate);
+    const dateMeta = parseKoreanDateHintWithMeta(s, kstDate);
+    const dueDate = dateMeta.date;
     const dueTime = parseKoreanTimeHint(s);
     const candidateType = SCHEDULE_CUE_REGEX.test(s) && (dueDate || dueTime) ? "schedule_candidate" : "task_candidate";
     const title = sanitizeCandidateTitle(s, 90);
     if (!title || seenTitles.has(title)) continue;
     seenTitles.add(title);
 
+    const baseRef = callMeta.call_id ? String(callMeta.call_id).slice(0, 48) : "call";
     candidates.push({
       candidate_type: candidateType,
       source_kind: "call_transcript",
-      source_ref_id: callMeta.call_id ? String(callMeta.call_id).slice(0, 64) : null,
+      source_ref_id: dateMeta.needsConfirmation ? `${baseRef}#confirm_date` : (callMeta.call_id ? String(callMeta.call_id).slice(0, 64) : null),
       counterpart_label: callMeta.counterpart_label ? sanitizeCandidateTitle(callMeta.counterpart_label, 40) : null,
       title,
       due_date_kst: dueDate,
       due_time_kst: dueTime,
+      date_needs_confirmation: dateMeta.needsConfirmation,
       review_status: "pending",
       requires_user_approval: true,
       external_ai_sent: false,
@@ -432,21 +484,26 @@ export function extractEmailCandidates({
 
   for (const chunk of chunks) {
     if (!ACTION_CUE_REGEX.test(chunk)) continue;
-    const dueDate = parseKoreanDateHint(chunk, kstDate) || parseKoreanDateHint(subject, kstDate);
+    const chunkMeta = parseKoreanDateHintWithMeta(chunk, kstDate);
+    const subjMeta = chunkMeta.date ? { date: null, needsConfirmation: false } : parseKoreanDateHintWithMeta(subject, kstDate);
+    const dueDate = chunkMeta.date || subjMeta.date;
+    const needsConf = Boolean(chunkMeta.date ? chunkMeta.needsConfirmation : subjMeta.needsConfirmation);
     const dueTime = parseKoreanTimeHint(chunk) || parseKoreanTimeHint(subject);
     const candidateType = SCHEDULE_CUE_REGEX.test(chunk) && (dueDate || dueTime) ? "schedule_candidate" : "task_candidate";
     const title = sanitizeCandidateTitle(chunk, 90);
     if (!title || seen.has(title)) continue;
     seen.add(title);
 
+    const baseRef = email.message_id ? String(email.message_id).slice(0, 48) : "email";
     candidates.push({
       candidate_type: candidateType,
       source_kind: "email_readonly",
-      source_ref_id: email.message_id ? String(email.message_id).slice(0, 64) : null,
+      source_ref_id: needsConf ? `${baseRef}#confirm_date` : (email.message_id ? String(email.message_id).slice(0, 64) : null),
       sender_label: email.sender_domain ? sanitizeCandidateTitle(email.sender_domain, 40) : null,
       title,
       due_date_kst: dueDate,
       due_time_kst: dueTime,
+      date_needs_confirmation: needsConf,
       review_status: "pending",
       requires_user_approval: true,
       external_ai_sent: false,
@@ -462,5 +519,187 @@ export function extractEmailCandidates({
     auto_mutated: false,
     raw_email_stored: false,
     candidates
+  };
+}
+
+/**
+ * Friendly Korean diagnostic mapper for Feature C (zero personal body text).
+ */
+export function mapProactiveReasonToKorean({ decision = "", reasonCode = "", status = "" } = {}) {
+  const st = String(status || "").toLowerCase();
+  const rc = String(reasonCode || "").toUpperCase();
+  const dec = String(decision || "").toLowerCase();
+
+  if (st === "snoozed" || rc === "USER_SNOOZED") return "내가 연기함";
+  if (st === "dismissed" || rc === "USER_DISMISSED") return "내가 해제함";
+  if (st === "failed" || rc === "TELEGRAM_SEND_FAILED" || rc === "CHANNEL_SEND_FAILED" || rc === "TELEGRAM_SEND_BLOCKED") {
+    return "전송 실패";
+  }
+  if (dec === "suppressed_dnd" || rc === "DND_WINDOW_ACTIVE") return "방해 금지 시간";
+  if (dec === "suppressed_budget" || rc === "DAILY_NON_ESSENTIAL_BUDGET_EXHAUSTED") return "오늘 안내 한도 도달";
+  if (dec === "suppressed_paused" || rc === "PROACTIVE_PAUSED_BY_OWNER") return "오늘 알림 일시중지됨";
+  if (dec === "suppressed_muted" || rc === "EVENT_TYPE_MUTED") return "알림 유형 꺼짐";
+  if (dec === "suppressed_channel" || rc === "CHANNEL_DISABLED") return "발송 채널 꺼짐";
+  if (dec === "suppressed_duplicate" || rc === "DUPLICATE_EVENT_DEDUPED") return "중복 방지(이미 처리됨)";
+  if (st === "sent" || rc === "DELIVERED") return "발송됨";
+  if (st === "pending" || rc === "PENDING_WAIT") return "발송 대기";
+  if (dec === "allow") return st === "active" ? "발송됨" : "발송 대기";
+  return rc || "기록됨";
+}
+
+function isoToKstDisplay(isoStr) {
+  const ms = Date.parse(String(isoStr || ""));
+  if (!Number.isFinite(ms)) return null;
+  const kst = new Date(ms + 9 * 3600 * 1000).toISOString();
+  return `${kst.slice(0, 10)} ${kst.slice(11, 16)} KST`;
+}
+
+/**
+ * Item 1 & Feature C:
+ * Computes due scheduled slots (5-min Cron compatible, e.g. 06:32 caught by 06:35 tick,
+ * snoozed slots firing at snoozed_until, dismissed slots never firing) AND builds
+ * sanitized delivery diagnostics (zero personal notification bodies or transcripts).
+ */
+export function computeScheduledProactivePlan({
+  prefs = {},
+  recentEvents = [],
+  nowMs = Date.now(),
+  catchupWindowMinutes = 20
+} = {}) {
+  const nowIso = new Date(nowMs).toISOString();
+  const kstDate = isoToKstDate(nowIso);
+  const nowKstMin = isoToKstMinutes(nowIso);
+  const tomorrowKstDate = new Date(Date.parse(`${kstDate}T00:00:00Z`) + 86400 * 1000).toISOString().slice(0, 10);
+
+  const morningHhmm = prefs.morning_time_kst || "06:30";
+  const eveningHhmm = prefs.evening_time_kst || "21:30";
+  const morningMin = hhmmToMinutes(morningHhmm, 390);
+  const eveningMin = hhmmToMinutes(eveningHhmm, 1290);
+
+  const slots = [
+    {
+      slot: "morning",
+      event_type: "scheduled_morning",
+      target_hhmm: morningHhmm,
+      target_min: morningMin,
+      dedup_key: `${kstDate}:scheduled_morning`,
+      title: "정시 아침 시작 안내"
+    },
+    {
+      slot: "evening",
+      event_type: "scheduled_evening",
+      target_hhmm: eveningHhmm,
+      target_min: eveningMin,
+      dedup_key: `${kstDate}:scheduled_evening`,
+      title: "정시 저녁 마무리 안내"
+    }
+  ];
+
+  const eventsList = Array.isArray(recentEvents) ? recentEvents : [];
+  const byDedup = new Map();
+  for (const ev of eventsList) {
+    if (ev && ev.dedup_key && !byDedup.has(ev.dedup_key)) {
+      byDedup.set(ev.dedup_key, ev);
+    }
+  }
+
+  const dueSlots = [];
+  const nextScheduled = {};
+
+  for (const s of slots) {
+    const existing = byDedup.get(s.dedup_key) || null;
+    const st = existing ? String(existing.status || "").toLowerCase() : null;
+
+    if (existing && st === "dismissed") {
+      // Dismissed today -> never fire today; next is tomorrow
+      nextScheduled[s.slot] = `${tomorrowKstDate} ${s.target_hhmm} KST`;
+      continue;
+    }
+
+    if (existing && (st === "sent" || (existing.decision === "allow" && st === "active") || st === "failed")) {
+      // Already delivered (or failed single-shot) today -> next is tomorrow
+      nextScheduled[s.slot] = `${tomorrowKstDate} ${s.target_hhmm} KST`;
+      continue;
+    }
+
+    if (existing && st === "snoozed" && existing.snoozed_until) {
+      const snoozeMs = Date.parse(existing.snoozed_until);
+      if (Number.isFinite(snoozeMs)) {
+        if (nowMs >= snoozeMs) {
+          dueSlots.push({ ...s, existing, trigger_reason: "snooze_due" });
+          nextScheduled[s.slot] = isoToKstDisplay(existing.snoozed_until);
+        } else {
+          nextScheduled[s.slot] = isoToKstDisplay(existing.snoozed_until);
+        }
+        continue;
+      }
+    }
+
+    // If previously suppressed today (e.g. DND or budget), only re-evaluate if not already recorded as terminal skip for this exact minute/window
+    const inCatchupWindow = nowKstMin >= s.target_min && nowKstMin < s.target_min + catchupWindowMinutes;
+    if (inCatchupWindow && !existing) {
+      dueSlots.push({ ...s, existing: null, trigger_reason: "scheduled_window" });
+      nextScheduled[s.slot] = `${kstDate} ${s.target_hhmm} KST`;
+    } else if (nowKstMin < s.target_min) {
+      nextScheduled[s.slot] = `${kstDate} ${s.target_hhmm} KST`;
+    } else {
+      nextScheduled[s.slot] = `${tomorrowKstDate} ${s.target_hhmm} KST`;
+    }
+  }
+
+  // Sanitized diagnostics (strictly excludes personal bodies & consultation text)
+  const sorted = [...eventsList].sort((a, b) =>
+    String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || ""))
+  );
+
+  let lastDelivery = null;
+  let lastSkipped = null;
+  const recentDiagnostics = [];
+
+  for (const ev of sorted.slice(0, 15)) {
+    const st = String(ev.status || "").toLowerCase();
+    const dec = String(ev.decision || "").toLowerCase();
+    const rc = String(ev.reason_code || "");
+    const labelKo = mapProactiveReasonToKorean({ decision: dec, reasonCode: rc, status: st });
+    const tsKst = isoToKstDisplay(ev.updated_at || ev.created_at) || `${ev.kst_date || kstDate} KST`;
+
+    const diag = {
+      id: ev.id,
+      ts_kst: tsKst,
+      event_type: ev.event_type,
+      channel: ev.channel || "web",
+      status: st,
+      decision: dec,
+      reason_code: rc,
+      label_ko: labelKo
+    };
+    if (recentDiagnostics.length < 10) recentDiagnostics.push(diag);
+
+    if (!lastDelivery && (st === "sent" || (dec === "allow" && st === "active") || st === "failed")) {
+      lastDelivery = diag;
+    }
+    if (
+      !lastSkipped &&
+      (dec.startsWith("suppressed_") || st === "snoozed" || st === "dismissed" || st === "failed" || st === "skipped")
+    ) {
+      lastSkipped = diag;
+    }
+  }
+
+  return {
+    kst_date: kstDate,
+    now_kst_hhmm: minutesToHhmm(nowKstMin),
+    due_slots: dueSlots,
+    delivery_status: {
+      has_records: sorted.length > 0,
+      empty_message_ko: sorted.length === 0 ? "아직 발송 기록이 없어요" : null,
+      next_scheduled: {
+        morning_kst: nextScheduled.morning,
+        evening_kst: nextScheduled.evening
+      },
+      last_delivery: lastDelivery,
+      last_skipped: lastSkipped,
+      recent_diagnostics: recentDiagnostics
+    }
   };
 }

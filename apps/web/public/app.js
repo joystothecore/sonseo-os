@@ -3539,7 +3539,10 @@ const S2_STATE = {
   prevRef: null,
   dismissedChargeSuggest: false,
   eveningComparison: null,
-  eveningUserMap: {}
+  eveningUserMap: {},
+  eveningLoadedReviewId: null,
+  inboxCandidates: [],
+  deliveryStatus: null
 };
 
 function s2CreateMetricTile(label, value) {
@@ -3558,13 +3561,30 @@ function s2CreateMetricTile(label, value) {
 function renderS2Morning() {
   const beforeBox = $("s2BeforeStartBox");
   const afterBox = $("s2AfterStartBox");
+  const meterBox = $("s2MeterBox");
   const prevBanner = $("s2PrevRefBanner");
   if (!beforeBox || !afterBox) return;
 
+  const prev = S2_STATE.prevRef;
   if (prevBanner) {
-    if (S2_STATE.prevRef && (S2_STATE.prevRef.next_day_handoff_note || S2_STATE.prevRef.incomplete_reason)) {
+    const handoffText = String(prev?.next_day_handoff_note || "").trim();
+    const fallbackNote = String(prev?.incomplete_reason || "").trim();
+    if (prev && !prev.already_skipped && (handoffText || fallbackNote)) {
       prevBanner.classList.remove("hidden");
-      prevBanner.textContent = `📌 이전 리뷰(${S2_STATE.prevRef.kst_date} · 자동 이월 아님): ${S2_STATE.prevRef.next_day_handoff_note || S2_STATE.prevRef.incomplete_reason}`;
+      if ($("s2PrevRefTitle")) {
+        $("s2PrevRefTitle").textContent = handoffText
+          ? `📌 전날(${prev.kst_date}) 남긴 내일 첫 행동`
+          : `📌 이전 리뷰(${prev.kst_date}) 참고 메모`;
+      }
+      if ($("s2PrevRefBadge")) {
+        $("s2PrevRefBadge").textContent = prev.already_imported ? "✓ 오늘 후보로 가져옴" : "자동 이월 아님";
+      }
+      if ($("s2PrevRefText")) {
+        $("s2PrevRefText").textContent = handoffText || fallbackNote;
+      }
+      if ($("s2PrevRefActions")) {
+        $("s2PrevRefActions").classList.toggle("hidden", !handoffText || Boolean(prev.already_imported));
+      }
     } else {
       prevBanner.classList.add("hidden");
     }
@@ -3572,51 +3592,63 @@ function renderS2Morning() {
 
   const cycle = S2_STATE.cycle;
   const isStarted = Boolean(cycle && cycle.status === "started");
+  const hasCoreCandidate = Array.isArray(S2_STATE.coreTasks) && S2_STATE.coreTasks.length > 0;
   beforeBox.classList.toggle("hidden", isStarted);
-  afterBox.classList.toggle("hidden", !isStarted);
-  if (!isStarted) return;
+  afterBox.classList.toggle("hidden", !isStarted && !hasCoreCandidate);
+  if (meterBox) meterBox.classList.toggle("hidden", !isStarted);
+  if ($("s2MotivationStrip")) $("s2MotivationStrip").classList.toggle("hidden", !isStarted);
+  if (!isStarted && !hasCoreCandidate) return;
 
-  const startHhmm = cycle.morning_started_at
-    ? new Date(Date.parse(cycle.morning_started_at) + 9 * 3600 * 1000).toISOString().slice(11, 16)
-    : "06:30";
-  if ($("s2StartedAtLabel")) {
-    $("s2StartedAtLabel").textContent = cycle.is_late_start
-      ? `🕑 ${startHhmm} 기점으로 시작됨`
-      : `☀️ ${startHhmm} 정시 출발`;
-  }
-  const avail = Number(cycle.available_minutes || 0);
-  const h = Math.floor(avail / 60);
-  const m = avail % 60;
-  if ($("s2RemainTimeLabel")) {
-    $("s2RemainTimeLabel").textContent = `가용 여유 ${h > 0 ? `${h}시간 ` : ""}${m}분`;
-  }
+  if (isStarted) {
+    const startHhmm = cycle.morning_started_at
+      ? new Date(Date.parse(cycle.morning_started_at) + 9 * 3600 * 1000).toISOString().slice(11, 16)
+      : "06:30";
+    if ($("s2StartedAtLabel")) {
+      $("s2StartedAtLabel").textContent = cycle.is_late_start
+        ? `🕑 ${startHhmm} 기점으로 시작됨`
+        : `☀️ ${startHhmm} 정시 출발`;
+    }
+    const avail = Number(cycle.available_minutes || 0);
+    const h = Math.floor(avail / 60);
+    const m = avail % 60;
+    if ($("s2RemainTimeLabel")) {
+      $("s2RemainTimeLabel").textContent = `가용 여유 ${h > 0 ? `${h}시간 ` : ""}${m}분`;
+    }
 
-  const [sh, sm] = startHhmm.split(":").map(Number);
-  const startMin = (Number.isFinite(sh) ? sh : 6) * 60 + (Number.isFinite(sm) ? sm : 30);
-  const passedPct = Math.max(0, Math.min(100, Math.round(((startMin - 390) / 900) * 100)));
-  if ($("s2MeterPassed")) $("s2MeterPassed").style.width = `${passedPct}%`;
-  if ($("s2MeterAvail")) $("s2MeterAvail").style.width = `${100 - passedPct}%`;
+    const [sh, sm] = startHhmm.split(":").map(Number);
+    const startMin = (Number.isFinite(sh) ? sh : 6) * 60 + (Number.isFinite(sm) ? sm : 30);
+    const passedPct = Math.max(0, Math.min(100, Math.round(((startMin - 390) / 900) * 100)));
+    if ($("s2MeterPassed")) $("s2MeterPassed").style.width = `${passedPct}%`;
+    if ($("s2MeterAvail")) $("s2MeterAvail").style.width = `${100 - passedPct}%`;
 
-  const chipsEl = $("s2MorningChips");
-  if (chipsEl) {
-    chipsEl.innerHTML = "";
-    const chipTexts = [
-      cycle.morning_analysis_mode === "cloud_ai" ? "✨ 클라우드 AI (일 1회)" : "🛡 ₩0 규칙 폴백",
-      `⚡ 충돌 ${(cycle.conflicts || []).length}건`,
-      cycle.data_freshness?.health_status?.note ? `🩺 ${cycle.data_freshness.health_status.note}` : null
-    ].filter(Boolean);
-    for (const txt of chipTexts) {
-      const p = document.createElement("span");
-      p.className = "pill";
-      p.textContent = txt;
-      chipsEl.appendChild(p);
+    const chipsEl = $("s2MorningChips");
+    if (chipsEl) {
+      chipsEl.innerHTML = "";
+      const chipTexts = [
+        cycle.morning_analysis_mode === "cloud_ai" ? "✨ 클라우드 AI (일 1회)" : "🛡 ₩0 규칙 폴백",
+        `⚡ 충돌 ${(cycle.conflicts || []).length}건`,
+        cycle.data_freshness?.health_status?.note ? `🩺 ${cycle.data_freshness.health_status.note}` : null
+      ].filter(Boolean);
+      for (const txt of chipTexts) {
+        const p = document.createElement("span");
+        p.className = "pill";
+        p.textContent = txt;
+        chipsEl.appendChild(p);
+      }
+    }
+    if ($("s2MotivationStrip")) {
+      $("s2MotivationStrip").textContent = cycle.motivation_note || "";
+      $("s2MotivationStrip").classList.toggle("fallback", cycle.morning_analysis_mode !== "cloud_ai");
     }
   }
 
   const ct = S2_STATE.coreTasks[0] || null;
   if (ct) {
     if ($("s2CoreTitle")) $("s2CoreTitle").textContent = ct.title || "오늘의 핵심 행동";
-    if ($("s2CoreSourceBadge")) $("s2CoreSourceBadge").textContent = `🔗 ${ct.source_kind || "candidate"}`;
+    if ($("s2CoreSourceBadge")) {
+      const apprLabel = ct.approval_status === "approved" ? "✓ 승인됨" : ct.approval_status === "deferred" ? "⏸ 보류됨" : "승인 대기";
+      $("s2CoreSourceBadge").textContent = `🔗 ${ct.source_kind || "candidate"} · ${apprLabel}`;
+    }
     if ($("s2CoreWhyBanner")) $("s2CoreWhyBanner").textContent = `🧭 ${ct.selection_reason || "오늘 가장 중요한 1단계"}`;
     if ($("s2CoreSlot")) $("s2CoreSlot").textContent = ct.start_time_kst || "-";
     if ($("s2CoreDur")) $("s2CoreDur").textContent = `${ct.estimated_minutes || 30}분${ct.is_lite_mode ? " (초경량)" : ""}`;
@@ -3643,10 +3675,21 @@ function renderS2Morning() {
     }
     if ($("s2ExecStatusBadge")) $("s2ExecStatusBadge").textContent = ct.execution_status || "pending";
   }
+}
 
-  if ($("s2MotivationStrip")) {
-    $("s2MotivationStrip").textContent = cycle.motivation_note || "";
-    $("s2MotivationStrip").classList.toggle("fallback", cycle.morning_analysis_mode !== "cloud_ai");
+async function decideS2Handoff(decision) {
+  const res = await apiFetch("/api/daily/handoff/decision", {
+    method: "POST",
+    body: JSON.stringify({ decision })
+  });
+  if (!res.ok || !res.data?.ok) {
+    return showToast("전날 첫 행동 처리에 실패했습니다.");
+  }
+  await loadS2Today();
+  if (decision === "import") {
+    showToast(res.data.reused ? "이미 오늘 후보로 가져온 항목입니다." : "📥 오늘 핵심 행동 후보로 가져왔습니다! 승인 버튼을 눌러 확정해 보세요.");
+  } else {
+    showToast("⏭ 전날 첫 행동을 오늘은 건너뛰었습니다.");
   }
 }
 
@@ -3724,10 +3767,10 @@ async function loadS2Evening() {
   if (!res.ok || !res.data?.ok) return;
   S2_STATE.eveningComparison = res.data.comparison || { items: [], summary: { completed: 0, deferred_or_paused: 0, unverified: 0 } };
   const review = res.data.review;
-  renderS2Evening(review);
+  renderS2Evening(review, true);
 }
 
-function renderS2Evening(review = null) {
+function renderS2Evening(review = null, syncInputs = false) {
   const comp = S2_STATE.eveningComparison || { items: [], summary: { completed: 0, deferred_or_paused: 0, unverified: 0 } };
   const sumEl = $("s2EveningSummaryGrid");
   if (sumEl) {
@@ -3735,6 +3778,11 @@ function renderS2Evening(review = null) {
     sumEl.appendChild(s2CreateMetricTile("✅ 확인 완료", `${comp.summary.completed || 0}건`));
     sumEl.appendChild(s2CreateMetricTile("⏸ 보류·중단", `${comp.summary.deferred_or_paused || 0}건`));
     sumEl.appendChild(s2CreateMetricTile("❔ 미확인", `${comp.summary.unverified || 0}건`));
+  }
+
+  if (syncInputs && review) {
+    if ($("s2EveningAchieve")) $("s2EveningAchieve").value = review.achievements_text || "";
+    if ($("s2EveningNextAction")) $("s2EveningNextAction").value = review.next_day_handoff_note || "";
   }
 
   const listEl = $("s2EveningItemsList");
@@ -3766,7 +3814,7 @@ function renderS2Evening(review = null) {
           deferred_or_paused: comp.items.filter((i) => i.status === "deferred" || i.status === "paused").length,
           unverified: comp.items.filter((i) => i.status === "unverified").length
         };
-        renderS2Evening(review);
+        renderS2Evening(review, false);
       });
       listEl.appendChild(row);
     }
@@ -3796,6 +3844,11 @@ async function loadS2Today() {
     if ($("s2PrefEvening")) $("s2PrefEvening").value = S2_STATE.prefs.evening_time_kst || "21:30";
     if ($("s2PrefDndStart")) $("s2PrefDndStart").value = S2_STATE.prefs.dnd_start_kst || "22:30";
     if ($("s2PrefDndEnd")) $("s2PrefDndEnd").value = S2_STATE.prefs.dnd_end_kst || "06:30";
+    const emailOn = Boolean(S2_STATE.prefs.channel_prefs?.email_extraction_enabled);
+    if ($("s2PrefEmailScope")) $("s2PrefEmailScope").checked = emailOn;
+    if ($("s2InboxEmailScopeBadge")) {
+      $("s2InboxEmailScopeBadge").textContent = emailOn ? "✉️ 메일 범위 켜짐" : "메일 기본 꺼짐";
+    }
   }
 
   renderS2Morning();
@@ -3819,7 +3872,7 @@ async function startS2Morning(useAi = true) {
 
 async function decideS2CoreTask(decision) {
   const ct = S2_STATE.coreTasks[0];
-  if (!ct?.id) return showToast("먼저 [오늘 하루 시작!]을 눌러주세요.");
+  if (!ct?.id) return showToast("먼저 [오늘 하루 시작!] 또는 [후보 가져오기]를 눌러주세요.");
   const res = await apiFetch(`/api/daily/core-task/${ct.id}/decision`, {
     method: "POST",
     body: JSON.stringify({ decision })
@@ -3872,18 +3925,23 @@ async function runS2GoalCheck(saveAsIdea = false) {
 }
 
 async function submitS2EveningReview(status = "completed") {
-  const ach = String($("s2EveningAchieve")?.value || "").trim();
-  const cand = String($("s2EveningCandidateInput")?.value || "").trim();
+  const achEl = $("s2EveningAchieve");
+  const nextEl = $("s2EveningNextAction");
+  const candEl = $("s2EveningCandidateInput");
+  const payload = {
+    status,
+    user_confirmed_map: S2_STATE.eveningUserMap,
+    use_ai: status === "completed"
+  };
+  if (achEl) payload.achievements_text = String(achEl.value || "").trim();
+  if (nextEl) payload.next_day_handoff_note = String(nextEl.value || "").trim();
+  if (candEl && String(candEl.value || "").trim()) {
+    payload.memory_candidate_text = String(candEl.value || "").trim();
+  }
+
   const res = await apiFetch("/api/daily/evening/review", {
     method: "POST",
-    body: JSON.stringify({
-      status,
-      achievements_text: ach,
-      next_day_handoff_note: ach,
-      memory_candidate_text: cand,
-      user_confirmed_map: S2_STATE.eveningUserMap,
-      use_ai: status === "completed"
-    })
+    body: JSON.stringify(payload)
   });
   if (!res.ok || !res.data?.ok) return showToast("저녁 리뷰 저장에 실패했습니다.");
   if (res.data.safety_override) {
@@ -3893,25 +3951,394 @@ async function submitS2EveningReview(status = "completed") {
     }
     return;
   }
-  renderS2Evening(res.data.review);
-  showToast(status === "skipped" ? "⏭ 오늘 리뷰를 건너뛰었습니다 (정상 처리)." : "🌙 오늘의 일일 리뷰가 저장되었습니다!");
-  if (cand) loadMemoryPurposeView(M3_STATE.purposeView);
+  renderS2Evening(res.data.review, true);
+  showToast(status === "skipped" ? "⏭ 오늘 리뷰를 건너뛰었습니다 (정상 처리)." : "🌙 오늘 해낸 일과 내일 첫 행동이 저장되었습니다!");
+  if (payload.memory_candidate_text) loadMemoryPurposeView(M3_STATE.purposeView);
+}
+
+async function loadS2PatternSummary(period = "weekly") {
+  const res = await apiFetch(`/api/daily/patterns?period=${encodeURIComponent(period)}`);
+  if (!res.ok || !res.data?.ok || !res.data.pattern) {
+    showToast("패턴 요약을 불러오지 못했습니다.");
+    return;
+  }
+  const p = res.data.pattern;
+  const grid = $("s2PatternMetrics");
+  if (grid) {
+    grid.innerHTML = "";
+    grid.appendChild(s2CreateMetricTile("📅 기록 일수", `${p.metrics?.recorded_days ?? 0}/${p.window_days}일`));
+    grid.appendChild(s2CreateMetricTile("☀️ 아침 시작", `${p.metrics?.morning_started_days ?? 0}일`));
+    grid.appendChild(s2CreateMetricTile("🌙 저녁 리뷰", `${p.metrics?.evening_completed_days ?? 0}일`));
+  }
+  if ($("s2PatternInsight")) {
+    $("s2PatternInsight").textContent = `${p.gentle_insight || ""} · ${p.non_diagnostic_notice || ""}`;
+  }
+}
+
+/* --- Feature B: 상담 후 할 일 검토함 (통화/메일 추출 -> 수정 -> 승인 카드 -> 실제 등록) --- */
+async function loadS2InboxCandidates() {
+  const [candRes, apprRes] = await Promise.all([
+    apiFetch("/api/proactive/candidates"),
+    apiFetch("/api/approvals?status=pending")
+  ]);
+  if (apprRes.ok && Array.isArray(apprRes.data?.items)) {
+    state.approvals = apprRes.data.items;
+    renderApprovals();
+  }
+  if (!candRes.ok || !candRes.data?.ok) return;
+  S2_STATE.inboxCandidates = candRes.data.candidates || [];
+  renderS2InboxCandidates();
+}
+
+function renderS2InboxCandidates() {
+  const listEl = $("s2InboxCandidatesList");
+  const countBadge = $("s2InboxCountBadge");
+  if (!listEl) return;
+  const items = S2_STATE.inboxCandidates || [];
+  const pendingCount = items.filter((c) => c.review_status === "pending").length;
+  if (countBadge) countBadge.textContent = `대기 ${pendingCount}건 / 전체 ${items.length}건`;
+
+  listEl.innerHTML = "";
+  if (items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "item-row";
+    empty.textContent = "검토 중인 상담 후보가 없습니다. 위 입력란에 통화·메일 문장을 넣고 [후보 추출하기]를 눌러보세요.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  const pendingApprovalIds = new Set((state.approvals || []).map((a) => a.id));
+
+  for (const c of items.slice(0, 20)) {
+    const card = document.createElement("div");
+    card.className = "list-item";
+    card.style.display = "flex";
+    card.style.flexDirection = "column";
+    card.style.gap = "6px";
+
+    const head = document.createElement("div");
+    head.className = "card-head";
+    const badgesWrap = document.createElement("div");
+    badgesWrap.className = "s2-chips-row";
+
+    const srcPill = document.createElement("span");
+    srcPill.className = "pill";
+    srcPill.textContent = c.source_kind === "email_readonly" ? "✉️ 메일" : "📞 통화";
+    badgesWrap.appendChild(srcPill);
+
+    const typePill = document.createElement("span");
+    typePill.className = "pill";
+    typePill.textContent = c.candidate_type === "schedule_candidate" ? "📅 일정 후보" : "✅ 할 일 후보";
+    badgesWrap.appendChild(typePill);
+
+    if (c.date_needs_confirmation && c.review_status === "pending") {
+      const warnPill = document.createElement("span");
+      warnPill.className = "pill warn";
+      warnPill.textContent = "⚠️ 제안 날짜 확인 필요";
+      badgesWrap.appendChild(warnPill);
+    }
+
+    const stPill = document.createElement("span");
+    stPill.className = c.review_status === "approved" ? "pill ok" : "pill";
+    stPill.textContent =
+      c.review_status === "pending"
+        ? "검토 대기"
+        : c.review_status === "approved"
+          ? "승인 카드 연결됨"
+          : "거절됨";
+
+    head.appendChild(badgesWrap);
+    head.appendChild(stPill);
+    card.appendChild(head);
+
+    if (c.review_status === "pending") {
+      const titleIn = document.createElement("input");
+      titleIn.type = "text";
+      titleIn.maxLength = 160;
+      titleIn.value = c.title || "";
+      titleIn.setAttribute("aria-label", "후보 제목 수정");
+      card.appendChild(titleIn);
+
+      const editGrid = document.createElement("div");
+      editGrid.className = "s2-cand-edit-grid";
+
+      const typeSel = document.createElement("select");
+      const optTask = document.createElement("option");
+      optTask.value = "task_candidate";
+      optTask.textContent = "✅ 할 일(Task)";
+      const optSched = document.createElement("option");
+      optSched.value = "schedule_candidate";
+      optSched.textContent = "📅 일정(Calendar)";
+      typeSel.appendChild(optTask);
+      typeSel.appendChild(optSched);
+      typeSel.value = c.candidate_type === "schedule_candidate" ? "schedule_candidate" : "task_candidate";
+
+      const dateIn = document.createElement("input");
+      dateIn.type = "date";
+      dateIn.value = c.due_date_kst || "";
+      dateIn.setAttribute("aria-label", "예정일 확정");
+
+      const timeIn = document.createElement("input");
+      timeIn.type = "time";
+      timeIn.value = c.due_time_kst || "";
+      timeIn.setAttribute("aria-label", "예정 시각 확정");
+
+      editGrid.appendChild(typeSel);
+      editGrid.appendChild(dateIn);
+      editGrid.appendChild(timeIn);
+      card.appendChild(editGrid);
+
+      const btnRow = document.createElement("div");
+      btnRow.className = "btn-row";
+      btnRow.style.flexWrap = "wrap";
+
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "btn primary sm";
+      approveBtn.textContent = "✓ 수정 확정 · 승인 카드 만들기";
+      approveBtn.addEventListener("click", async () => {
+        approveBtn.disabled = true;
+        await reviewS2InboxCandidate(c.id, "approve", {
+          title: titleIn.value,
+          candidate_type: typeSel.value,
+          due_date_kst: dateIn.value,
+          due_time_kst: timeIn.value
+        });
+        approveBtn.disabled = false;
+      });
+
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "btn outline sm";
+      rejectBtn.textContent = "✕ 거절";
+      rejectBtn.addEventListener("click", async () => {
+        rejectBtn.disabled = true;
+        await reviewS2InboxCandidate(c.id, "reject", {});
+        rejectBtn.disabled = false;
+      });
+
+      btnRow.appendChild(approveBtn);
+      btnRow.appendChild(rejectBtn);
+      card.appendChild(btnRow);
+    } else {
+      const summaryLine = document.createElement("div");
+      summaryLine.style.fontSize = "12.5px";
+      const dateLabel = c.due_date_kst ? ` · ${c.due_date_kst}${c.due_time_kst ? ` ${c.due_time_kst}` : ""}` : " · 기한 미지정";
+      summaryLine.textContent = `${c.title || ""}${dateLabel}`;
+      card.appendChild(summaryLine);
+
+      if (c.review_status === "approved" && c.approved_approval_id) {
+        const execRow = document.createElement("div");
+        execRow.className = "btn-row";
+        if (pendingApprovalIds.has(c.approved_approval_id)) {
+          const finalBtn = document.createElement("button");
+          finalBtn.type = "button";
+          finalBtn.className = "btn secondary sm";
+          finalBtn.textContent = "🚀 승인 카드 확정 → 실제 일정·할 일에 등록";
+          finalBtn.addEventListener("click", async () => {
+            finalBtn.disabled = true;
+            const execRes = await apiFetch(`/api/approvals/${encodeURIComponent(c.approved_approval_id)}/approve`, {
+              method: "POST"
+            });
+            if (execRes.ok && execRes.data?.ok) {
+              showToast("✅ 실제 일정·할 일에 안전하게 등록되었습니다!");
+              await syncWithBackend();
+              await loadS2InboxCandidates();
+            } else {
+              showToast(`등록 실패 (${execRes.data?.code || execRes.status})`);
+              finalBtn.disabled = false;
+            }
+          });
+          execRow.appendChild(finalBtn);
+        } else {
+          const doneTag = document.createElement("span");
+          doneTag.className = "pill ok";
+          doneTag.textContent = "✅ 일정·할 일 최종 등록 완료";
+          execRow.appendChild(doneTag);
+        }
+        card.appendChild(execRow);
+      }
+    }
+
+    listEl.appendChild(card);
+  }
+}
+
+async function extractS2InboxCandidates() {
+  const source = $("s2InboxSource")?.value === "email" ? "email" : "call";
+  const text = String($("s2InboxText")?.value || "").trim();
+  const counterpart = String($("s2InboxCounterpart")?.value || "").trim();
+  const approved = Boolean($("s2InboxAccessApproved")?.checked);
+
+  if (!text) return showToast("추출할 상담 문장을 입력해 주세요.");
+
+  const endpoint = source === "email" ? "/api/proactive/extract/email" : "/api/proactive/extract/call";
+  const body =
+    source === "email"
+      ? {
+          source_access_approved: approved,
+          email: {
+            subject: counterpart || "직접 선택한 메일 메모",
+            snippet: text
+          }
+        }
+      : {
+          source_access_approved: approved,
+          call_meta: { counterpart_label: counterpart || null },
+          transcript: text
+        };
+
+  const res = await apiFetch(endpoint, {
+    method: "POST",
+    body: JSON.stringify(body)
+  });
+
+  if (!res.ok || !res.data?.ok) {
+    const msg =
+      res.data?.code === "EMAIL_SCOPE_DISABLED"
+        ? "메일 추출 범위가 꺼져 있어요. [🔔 알림·DND] 탭에서 최소 읽기 범위를 먼저 켜주세요."
+        : res.data?.code === "SOURCE_ACCESS_NOT_APPROVED"
+          ? "출처 접근 승인 체크박스를 먼저 선택해 주세요."
+          : res.data?.message || `추출 차단됨 (${res.data?.code || res.status})`;
+    return showToast(msg);
+  }
+
+  const count = (res.data.candidates || []).length;
+  if (count === 0) {
+    showToast("추출된 약속·할 일 문장이 없어요. 연락/미팅/확인/예약 같은 행동 표현을 포함해 보세요.");
+  } else {
+    if ($("s2InboxText")) $("s2InboxText").value = "";
+    showToast(`📋 후보 ${count}건을 검토함에 담았습니다! (승인 전 실제 등록 0건)`);
+  }
+  await loadS2InboxCandidates();
+}
+
+async function reviewS2InboxCandidate(candidateId, decision, patch = {}) {
+  const res = await apiFetch(`/api/proactive/candidates/${encodeURIComponent(candidateId)}/review`, {
+    method: "POST",
+    body: JSON.stringify({
+      decision,
+      ...patch
+    })
+  });
+  if (!res.ok || !res.data?.ok) {
+    return showToast(`처리 실패 (${res.data?.code || res.status})`);
+  }
+  if (decision === "approve") {
+    showToast("🪪 1회용 승인 카드가 생성되었습니다! [🚀 실제 일정·할 일에 등록]을 눌러 확정하세요.");
+  } else {
+    showToast("거절 처리했습니다 (등록 0건).");
+  }
+  await loadS2InboxCandidates();
+}
+
+/* --- Feature C: 알림 설정의 '발송 상태' 확인란 --- */
+async function loadS2DeliveryStatus() {
+  const res = await apiFetch("/api/proactive/delivery-status");
+  if (!res.ok || !res.data?.ok) return;
+  S2_STATE.deliveryStatus = res.data.delivery_status;
+  renderS2DeliveryStatus();
+}
+
+function renderS2DeliveryStatus() {
+  const ds = S2_STATE.deliveryStatus;
+  if (!ds) return;
+
+  if ($("s2DelivNextTime")) {
+    const m = ds.next_scheduled?.morning_kst || "-";
+    const e = ds.next_scheduled?.evening_kst || "-";
+    $("s2DelivNextTime").textContent = `☀️ ${m} / 🌙 ${e}`;
+  }
+
+  if ($("s2DelivLastSent")) {
+    if (!ds.has_records || !ds.last_delivery) {
+      $("s2DelivLastSent").textContent = "아직 발송 기록이 없어요";
+    } else {
+      const slotKo = ds.last_delivery.event_type === "scheduled_morning"
+        ? "아침 알림"
+        : ds.last_delivery.event_type === "scheduled_evening"
+          ? "저녁 알림"
+          : ds.last_delivery.event_type;
+      $("s2DelivLastSent").textContent = `${ds.last_delivery.label_ko} · ${ds.last_delivery.ts_kst} (${slotKo})`;
+    }
+  }
+
+  if ($("s2DelivLastSkipped")) {
+    if (!ds.last_skipped) {
+      $("s2DelivLastSkipped").textContent = "건너뛴 기록 없음";
+    } else {
+      $("s2DelivLastSkipped").textContent = `${ds.last_skipped.label_ko} · ${ds.last_skipped.ts_kst}`;
+    }
+  }
+
+  const listEl = $("s2DelivRecentList");
+  if (listEl) {
+    listEl.innerHTML = "";
+    const recent = ds.recent_diagnostics || [];
+    if (recent.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "item-row";
+      empty.textContent = "아직 발송 기록이 없어요";
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const r of recent.slice(0, 6)) {
+      const row = document.createElement("div");
+      row.className = "list-item";
+      const head = document.createElement("div");
+      head.className = "card-head";
+      const left = document.createElement("span");
+      const typeKo = r.event_type === "scheduled_morning"
+        ? "☀️ 아침 정시 알림"
+        : r.event_type === "scheduled_evening"
+          ? "🌙 저녁 정시 알림"
+          : `🔔 ${r.event_type}`;
+      left.textContent = `${typeKo} · ${r.ts_kst}`;
+      const right = document.createElement("span");
+      right.className = r.status === "sent" ? "pill ok" : "pill";
+      right.textContent = r.label_ko;
+      head.appendChild(left);
+      head.appendChild(right);
+      row.appendChild(head);
+      listEl.appendChild(row);
+    }
+  }
+}
+
+async function actS2ScheduledSlot(slot, action) {
+  const res = await apiFetch("/api/proactive/schedule-slot/action", {
+    method: "POST",
+    body: JSON.stringify({ slot, action, snooze_minutes: 30 })
+  });
+  if (!res.ok || !res.data?.ok) {
+    return showToast("알림 상태 변경에 실패했습니다.");
+  }
+  showToast(`${slot === "morning" ? "아침" : "저녁"} 알림: ${res.data.label_ko}`);
+  await loadS2DeliveryStatus();
 }
 
 async function saveS2Prefs() {
+  const emailOn = Boolean($("s2PrefEmailScope")?.checked);
   const res = await apiFetch("/api/proactive/prefs", {
     method: "PATCH",
     body: JSON.stringify({
       morning_time_kst: $("s2PrefMorning")?.value || "06:30",
       evening_time_kst: $("s2PrefEvening")?.value || "21:30",
       dnd_start_kst: $("s2PrefDndStart")?.value || "22:30",
-      dnd_end_kst: $("s2PrefDndEnd")?.value || "06:30"
+      dnd_end_kst: $("s2PrefDndEnd")?.value || "06:30",
+      channel_prefs: {
+        email_extraction_enabled: emailOn
+      }
     })
   });
   if (!res.ok || !res.data?.ok) return showToast("설정 저장에 실패했습니다.");
   S2_STATE.prefs = res.data.prefs;
   if ($("s2LifecycleModePill")) $("s2LifecycleModePill").textContent = `${S2_STATE.prefs.morning_time_kst} 기준`;
+  if ($("s2InboxEmailScopeBadge")) {
+    $("s2InboxEmailScopeBadge").textContent = emailOn ? "✉️ 메일 범위 켜짐" : "메일 기본 꺼짐";
+  }
   showToast("✅ 알림·DND 설정이 저장되었습니다!");
+  await loadS2DeliveryStatus();
 }
 
 function wireS2DailyLifecycle() {
@@ -3919,7 +4346,8 @@ function wireS2DailyLifecycle() {
     morning: ["s2PanelMorning", "☀️ 오늘 하루 시작"],
     daytime: ["s2PanelDaytime", "⚡ 일상 지원 (안 A)"],
     evening: ["s2PanelEvening", "🌙 수고했어, 오늘도"],
-    prefs: ["s2PanelPrefs", "🔔 알림·DND 설정"]
+    inbox: ["s2PanelInbox", "📋 상담 후 할 일 검토함"],
+    prefs: ["s2PanelPrefs", "🔔 알림·DND · 발송 상태"]
   };
   document.querySelectorAll("#s2SubTabs .s2-subtab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3934,11 +4362,15 @@ function wireS2DailyLifecycle() {
         if (k === t && $("s2PanelHeading")) $("s2PanelHeading").textContent = heading;
       }
       if (t === "evening") loadS2Evening();
+      if (t === "inbox") loadS2InboxCandidates();
+      if (t === "prefs") loadS2DeliveryStatus();
     });
   });
 
   $("btnS2StartMorning")?.addEventListener("click", () => startS2Morning(true));
   $("btnS2StartMorningFallback")?.addEventListener("click", () => startS2Morning(false));
+  $("btnS2ImportHandoff")?.addEventListener("click", () => decideS2Handoff("import"));
+  $("btnS2SkipHandoff")?.addEventListener("click", () => decideS2Handoff("skip"));
   $("btnS2ApproveCore")?.addEventListener("click", () => decideS2CoreTask("approve"));
   $("btnS2ReduceCore")?.addEventListener("click", () => decideS2CoreTask("reduce"));
   $("btnS2DeferCore")?.addEventListener("click", () => decideS2CoreTask("defer"));
@@ -3959,7 +4391,18 @@ function wireS2DailyLifecycle() {
   $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
   $("btnS2SaveEvening")?.addEventListener("click", () => submitS2EveningReview("completed"));
   $("btnS2SkipEvening")?.addEventListener("click", () => submitS2EveningReview("skipped"));
+  $("btnS2PatternWeekly")?.addEventListener("click", () => loadS2PatternSummary("weekly"));
+  $("btnS2PatternMonthly")?.addEventListener("click", () => loadS2PatternSummary("monthly"));
+
+  $("btnS2ExtractInbox")?.addEventListener("click", extractS2InboxCandidates);
+  $("btnS2RefreshInbox")?.addEventListener("click", loadS2InboxCandidates);
+
   $("btnS2SavePrefs")?.addEventListener("click", saveS2Prefs);
+  $("btnS2RefreshDelivery")?.addEventListener("click", loadS2DeliveryStatus);
+  $("btnS2SnoozeMorningSlot")?.addEventListener("click", () => actS2ScheduledSlot("morning", "snooze"));
+  $("btnS2DismissMorningSlot")?.addEventListener("click", () => actS2ScheduledSlot("morning", "dismiss"));
+  $("btnS2SnoozeEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "snooze"));
+  $("btnS2DismissEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "dismiss"));
 }
 
 applyTheme("light");

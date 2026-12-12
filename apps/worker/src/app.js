@@ -17,31 +17,39 @@ import {
   toKstMonth
 } from "@sonseo/ai-adapters";
 import {
+  applyValidatedCloudMorningRecommendation,
   buildAdaptiveDayProposal,
   buildCloudGoodnightPrompt,
   buildCloudMorningPrompt,
   buildCloudRecoveryContextBlock,
+  buildCoreTaskCandidatePool,
   buildDataFreshnessReport,
   buildDeterministicGoodnightMessage,
   buildDeterministicMorningMotivation,
   buildDeterministicRecoveryGuidance,
   buildEveningComparison,
+  buildLongTermPatternSummary,
   buildMinimalRouterLog,
   buildPurposeMemoryView,
   buildSafetyFirstResponse,
   computeEffectiveMonthlyCapCents,
   computeRemainingScheduleBudget,
+  computeScheduledProactivePlan,
   createCoreEngine,
   detectCrisisOrSafetyConcern,
   evaluateGoalCompassDrift,
   evaluateProactiveEvent,
   extractCallTranscriptCandidates,
   extractEmailCandidates,
+  hhmmToMinutes,
   isoToKstDate,
+  mapProactiveReasonToKorean,
+  minutesToHhmm,
   RECOVERY_ACTION_CHOICES,
   RECOVERY_STALL_TYPES,
   reverifyBeforeDispatch,
   routeAiTask,
+  runLocalAiBatchAssistant,
   selectDeterministicCoreTask,
   selectRecoveryContext,
   validateLocalHelperOutput,
@@ -506,43 +514,430 @@ export function createWorkerApp(deps = {}) {
     };
   }
 
+  async function evaluateSharedM5Policy({
+    runtime,
+    env = {},
+    ownerId,
+    taskType,
+    requestedProvider = "auto",
+    payloadText = "",
+    sensitivity = "non_sensitive",
+    containsPii = false,
+    explicitCloudConsent = false,
+    localNode = { enabled: false, online: false },
+    estimatedCostCents = 1,
+    simulateUnknownBudget = false,
+    overrideKillSwitch = false,
+    overrideExternalSend = null,
+    overrideCloudConfigured = false
+  }) {
+    const nowMs = nowFn();
+    const nowIso = new Date(nowMs).toISOString();
+    const kstDate = isoToKstDate(nowIso);
+    const kstMonth = kstDate.slice(0, 7);
+    const capCents = computeEffectiveMonthlyCapCents(Number(env.AI_MONTHLY_BUDGET_USD || 2) * 100);
+
+    const summary =
+      typeof runtime.store.getAiRouterMonthlySummary === "function"
+        ? await runtime.store.getAiRouterMonthlySummary({ ownerId, kstMonth })
+        : { spent_cents: 0 };
+    const limiterSnap =
+      typeof runtime.usageLimiter?.getSnapshot === "function" ? runtime.usageLimiter.getSnapshot() : null;
+    const limiterMonthCents = Math.round(Number(limiterSnap?.months?.[kstMonth]?.estimatedCostUsd || 0) * 100);
+    const dailyLimit = Number(env.AI_DAILY_LIMIT ?? 100);
+    const dailyReserved = Number(limiterSnap?.days?.[kstDate]?.reserved || 0);
+    const spentCents = Math.max(Number(summary.spent_cents || 0), limiterMonthCents);
+
+    let remainingBudgetCents = simulateUnknownBudget ? null : Math.max(0, capCents - spentCents);
+    if (remainingBudgetCents !== null && dailyReserved >= dailyLimit) {
+      remainingBudgetCents = 0;
+    }
+
+    const killSwitch =
+      String(env.EMERGENCY_KILL_SWITCH || "false").trim().toLowerCase() === "true" || overrideKillSwitch === true;
+    const externalSendEnabled =
+      String(env.EXTERNAL_SEND_ENABLED || "false").trim() === "true" && overrideExternalSend !== false;
+
+    const normReqProv = String(requestedProvider || "auto").trim().toLowerCase();
+    const targetAdapterKey =
+      normReqProv === "gemini_paid" || normReqProv === "gemini_paid_api" ? "gemini_paid_api" : "openai_api";
+    const extPolicy = evaluateExternalSendPolicy(env, { provider: normReqProv === "auto" ? targetAdapterKey : normReqProv });
+
+    let cloudConfigured = Boolean(overrideCloudConfigured);
+    if (!cloudConfigured) {
+      if (targetAdapterKey === "gemini_paid_api") {
+        cloudConfigured =
+          (Boolean(deps.geminiPaidAdapter || deps.aiRouter) || isConfiguredValue(env.GEMINI_PAID_API_KEY)) &&
+          (Boolean(deps.geminiPaidAdapter || deps.aiRouter) ||
+            String(env.GEMINI_PAID_BILLING_CONFIRMED ?? "false").trim().toLowerCase() === "true");
+      } else {
+        cloudConfigured = Boolean(deps.openaiAdapter || deps.aiRouter || isConfiguredValue(env.OPENAI_API_KEY));
+      }
+    }
+    if (!extPolicy.allowed && !/gemini.*free/i.test(normReqProv)) {
+      cloudConfigured = cloudConfigured && extPolicy.code !== "GEMINI_PAID_BILLING_UNCONFIRMED" && extPolicy.code !== "PROVIDER_KEY_MISSING";
+    }
+
+    const clampedEstCost = Math.min(200, Math.max(0, Math.floor(Number(estimatedCostCents ?? 1) || 0)));
+    const decision = routeAiTask({
+      taskType,
+      sensitivity,
+      containsPii,
+      payloadText,
+      explicitCloudConsent,
+      requestedProvider: normReqProv,
+      killSwitch,
+      externalSendEnabled: externalSendEnabled && (extPolicy.allowed || /gemini.*free/i.test(normReqProv)),
+      cloudProviderConfigured: cloudConfigured,
+      cloudProviderName: targetAdapterKey,
+      localNode,
+      remainingBudgetCents,
+      estimatedCostCents: clampedEstCost
+    });
+
+    const preDispatch = reverifyBeforeDispatch({
+      decision,
+      payloadText,
+      sensitivity,
+      containsPii,
+      explicitCloudConsent,
+      killSwitch,
+      remainingBudgetCents
+    });
+
+    return {
+      nowIso,
+      kstMonth,
+      capCents,
+      spentCents,
+      remainingBudgetCents,
+      clampedEstCost,
+      targetAdapterKey,
+      decision,
+      preDispatch
+    };
+  }
+
+  async function executeSharedM5CloudCall({
+    runtime,
+    env = {},
+    ownerId,
+    taskType,
+    requestedProvider = "openai_api",
+    prompt = "",
+    systemPrompt = "",
+    kind = "daily_lifecycle",
+    estimatedCostCents = 1
+  }) {
+    const evalRes = await evaluateSharedM5Policy({
+      runtime,
+      env,
+      ownerId,
+      taskType,
+      requestedProvider,
+      payloadText: `${systemPrompt}\n${prompt}`,
+      sensitivity: "non_sensitive",
+      containsPii: false,
+      explicitCloudConsent: false,
+      estimatedCostCents
+    });
+
+    const inputHash = (await sha256Hex(`${taskType}:${prompt}`)).slice(0, 12);
+    if (evalRes.decision.route !== "cloud_ai" || !evalRes.preDispatch.ok) {
+      if (typeof runtime.store.recordAiRouterLog === "function") {
+        const logEntry = buildMinimalRouterLog({
+          decision: { ...evalRes.decision, estimated_cost_cents: 0 },
+          inputHash12: inputHash,
+          nowIso: evalRes.nowIso
+        });
+        await runtime.store.recordAiRouterLog({ ownerId, kstMonth: evalRes.kstMonth, logEntry });
+      }
+      return { ok: false, modelCalled: false, text: "", decision: evalRes.decision };
+    }
+
+    let aiRes = null;
+    let uncertainError = false;
+    try {
+      aiRes = await runtime.aiRouter.generate({
+        provider: evalRes.targetAdapterKey,
+        prompt,
+        systemPrompt,
+        kind
+      });
+      await persistLatestUsageEvent(runtime.store, runtime.usageLimiter);
+    } catch {
+      uncertainError = true;
+      aiRes = { ok: false, modelCalled: true, text: "", code: "PROVIDER_CALL_UNCERTAIN" };
+    }
+
+    const succeeded = Boolean(aiRes?.ok && String(aiRes.text || "").trim());
+    const actualChargedCents = aiRes?.modelCalled ? Math.max(1, evalRes.clampedEstCost) : 0;
+    if (typeof runtime.store.recordAiRouterLog === "function") {
+      const logEntry = buildMinimalRouterLog({
+        decision: {
+          ...evalRes.decision,
+          route: succeeded ? "cloud_ai" : "deterministic_code",
+          reason_code: succeeded ? "CLOUD_APPROVED" : String(aiRes?.code || "CLOUD_CALL_FALLBACK"),
+          estimated_cost_cents: actualChargedCents
+        },
+        inputHash12: inputHash,
+        nowIso: evalRes.nowIso
+      });
+      await runtime.store.recordAiRouterLog({ ownerId, kstMonth: evalRes.kstMonth, logEntry });
+    }
+
+    return {
+      ok: succeeded,
+      modelCalled: Boolean(aiRes?.modelCalled),
+      uncertain: uncertainError || Boolean(aiRes?.modelCalled && !succeeded),
+      text: succeeded ? String(aiRes.text).trim() : "",
+      decision: evalRes.decision
+    };
+  }
+
   async function scheduled(_event, env = {}) {
     const policy = telegramSendPolicy(env);
-    if (!policy.ok) {
-      return { ok: true, code: policy.code, dispatchedCount: 0 };
+    if (!isConfiguredValue(env.OWNER_ALLOWED_EMAIL)) {
+      if (!policy.ok) return { ok: true, code: policy.code, dispatchedCount: 0 };
+      return { ok: false, code: "AUTH_OWNER_NOT_CONFIGURED" };
     }
-    if (!isConfiguredValue(env.OWNER_ALLOWED_EMAIL)) return { ok: false, code: "AUTH_OWNER_NOT_CONFIGURED" };
+
     const runtime = resolveRuntime(env);
     const ownerId = String(env.OWNER_ALLOWED_EMAIL).trim().toLowerCase();
     const senderFn =
-      telegramSender || (isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID))
+      policy.ok &&
+      (telegramSender || (isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID)))
         ? makeNotificationSender(env)
         : null;
 
-    // Auto-schedule 08:00 KST daily morning briefing (once per KST day via idempotencyKey)
-    const nowKst = new Date(nowFn() + 9 * 3600 * 1000);
-    if (nowKst.getUTCHours() === 8 && nowKst.getUTCMinutes() < 5 && senderFn) {
-      const dateKst = nowKst.toISOString().slice(0, 10);
-      const brief = await runtime.core.buildDailyBriefing({ ownerId, dateKst });
-      const lines = [
-        `☀️ [SONSEO OS · ${dateKst} 아침 브리핑]`,
-        brief.headline || "오늘도 핵심 1가지부터 가볍게 시작해요.",
-        `• 오늘 일정: ${(brief.events || []).length}건`,
-        `• 열린 할 일: ${(brief.tasks || []).length}건`
-      ];
-      await runtime.core.scheduleNotification({
-        ownerId,
-        title: `${dateKst} 아침 브리핑`,
-        body: lines.join("\n"),
-        scheduledAtIso: new Date(nowFn()).toISOString(),
-        channel: "telegram",
-        idempotencyKey: `daily_briefing_${dateKst}`
-      });
+    const deliveredNotificationIds = new Set();
+
+    // Stage 2 unified scheduled morning (default 06:30 KST) & evening (default 21:30 KST) dispatch
+    // Replaces legacy hardcoded 08:00 duplicate briefing and enforces M4 DND, daily 2/day budget, snooze, dismiss & dedup.
+    try {
+      if (
+        typeof runtime.store.getProactivePrefs === "function" &&
+        typeof runtime.store.listProactiveEvents === "function" &&
+        typeof runtime.store.upsertProactiveEventByDedup === "function"
+      ) {
+        const nowMs = nowFn();
+        const nowIso = new Date(nowMs).toISOString();
+        const kstDate = isoToKstDate(nowIso);
+        const prefs = await runtime.store.getProactivePrefs({ ownerId });
+        const chPrefs = prefs?.channel_prefs && typeof prefs.channel_prefs === "object" ? prefs.channel_prefs : {};
+        const recentEvents = await runtime.store.listProactiveEvents({ ownerId });
+        const plan = computeScheduledProactivePlan({
+          prefs,
+          recentEvents,
+          nowMs,
+          catchupWindowMinutes: 20
+        });
+
+        if (plan.due_slots.length > 0) {
+          const todayEvents = recentEvents.filter((e) => e.kst_date === kstDate);
+          let sentNonEssential = todayEvents.filter(
+            (e) => e.decision === "allow" && !e.is_essential && (e.status === "sent" || e.status === "active")
+          ).length;
+
+          const wantTelegram = chPrefs.telegram !== false;
+          const wantWeb = chPrefs.web !== false;
+          const enabledChannels = [];
+          if (wantTelegram) enabledChannels.push("telegram");
+          if (wantWeb) enabledChannels.push("web");
+
+          const mergedPrefs = {
+            ...prefs,
+            enabled_channels: enabledChannels.length > 0 ? enabledChannels : ["web"],
+            muted_types: Array.isArray(chPrefs.muted_types) ? chPrefs.muted_types : [],
+            paused_until_kst_date: chPrefs.paused_until_kst_date || null
+          };
+
+          for (const slot of plan.due_slots) {
+            const preferredChannel = wantTelegram && policy.ok && senderFn ? "telegram" : (wantTelegram && !wantWeb ? "telegram" : "web");
+            const existingDedupKeys = todayEvents
+              .filter((e) => {
+                if (slot.trigger_reason === "snooze_due" && e.dedup_key === slot.dedup_key) return false;
+                return e.status === "sent" || e.status === "active" || e.status === "dismissed" || e.status === "failed";
+              })
+              .map((e) => e.dedup_key);
+
+            const evaluation = evaluateProactiveEvent({
+              event: {
+                event_type: slot.event_type,
+                channel: preferredChannel,
+                dedup_key: slot.dedup_key,
+                is_essential: false,
+                title: slot.title,
+                summary: ""
+              },
+              prefs: mergedPrefs,
+              sentTodayCount: sentNonEssential,
+              existingDedupKeys,
+              nowIso
+            });
+
+            if (evaluation.decision !== "allow") {
+              await runtime.store.upsertProactiveEventByDedup({
+                ownerId,
+                event: {
+                  kst_date: kstDate,
+                  event_type: slot.event_type,
+                  channel: preferredChannel,
+                  dedup_key: slot.dedup_key,
+                  is_essential: false,
+                  decision: evaluation.decision,
+                  reason_code: evaluation.reason_code,
+                  title: slot.title,
+                  summary: "",
+                  status: "skipped",
+                  snoozed_until: null
+                },
+                nowIso
+              });
+              continue;
+            }
+
+            // Allowed by M4 rules -> attempt actual delivery
+            if (preferredChannel === "telegram") {
+              if (!policy.ok || !senderFn) {
+                await runtime.store.upsertProactiveEventByDedup({
+                  ownerId,
+                  event: {
+                    kst_date: kstDate,
+                    event_type: slot.event_type,
+                    channel: "telegram",
+                    dedup_key: slot.dedup_key,
+                    is_essential: false,
+                    decision: "allow",
+                    reason_code: policy.code || "CHANNEL_SEND_FAILED",
+                    title: slot.title,
+                    summary: "",
+                    status: "failed",
+                    snoozed_until: null
+                  },
+                  nowIso
+                });
+                continue;
+              }
+
+              const schedRes = await runtime.core.scheduleNotification({
+                ownerId,
+                title: `${kstDate} ${slot.title}`,
+                body: slot.slot === "morning" ? "오늘 하루 시작 안내가 준비되었습니다." : "오늘 하루 마무리 안내가 준비되었습니다.",
+                scheduledAtIso: nowIso,
+                channel: "telegram",
+                idempotencyKey: slot.dedup_key
+              });
+              const slotNotifId = schedRes?.notification?.id || null;
+              const slotDispatch = await runtime.core.dispatchDueNotifications({
+                ownerId,
+                senderFn,
+                channel: "telegram"
+              });
+              for (const d of slotDispatch.deliveries || []) {
+                if (d.delivery_state === "delivered" && d.notification_id) {
+                  deliveredNotificationIds.add(d.notification_id);
+                }
+              }
+              const matchedDelivery = (slotDispatch.deliveries || []).find(
+                (d) =>
+                  (slotNotifId && d.notification_id === slotNotifId) ||
+                  (d.idempotency_key && d.idempotency_key === slot.dedup_key)
+              );
+              const allNotifs = await runtime.store.listNotifications({ ownerId });
+              const matchedNotif = allNotifs.find(
+                (n) => (slotNotifId && n.id === slotNotifId) || n.idempotency_key === slot.dedup_key
+              );
+              const finalDeliveryState = matchedDelivery?.delivery_state || matchedNotif?.delivery_state || "failed";
+              const deliveredOk = finalDeliveryState === "delivered";
+
+              if (deliveredOk) {
+                sentNonEssential += 1;
+                await runtime.store.upsertProactiveEventByDedup({
+                  ownerId,
+                  event: {
+                    kst_date: kstDate,
+                    event_type: slot.event_type,
+                    channel: "telegram",
+                    dedup_key: slot.dedup_key,
+                    is_essential: false,
+                    decision: "allow",
+                    reason_code: "DELIVERED",
+                    title: slot.title,
+                    summary: "",
+                    status: "sent",
+                    snoozed_until: null
+                  },
+                  nowIso
+                });
+              } else {
+                const failCode =
+                  finalDeliveryState === "uncertain" ? "TELEGRAM_DELIVERY_UNCERTAIN" : "TELEGRAM_SEND_FAILED";
+                await runtime.store.upsertProactiveEventByDedup({
+                  ownerId,
+                  event: {
+                    kst_date: kstDate,
+                    event_type: slot.event_type,
+                    channel: "telegram",
+                    dedup_key: slot.dedup_key,
+                    is_essential: false,
+                    decision: "allow",
+                    reason_code: failCode,
+                    title: slot.title,
+                    summary: "",
+                    status: "failed",
+                    snoozed_until: null
+                  },
+                  nowIso
+                });
+              }
+            } else {
+              // Web in-app channel: schedule pending web notification & record delivered/pending status
+              await runtime.core.scheduleNotification({
+                ownerId,
+                title: `${kstDate} ${slot.title}`,
+                body: slot.slot === "morning" ? "오늘 하루 시작 안내가 도착했습니다." : "수고했어, 오늘도 — 저녁 마무리 시간입니다.",
+                scheduledAtIso: nowIso,
+                channel: "web",
+                idempotencyKey: slot.dedup_key
+              });
+              sentNonEssential += 1;
+              await runtime.store.upsertProactiveEventByDedup({
+                ownerId,
+                event: {
+                  kst_date: kstDate,
+                  event_type: slot.event_type,
+                  channel: "web",
+                  dedup_key: slot.dedup_key,
+                  is_essential: false,
+                  decision: "allow",
+                  reason_code: "DELIVERED",
+                  title: slot.title,
+                  summary: "",
+                  status: "sent",
+                  snoozed_until: null
+                },
+                nowIso
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Fail-safe for minimal Stage 1 D1 test fixtures lacking 0009/0010 tables
     }
 
+    // Preserve Stage 1 deadline & manual notification policy seamlessly
+    if (!policy.ok) {
+      return { ok: true, code: policy.code, dispatchedCount: 0 };
+    }
     const dispatched = await runtime.core.dispatchDueNotifications({ ownerId, senderFn, channel: "telegram" });
-    const count = Number(dispatched.dispatched_count ?? (dispatched.items || dispatched.dispatched || []).length);
-    return { ok: true, dispatchedCount: count };
+    for (const d of dispatched.deliveries || []) {
+      if (d.delivery_state === "delivered" && d.notification_id) {
+        deliveredNotificationIds.add(d.notification_id);
+      }
+    }
+    return { ok: true, dispatchedCount: deliveredNotificationIds.size };
   }
 
   async function safeAudit(store, entry) {
@@ -1655,6 +2050,11 @@ export function createWorkerApp(deps = {}) {
           recentCycles,
           coreTasks
         });
+        const handoffRefId = prevReview ? `handoff:${prevReview.kst_date}` : null;
+        const alreadyImported = Boolean(handoffRefId && coreTasks.some((t) => t.source_ref_id === handoffRefId));
+        const alreadySkipped = Boolean(
+          handoffRefId && cycle?.data_freshness?.handoff_skipped_ref === handoffRefId
+        );
         return jsonResponse(
           {
             ok: true,
@@ -1667,15 +2067,123 @@ export function createWorkerApp(deps = {}) {
               ? {
                   kst_date: prevReview.kst_date,
                   status: prevReview.status,
+                  achievements_text: prevReview.achievements_text || "",
                   next_day_handoff_note: prevReview.next_day_handoff_note,
                   incomplete_reason: prevReview.incomplete_reason,
                   helpful_methods_text: prevReview.helpful_methods_text,
+                  already_imported: alreadyImported,
+                  already_skipped: alreadySkipped,
                   auto_rolled_over: false
                 }
               : null,
             request_id: requestId
           },
           { status: 200, requestId }
+        );
+      }
+
+      // Feature A: POST /api/daily/handoff/decision (import yesterday's '내일 첫 행동' as today's Core Task candidate or skip)
+      if (pathname === "/daily/handoff/decision" || pathname === "/api/daily/handoff/decision") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const decision = String(parsed.data.decision || "").trim().toLowerCase();
+        if (decision !== "import" && decision !== "skip") {
+          return jsonResponse({ ok: false, code: "INVALID_HANDOFF_DECISION", request_id: requestId }, { status: 400, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const rawDate = parsed.data.date ? String(parsed.data.date).trim() : "";
+        if (rawDate && !DATE_KST_REGEX.test(rawDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const kstDate = rawDate || isoToKstDate(nowIso);
+        const prevReview =
+          typeof store.getLatestDailyReviewBefore === "function"
+            ? await store.getLatestDailyReviewBefore({ ownerId, beforeKstDate: kstDate })
+            : null;
+        if (!prevReview || !String(prevReview.next_day_handoff_note || "").trim()) {
+          return jsonResponse({ ok: false, code: "HANDOFF_NOTE_NOT_FOUND", request_id: requestId }, { status: 404, requestId });
+        }
+
+        const handoffRefId = `handoff:${prevReview.kst_date}`;
+        const existingCycle = await store.getDailyCycle({ ownerId, kstDate });
+
+        if (decision === "skip") {
+          const savedCycle = await store.upsertDailyCycle({
+            ownerId,
+            kstDate,
+            data: {
+              status: existingCycle?.status || "not_started",
+              data_freshness: {
+                ...(existingCycle?.data_freshness || {}),
+                handoff_skipped_ref: handoffRefId
+              }
+            },
+            nowIso
+          });
+          return jsonResponse(
+            { ok: true, decision: "skip", handoff_ref_id: handoffRefId, cycle: savedCycle, request_id: requestId },
+            { status: 200, requestId }
+          );
+        }
+
+        // Idempotent import: repeated clicks across Fold & PC create at most 1 candidate task
+        const existingTasks = await store.listDailyCoreTasks({ ownerId, kstDate });
+        const already = existingTasks.find((t) => t.source_ref_id === handoffRefId);
+        if (already) {
+          return jsonResponse(
+            { ok: true, decision: "import", reused: true, task: already, core_tasks: existingTasks, request_id: requestId },
+            { status: 200, requestId }
+          );
+        }
+
+        const prefs = await store.getProactivePrefs({ ownerId });
+        const cycle =
+          existingCycle ||
+          (await store.upsertDailyCycle({
+            ownerId,
+            kstDate,
+            data: { status: "not_started" },
+            nowIso
+          }));
+        const title = String(prevReview.next_day_handoff_note).trim().slice(0, 180);
+        const savedTask = await store.saveDailyCoreTask({
+          ownerId,
+          cycleId: cycle.id,
+          kstDate,
+          task: {
+            source_kind: "new_candidate",
+            source_ref_id: handoffRefId,
+            title,
+            selection_reason: `어제(${prevReview.kst_date}) 저녁 리뷰에서 남긴 ‘내일 첫 행동’입니다.`,
+            start_time_kst: prefs?.morning_time_kst || "06:30",
+            estimated_minutes: 25,
+            steps: [
+              { text: "작업 자료·화면 열고 범위 확인하기", minutes: 5 },
+              { text: `「${title.slice(0, 40)}」 집중 실행`, minutes: 15 },
+              { text: "완료 상태 직접 체크하기", minutes: 5 }
+            ],
+            reduced_fallback: {
+              title: `[10분 초경량] ${title.slice(0, 60)}`,
+              estimated_minutes: 10,
+              steps: [{ text: "10분만 열어서 첫 1단계만 가볍게 확인하기", minutes: 10 }],
+              done_criteria: "10분 확인 또는 중단 지점 메모"
+            },
+            done_criteria: "어제 남긴 첫 행동 완료 확인",
+            is_lite_mode: false,
+            approval_status: "candidate",
+            execution_status: "pending"
+          },
+          nowIso
+        });
+        const updatedList = [savedTask, ...existingTasks];
+        return jsonResponse(
+          { ok: true, decision: "import", reused: false, task: savedTask, core_tasks: updatedList, request_id: requestId },
+          { status: 201, requestId }
         );
       }
 
@@ -1706,169 +2214,294 @@ export function createWorkerApp(deps = {}) {
         const useAi = body.use_ai !== false;
         const requestedProvider = String(body.provider ?? "openai_api").trim().toLowerCase();
 
-        // Idempotent reuse on duplicate clicks / reconnects (prevents duplicate cloud AI calls per date)
-        const existingCycle =
+        // Shared D1 atomic morning-start claim (works across separate Worker instances, zero duplicate AI calls)
+        const claimToken = `mcl_${requestId}`;
+        const staleBeforeIso = new Date(nowFn() - 90_000).toISOString();
+        let existingCycle =
           typeof store.getDailyCycle === "function" ? await store.getDailyCycle({ ownerId, kstDate }) : null;
-        if (existingCycle && existingCycle.status === "started" && !forceReplan) {
-          const existingTasks =
-            typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
-          return jsonResponse(
-            {
-              ok: true,
-              reused: true,
-              kst_date: kstDate,
-              cycle: existingCycle,
-              core_tasks: existingTasks,
-              request_id: requestId
-            },
-            { status: 200, requestId }
-          );
-        }
+        let allowCloudForThisStart = useAi;
 
-        const prefs =
-          typeof store.getProactivePrefs === "function"
-            ? await store.getProactivePrefs({ ownerId })
-            : { morning_time_kst: "06:30", evening_time_kst: "21:30" };
+        if (!forceReplan) {
+          if (typeof store.claimDailyCycleMorningStart === "function") {
+            const claim = await store.claimDailyCycleMorningStart({
+              ownerId,
+              kstDate,
+              claimToken,
+              nowIso,
+              staleBeforeIso
+            });
+            existingCycle = claim.cycle || existingCycle;
 
-        let events = [];
-        let eventsDegraded = false;
-        try {
-          events =
-            typeof runtime.calendarTasks.listEventsByDate === "function"
-              ? await runtime.calendarTasks.listEventsByDate(kstDate)
-              : await runtime.calendarTasks.listTodayEvents();
-        } catch {
-          eventsDegraded = true;
-        }
+            if (claim.state === "already_started") {
+              const existingTasks =
+                typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+              return jsonResponse(
+                {
+                  ok: true,
+                  reused: true,
+                  kst_date: kstDate,
+                  cycle: existingCycle,
+                  core_tasks: existingTasks,
+                  request_id: requestId
+                },
+                { status: 200, requestId }
+              );
+            }
 
-        let tasks = [];
-        let tasksDegraded = false;
-        try {
-          tasks = await runtime.calendarTasks.listOpenTasks();
-        } catch {
-          tasksDegraded = true;
-        }
+            if (claim.state === "in_progress") {
+              // Another Worker instance holds the atomic D1 claim -> wait briefly for completion (zero duplicate AI call)
+              let latestCycle = existingCycle;
+              for (let attempt = 0; attempt < 25; attempt += 1) {
+                await new Promise((r) => setTimeout(r, 20));
+                latestCycle = await store.getDailyCycle({ ownerId, kstDate });
+                if (latestCycle && latestCycle.status === "started") break;
+              }
+              const latestTasks =
+                typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+              return jsonResponse(
+                {
+                  ok: true,
+                  reused: true,
+                  in_progress: latestCycle?.status !== "started",
+                  kst_date: kstDate,
+                  cycle: latestCycle,
+                  core_tasks: latestTasks,
+                  request_id: requestId
+                },
+                { status: 200, requestId }
+              );
+            }
 
-        let memories = [];
-        try {
-          if (typeof memoryCore.listMemories === "function") {
-            const listed = await memoryCore.listMemories({ limit: 300 });
-            memories = safeFilterShareableMemories(listed?.items || []);
+            if (claim.state === "uncertain_fallback") {
+              // Previous paid AI call had uncertain outcome -> NEVER retry paid AI; complete with ₩0 deterministic plan
+              allowCloudForThisStart = false;
+            }
+          } else if (existingCycle && existingCycle.status === "started") {
+            const existingTasks =
+              typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+            return jsonResponse(
+              {
+                ok: true,
+                reused: true,
+                kst_date: kstDate,
+                cycle: existingCycle,
+                core_tasks: existingTasks,
+                request_id: requestId
+              },
+              { status: 200, requestId }
+            );
           }
-        } catch {
-          memories = [];
         }
 
-        const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
-        const recoveryTasks =
-          typeof store.listRecoveryTasks === "function" ? await store.listRecoveryTasks({ ownerId }) : [];
-        const recoverySessions =
-          typeof store.listRecoverySessions === "function" ? await store.listRecoverySessions({ ownerId, limit: 10 }) : [];
+        let aiDispatchedFlag = false;
+        try {
+          const prefs =
+            typeof store.getProactivePrefs === "function"
+              ? await store.getProactivePrefs({ ownerId })
+              : { morning_time_kst: "06:30", evening_time_kst: "21:30" };
 
-        const budget = computeRemainingScheduleBudget({
-          startedAtIso,
-          events,
-          morningTimeKst: prefs.morning_time_kst || "06:30",
-          eveningTimeKst: prefs.evening_time_kst || "21:30"
-        });
-        const freshness = buildDataFreshnessReport({
-          eventsDegraded,
-          tasksDegraded,
-          goals,
-          memories,
-          recoverySessions,
-          nowMs: nowFn()
-        });
-        const candidateTask = selectDeterministicCoreTask({
-          budget,
-          energyMode,
-          tasks,
-          goals,
-          recoveryTasks
-        });
+          let events = [];
+          let eventsDegraded = false;
+          try {
+            events =
+              typeof runtime.calendarTasks.listEventsByDate === "function"
+                ? await runtime.calendarTasks.listEventsByDate(kstDate)
+                : await runtime.calendarTasks.listTodayEvents();
+          } catch {
+            eventsDegraded = true;
+          }
 
-        let analysisMode = "deterministic_fallback";
-        let motivationNote = buildDeterministicMorningMotivation({ budget, energyMode, coreTask: candidateTask });
-        let aiCallsDelta = 0;
-        const isAllowedCloud = requestedProvider === "openai_api" || requestedProvider === "gemini_paid_api";
+          let tasks = [];
+          let tasksDegraded = false;
+          try {
+            tasks = await runtime.calendarTasks.listOpenTasks();
+          } catch {
+            tasksDegraded = true;
+          }
 
-        if (useAi && isAllowedCloud) {
-          const policy = evaluateExternalSendPolicy(env, { provider: requestedProvider });
-          if (policy.allowed) {
+          let memories = [];
+          try {
+            if (typeof memoryCore.listMemories === "function") {
+              const listed = await memoryCore.listMemories({ limit: 300 });
+              memories = safeFilterShareableMemories(listed?.items || []);
+            }
+          } catch {
+            memories = [];
+          }
+
+          const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
+          const recoveryTasks =
+            typeof store.listRecoveryTasks === "function" ? await store.listRecoveryTasks({ ownerId }) : [];
+          const recoverySessions =
+            typeof store.listRecoverySessions === "function" ? await store.listRecoverySessions({ ownerId, limit: 10 }) : [];
+          const prevReview =
+            typeof store.getLatestDailyReviewBefore === "function"
+              ? await store.getLatestDailyReviewBefore({ ownerId, beforeKstDate: kstDate })
+              : null;
+
+          const budget = computeRemainingScheduleBudget({
+            startedAtIso,
+            events,
+            morningTimeKst: prefs.morning_time_kst || "06:30",
+            eveningTimeKst: prefs.evening_time_kst || "21:30"
+          });
+          const freshness = buildDataFreshnessReport({
+            eventsDegraded,
+            tasksDegraded,
+            goals,
+            memories,
+            recoverySessions,
+            nowMs: nowFn()
+          });
+          if (existingCycle?.data_freshness?.handoff_skipped_ref) {
+            freshness.handoff_skipped_ref = existingCycle.data_freshness.handoff_skipped_ref;
+          }
+
+          const fallbackTask = selectDeterministicCoreTask({
+            budget,
+            energyMode,
+            tasks,
+            goals,
+            recoveryTasks
+          });
+          const candidatePool = buildCoreTaskCandidatePool({
+            tasks,
+            goals,
+            recoveryTasks,
+            previousHandoff:
+              prevReview && freshness.handoff_skipped_ref !== `handoff:${prevReview.kst_date}` ? prevReview : null
+          });
+
+          let candidateTask = fallbackTask;
+          let analysisMode = "deterministic_fallback";
+          let motivationNote = buildDeterministicMorningMotivation({ budget, energyMode, coreTask: fallbackTask });
+          let aiCallsDelta = 0;
+          let cloudValidationCode = "DETERMINISTIC_DEFAULT";
+          let finalClaimState = "completed";
+
+          if (allowCloudForThisStart) {
             const promptPack = buildCloudMorningPrompt({
               kstDate,
               budget,
               freshness,
               energyMode,
-              coreTask: candidateTask,
+              coreTask: fallbackTask,
+              candidatePool,
               goals,
               memories
             });
-            try {
-              const aiRes = await aiRouter.generate({
-                provider: requestedProvider,
-                prompt: promptPack.userPrompt,
-                systemPrompt: promptPack.systemPrompt,
-                kind: "morning_start"
+            aiDispatchedFlag = true;
+            if (!forceReplan && typeof store.updateDailyCycleClaimState === "function") {
+              await store.updateDailyCycleClaimState({
+                ownerId,
+                kstDate,
+                claimToken,
+                state: "ai_dispatched",
+                nowIso
               });
-              await persistLatestUsageEvent(store, usageLimiter);
-              if (aiRes?.ok && String(aiRes.text || "").trim()) {
-                analysisMode = "cloud_ai";
-                motivationNote = String(aiRes.text).trim().slice(0, 800);
-                aiCallsDelta = 1;
-              }
-            } catch {
-              // Fall back cleanly to ₩0 deterministic guidance (NEVER local AI)
             }
+            const cloudRes = await executeSharedM5CloudCall({
+              runtime,
+              env,
+              ownerId,
+              taskType: "core_task_selection",
+              requestedProvider,
+              prompt: promptPack.userPrompt,
+              systemPrompt: promptPack.systemPrompt,
+              kind: "morning_start",
+              estimatedCostCents: 1
+            });
+            if (cloudRes.ok) {
+              const validated = applyValidatedCloudMorningRecommendation({
+                rawAiText: cloudRes.text,
+                candidatePool,
+                fallbackTask,
+                budget,
+                events,
+                energyMode
+              });
+              candidateTask = validated.coreTask;
+              motivationNote = validated.motivationNote;
+              analysisMode = "cloud_ai";
+              aiCallsDelta = 1;
+              cloudValidationCode = validated.validationCode;
+            } else if (cloudRes.uncertain) {
+              finalClaimState = "uncertain";
+              cloudValidationCode = "CLOUD_UNCERTAIN_FALLBACK";
+            }
+          } else if (!useAi) {
+            finalClaimState = "completed";
+          } else {
+            finalClaimState = "uncertain";
+            cloudValidationCode = "CLOUD_UNCERTAIN_FALLBACK";
           }
-        }
 
-        const savedCycle = await store.upsertDailyCycle({
-          ownerId,
-          kstDate,
-          data: {
-            morning_started_at: startedAtIso,
-            is_late_start: budget.is_late_start,
-            energy_mode: energyMode,
-            available_minutes: budget.available_minutes,
-            conflicts: budget.conflicts,
-            data_freshness: freshness,
-            morning_analysis_mode: analysisMode,
-            morning_ai_calls: Number(existingCycle?.morning_ai_calls || 0) + aiCallsDelta,
-            morning_summary: `${budget.started_at_kst} 기점 · 남은 가용 ${budget.available_minutes}분 · 충돌 ${budget.conflicts.length}건`,
-            motivation_note: motivationNote,
-            status: "started"
-          },
-          nowIso
-        });
+          freshness.morning_claim = {
+            token: claimToken,
+            state: finalClaimState,
+            claimed_at: nowIso,
+            updated_at: nowIso
+          };
 
-        const existingTasks =
-          typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
-        let coreTasks = existingTasks;
-        if (existingTasks.length === 0 || forceReplan) {
-          const savedTask = await store.saveDailyCoreTask({
+          const savedCycle = await store.upsertDailyCycle({
             ownerId,
-            cycleId: savedCycle.id,
             kstDate,
-            task: candidateTask,
+            data: {
+              morning_started_at: startedAtIso,
+              is_late_start: budget.is_late_start,
+              energy_mode: energyMode,
+              available_minutes: budget.available_minutes,
+              conflicts: budget.conflicts,
+              data_freshness: freshness,
+              morning_analysis_mode: analysisMode,
+              morning_ai_calls: Number(existingCycle?.morning_ai_calls || 0) + aiCallsDelta,
+              morning_summary: `${budget.started_at_kst} 기점 · 남은 가용 ${budget.available_minutes}분 · 충돌 ${budget.conflicts.length}건`,
+              motivation_note: motivationNote,
+              status: "started"
+            },
             nowIso
           });
-          coreTasks = [...existingTasks, savedTask];
-        }
 
-        return jsonResponse(
-          {
-            ok: true,
-            reused: false,
-            kst_date: kstDate,
-            cycle: savedCycle,
-            core_tasks: coreTasks,
-            budget,
-            freshness,
-            request_id: requestId
-          },
-          { status: 200, requestId }
-        );
+          const existingTasks =
+            typeof store.listDailyCoreTasks === "function" ? await store.listDailyCoreTasks({ ownerId, kstDate }) : [];
+          let coreTasks = existingTasks;
+          if (existingTasks.length === 0 || forceReplan) {
+            const savedTask = await store.saveDailyCoreTask({
+              ownerId,
+              cycleId: savedCycle.id,
+              kstDate,
+              task: candidateTask,
+              nowIso
+            });
+            coreTasks = [...existingTasks, savedTask];
+          }
+
+          return jsonResponse(
+            {
+              ok: true,
+              reused: false,
+              kst_date: kstDate,
+              cycle: savedCycle,
+              core_tasks: coreTasks,
+              budget,
+              freshness,
+              cloud_validation_code: cloudValidationCode,
+              request_id: requestId
+            },
+            { status: 200, requestId }
+          );
+        } catch (err) {
+          if (!forceReplan && typeof store.updateDailyCycleClaimState === "function") {
+            await store.updateDailyCycleClaimState({
+              ownerId,
+              kstDate,
+              claimToken,
+              state: aiDispatchedFlag ? "uncertain" : "pre_call_failed",
+              nowIso: new Date(nowFn()).toISOString()
+            });
+          }
+          throw err;
+        }
       }
 
       // 6b-9. Stage 2 S2-M1 Core Task Decision (approve / reduce / defer / reject): POST /api/daily/core-task/:id/decision
@@ -2185,33 +2818,29 @@ export function createWorkerApp(deps = {}) {
 
         const useAi = body.use_ai !== false && status === "completed";
         const requestedProvider = String(body.provider ?? "openai_api").trim().toLowerCase();
-        const isAllowedCloud = requestedProvider === "openai_api" || requestedProvider === "gemini_paid_api";
-        if (useAi && isAllowedCloud) {
-          const policy = evaluateExternalSendPolicy(env, { provider: requestedProvider });
-          if (policy.allowed) {
-            const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
-            const promptPack = buildCloudGoodnightPrompt({
-              kstDate,
-              comparison,
-              goals,
-              achievementsText,
-              difficultiesText
-            });
-            try {
-              const aiRes = await aiRouter.generate({
-                provider: requestedProvider,
-                prompt: promptPack.userPrompt,
-                systemPrompt: promptPack.systemPrompt,
-                kind: "evening_goodnight"
-              });
-              await persistLatestUsageEvent(store, usageLimiter);
-              if (aiRes?.ok && String(aiRes.text || "").trim()) {
-                goodnightMode = "cloud_ai";
-                goodnightMessage = String(aiRes.text).trim().slice(0, 800);
-              }
-            } catch {
-              // Clean ₩0 fallback (NEVER local AI)
-            }
+        if (useAi) {
+          const goals = typeof store.listGoals === "function" ? await store.listGoals({ ownerId }) : [];
+          const promptPack = buildCloudGoodnightPrompt({
+            kstDate,
+            comparison,
+            goals,
+            achievementsText,
+            difficultiesText
+          });
+          const cloudRes = await executeSharedM5CloudCall({
+            runtime,
+            env,
+            ownerId,
+            taskType: "evening_goodnight_message",
+            requestedProvider,
+            prompt: promptPack.userPrompt,
+            systemPrompt: promptPack.systemPrompt,
+            kind: "evening_goodnight",
+            estimatedCostCents: 1
+          });
+          if (cloudRes.ok) {
+            goodnightMode = "cloud_ai";
+            goodnightMessage = cloudRes.text.slice(0, 800);
           }
         }
 
@@ -3720,17 +4349,113 @@ export function createWorkerApp(deps = {}) {
         );
       }
 
+      // Feature C: GET /api/proactive/delivery-status (sanitized scheduled delivery diagnostics, zero personal body text)
+      if (pathname === "/proactive/delivery-status" || pathname === "/api/proactive/delivery-status") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const prefs = await store.getProactivePrefs({ ownerId });
+        const recentEvents = await store.listProactiveEvents({ ownerId });
+        const plan = computeScheduledProactivePlan({
+          prefs,
+          recentEvents,
+          nowMs: nowFn()
+        });
+        return jsonResponse(
+          {
+            ok: true,
+            kst_date: plan.kst_date,
+            now_kst_hhmm: plan.now_kst_hhmm,
+            delivery_status: plan.delivery_status,
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
+      // Item 1 & Feature C: POST /api/proactive/schedule-slot/action (snooze or dismiss today's scheduled morning/evening slot)
+      if (pathname === "/proactive/schedule-slot/action" || pathname === "/api/proactive/schedule-slot/action") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const slot = String(parsed.data.slot || "").trim().toLowerCase();
+        if (slot !== "morning" && slot !== "evening") {
+          return jsonResponse({ ok: false, code: "INVALID_SCHEDULE_SLOT", request_id: requestId }, { status: 400, requestId });
+        }
+        const action = String(parsed.data.action || "").trim().toLowerCase();
+        if (action !== "snooze" && action !== "dismiss") {
+          return jsonResponse({ ok: false, code: "INVALID_PROACTIVE_ACTION", request_id: requestId }, { status: 400, requestId });
+        }
+        const nowMs = nowFn();
+        const nowIso = new Date(nowMs).toISOString();
+        const kstDate = isoToKstDate(nowIso);
+        const dedupKey = `${kstDate}:scheduled_${slot}`;
+        const eventType = `scheduled_${slot}`;
+        const title = slot === "morning" ? "정시 아침 시작 안내" : "정시 저녁 마무리 안내";
+
+        let snoozedUntilIso = null;
+        if (action === "snooze") {
+          if (parsed.data.snoozed_until && Number.isFinite(Date.parse(String(parsed.data.snoozed_until)))) {
+            snoozedUntilIso = new Date(Date.parse(String(parsed.data.snoozed_until))).toISOString();
+          } else {
+            const mins = Math.min(360, Math.max(5, Math.floor(Number(parsed.data.snooze_minutes || 30))));
+            snoozedUntilIso = new Date(nowMs + mins * 60_000).toISOString();
+          }
+        }
+
+        const saved = await store.upsertProactiveEventByDedup({
+          ownerId,
+          event: {
+            kst_date: kstDate,
+            event_type: eventType,
+            channel: "web",
+            dedup_key: dedupKey,
+            is_essential: false,
+            decision: action === "snooze" ? "user_snoozed" : "user_dismissed",
+            reason_code: action === "snooze" ? "USER_SNOOZED" : "USER_DISMISSED",
+            title,
+            summary: "",
+            status: action === "snooze" ? "snoozed" : "dismissed",
+            snoozed_until: snoozedUntilIso
+          },
+          nowIso
+        });
+        return jsonResponse(
+          {
+            ok: true,
+            slot,
+            action,
+            event: saved,
+            label_ko: mapProactiveReasonToKorean({
+              decision: saved.decision,
+              reasonCode: saved.reason_code,
+              status: saved.status
+            }),
+            request_id: requestId
+          },
+          { status: 200, requestId }
+        );
+      }
+
       // S2-M4-03/04: GET /api/proactive/candidates
       if (pathname === "/proactive/candidates" || pathname === "/api/proactive/candidates") {
         if (method !== "GET") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
         }
         const statusFilter = url.searchParams.get("status") || null;
-        const candidates = await store.listProactiveCandidates({ ownerId, reviewStatus: statusFilter });
+        const rawCandidates = await store.listProactiveCandidates({ ownerId, reviewStatus: statusFilter });
+        const candidates = rawCandidates.map((c) => ({
+          ...c,
+          date_needs_confirmation: Boolean(String(c.source_ref_id || "").includes("#confirm_date"))
+        }));
         return jsonResponse({ ok: true, candidates, request_id: requestId }, { status: 200, requestId });
       }
 
-      // S2-M4-03/04: POST /api/proactive/candidates/:id/review (approve -> creates 1-time approval card, zero direct write)
+      // S2-M4-03/04 & Feature B: POST /api/proactive/candidates/:id/review (inline edit + approve -> 1-time approval card)
       const pcndReviewMatch = pathname.match(/^\/(?:api\/)?proactive\/candidates\/([^/]+)\/review$/);
       if (pcndReviewMatch) {
         if (method !== "POST") {
@@ -3749,6 +4474,7 @@ export function createWorkerApp(deps = {}) {
         }
         const nowMs = nowFn();
         const nowIso = new Date(nowMs).toISOString();
+        const kstDate = isoToKstDate(nowIso);
         const target = await store.getProactiveCandidate({ candidateId: pcndReviewMatch[1], ownerId });
         if (!target) {
           return jsonResponse({ ok: false, code: "PROACTIVE_CANDIDATE_NOT_FOUND", request_id: requestId }, { status: 404, requestId });
@@ -3757,23 +4483,73 @@ export function createWorkerApp(deps = {}) {
           return jsonResponse({ ok: false, code: "PROACTIVE_CANDIDATE_ALREADY_REVIEWED", request_id: requestId }, { status: 409, requestId });
         }
 
+        const editedTitle =
+          parsed.data.title !== undefined ? String(parsed.data.title || "").trim() : String(target.title || "").trim();
+        if (!editedTitle) {
+          return jsonResponse({ ok: false, code: "EMPTY_CANDIDATE_TITLE", request_id: requestId }, { status: 400, requestId });
+        }
+        if (hasSecretContent(editedTitle)) {
+          return jsonResponse({ ok: false, code: "SECRET_CONTENT_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+        if (hasFormulaInjection(editedTitle)) {
+          return jsonResponse({ ok: false, code: "FORMULA_INJECTION_BLOCKED", request_id: requestId }, { status: 400, requestId });
+        }
+
+        const rawEditedDate =
+          parsed.data.due_date_kst !== undefined
+            ? String(parsed.data.due_date_kst || "").trim()
+            : String(target.due_date_kst || "").trim();
+        if (rawEditedDate && !DATE_KST_REGEX.test(rawEditedDate)) {
+          return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const finalDate = rawEditedDate || null;
+
+        const rawEditedTime =
+          parsed.data.due_time_kst !== undefined
+            ? String(parsed.data.due_time_kst || "").trim()
+            : String(target.due_time_kst || "").trim();
+        if (rawEditedTime && !HHMM_REGEX.test(rawEditedTime)) {
+          return jsonResponse({ ok: false, code: "INVALID_TIME_FORMAT", request_id: requestId }, { status: 400, requestId });
+        }
+        const finalTime = rawEditedTime || null;
+
+        const finalType =
+          parsed.data.candidate_type && ["schedule_candidate", "task_candidate"].includes(parsed.data.candidate_type)
+            ? parsed.data.candidate_type
+            : target.candidate_type;
+        const cleanedRefId = target.source_ref_id ? String(target.source_ref_id).replace(/#confirm_date$/i, "") : null;
+
         let approvalCard = null;
         if (decision === "approve") {
-          const actionType = target.candidate_type === "schedule_candidate" ? "calendar_create" : "task_create";
-          const expiresAtIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
-          const apprRes = await store.createApproval({
+          const actionType = finalType === "schedule_candidate" ? "calendar_create" : "task_create";
+          const startHhmm = finalTime || "15:00";
+          const endHhmm = minutesToHhmm(Math.min(23 * 60 + 59, hhmmToMinutes(startHhmm, 900) + 60));
+          const payload =
+            actionType === "calendar_create"
+              ? {
+                  summary: editedTitle,
+                  title: editedTitle,
+                  dateKst: finalDate || kstDate,
+                  start: startHhmm,
+                  end: endHhmm,
+                  category: "general",
+                  source_kind: target.source_kind,
+                  source_ref_id: cleanedRefId
+                }
+              : {
+                  title: editedTitle,
+                  dueDate: finalDate || "unscheduled",
+                  dueTime: finalTime,
+                  notes: `상담 검토함 승인 (${target.source_kind})`,
+                  source_kind: target.source_kind,
+                  source_ref_id: cleanedRefId
+                };
+
+          const apprRes = await core.createApprovalCard({
             ownerId,
             actionType,
-            payload: {
-              title: target.title,
-              summary: target.title,
-              due_date_kst: target.due_date_kst,
-              due_time_kst: target.due_time_kst,
-              source_kind: target.source_kind,
-              source_ref_id: target.source_ref_id
-            },
-            expiresAtIso,
-            nowIso
+            payload,
+            idempotencyKey: `pcnd_appr_${target.id}`
           });
           approvalCard = apprRes?.approval || null;
         }
@@ -3783,6 +4559,13 @@ export function createWorkerApp(deps = {}) {
           ownerId,
           reviewStatus: decision === "approve" ? "approved" : "rejected",
           approvedApprovalId: approvalCard?.id || null,
+          patch: {
+            title: editedTitle,
+            due_date_kst: finalDate,
+            due_time_kst: finalTime,
+            candidate_type: finalType,
+            source_ref_id: cleanedRefId
+          },
           nowIso
         });
         return jsonResponse(
@@ -3800,7 +4583,7 @@ export function createWorkerApp(deps = {}) {
       // Stage 2 S2-M5: Deterministic AI Router Policy, Combined Budget & Local Guard
       // =========================================================================
 
-      // S2-M5-01 & S2-M5-02: POST /api/ai/route-preview (read-only simulation: zero budget deduction)
+      // S2-M5-01 & S2-M5-02: POST /api/ai/route-preview (shares exact M5 policy with live calls; zero budget deduction)
       if (pathname === "/ai/route-preview" || pathname === "/api/ai/route-preview") {
         if (method !== "POST") {
           return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -3809,67 +4592,43 @@ export function createWorkerApp(deps = {}) {
         if (!parsed.ok) {
           return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
         }
-        const nowIso = new Date(nowFn()).toISOString();
-        const kstMonth = isoToKstDate(nowIso).slice(0, 7);
-        const capCents = computeEffectiveMonthlyCapCents(Number(env.AI_MONTHLY_BUDGET_USD || 2) * 100);
-        const summary = await store.getAiRouterMonthlySummary({ ownerId, kstMonth });
-        const remainingBudgetCents =
-          parsed.data.simulate_unknown_budget === true ? null : Math.max(0, capCents - Number(summary.spent_cents || 0));
-
-        const killSwitch = String(env.EMERGENCY_KILL_SWITCH || "false").toLowerCase() === "true" || parsed.data.kill_switch === true;
-        const externalSendEnabled =
-          String(env.EXTERNAL_SEND_ENABLED || "false").toLowerCase() === "true" && parsed.data.external_send_enabled !== false;
-        const cloudConfigured =
-          isConfiguredValue(env.OPENAI_API_KEY) ||
-          isConfiguredValue(env.GEMINI_PAID_API_KEY) ||
-          parsed.data.cloud_provider_configured === true;
-
         const payloadText = String(parsed.data.payload_text || "");
-        const clampedEstCost = Math.min(200, Math.max(0, Math.floor(Number(parsed.data.estimated_cost_cents ?? 1) || 0)));
-        const decision = routeAiTask({
+        const evalRes = await evaluateSharedM5Policy({
+          runtime,
+          env,
+          ownerId,
           taskType: parsed.data.task_type,
-          sensitivity: parsed.data.sensitivity || "non_sensitive",
-          containsPii: Boolean(parsed.data.contains_pii),
-          payloadText,
-          explicitCloudConsent: parsed.data.explicit_cloud_consent === true,
           requestedProvider: parsed.data.requested_provider || "auto",
-          killSwitch,
-          externalSendEnabled,
-          cloudProviderConfigured: cloudConfigured,
-          localNode: parsed.data.local_node || { enabled: false, online: false },
-          remainingBudgetCents,
-          estimatedCostCents: clampedEstCost
-        });
-
-        const preDispatch = reverifyBeforeDispatch({
-          decision,
           payloadText,
           sensitivity: parsed.data.sensitivity || "non_sensitive",
           containsPii: Boolean(parsed.data.contains_pii),
           explicitCloudConsent: parsed.data.explicit_cloud_consent === true,
-          killSwitch,
-          remainingBudgetCents
+          localNode: parsed.data.local_node || { enabled: false, online: false },
+          estimatedCostCents: parsed.data.estimated_cost_cents ?? 1,
+          simulateUnknownBudget: parsed.data.simulate_unknown_budget === true,
+          overrideKillSwitch: parsed.data.kill_switch === true,
+          overrideExternalSend: parsed.data.external_send_enabled,
+          overrideCloudConfigured: parsed.data.cloud_provider_configured === true
         });
 
         const inputHash = (await sha256Hex(payloadText || String(parsed.data.task_type || ""))).slice(0, 12);
-        // [L-01]: Preview logs record estimated_cost_cents = 0 so previews never deplete actual monthly spend ledger
         const logEntry = buildMinimalRouterLog({
-          decision: { ...decision, estimated_cost_cents: 0 },
+          decision: { ...evalRes.decision, estimated_cost_cents: 0 },
           inputHash12: inputHash,
-          nowIso
+          nowIso: evalRes.nowIso
         });
-        await store.recordAiRouterLog({ ownerId, kstMonth, logEntry });
+        await store.recordAiRouterLog({ ownerId, kstMonth: evalRes.kstMonth, logEntry });
 
         return jsonResponse(
           {
             ok: true,
-            decision,
-            pre_dispatch_verification: preDispatch,
+            decision: evalRes.decision,
+            pre_dispatch_verification: evalRes.preDispatch,
             minimal_log: logEntry,
             budget: {
-              cap_cents: capCents,
-              spent_cents: summary.spent_cents,
-              remaining_cents: remainingBudgetCents
+              cap_cents: evalRes.capCents,
+              spent_cents: evalRes.spentCents,
+              remaining_cents: evalRes.remainingBudgetCents
             },
             request_id: requestId
           },
@@ -3886,13 +4645,17 @@ export function createWorkerApp(deps = {}) {
         const kstMonth = isoToKstDate(nowIso).slice(0, 7);
         const capCents = computeEffectiveMonthlyCapCents(Number(env.AI_MONTHLY_BUDGET_USD || 2) * 100);
         const summary = await store.getAiRouterMonthlySummary({ ownerId, kstMonth, limit: 20 });
+        const limiterSnap =
+          typeof usageLimiter?.getSnapshot === "function" ? usageLimiter.getSnapshot() : null;
+        const limiterMonthCents = Math.round(Number(limiterSnap?.months?.[kstMonth]?.estimatedCostUsd || 0) * 100);
+        const combinedSpentCents = Math.max(Number(summary.spent_cents || 0), limiterMonthCents);
         return jsonResponse(
           {
             ok: true,
             kst_month: kstMonth,
             cap_cents: capCents,
-            spent_cents: summary.spent_cents,
-            remaining_cents: Math.max(0, capCents - summary.spent_cents),
+            spent_cents: combinedSpentCents,
+            remaining_cents: Math.max(0, capCents - combinedSpentCents),
             by_provider: summary.by_provider,
             local_ai_policy: {
               core_reasoning_substitution_allowed: false,
@@ -3905,6 +4668,79 @@ export function createWorkerApp(deps = {}) {
           },
           { status: 200, requestId }
         );
+      }
+
+      // S2-OPT-01: GET /api/daily/patterns?period=weekly|monthly (read-only approved-data pattern summary)
+      if (pathname === "/daily/patterns" || pathname === "/api/daily/patterns") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const rawPeriod = String(url.searchParams.get("period") || "weekly").trim().toLowerCase();
+        if (rawPeriod !== "weekly" && rawPeriod !== "monthly") {
+          return jsonResponse({ ok: false, code: "INVALID_PATTERN_PERIOD", request_id: requestId }, { status: 400, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const limit = rawPeriod === "monthly" ? 30 : 7;
+        const [cycles, reviews, goals] = await Promise.all([
+          typeof store.listRecentDailyCycles === "function" ? store.listRecentDailyCycles({ ownerId, limit }) : [],
+          typeof store.listRecentDailyReviews === "function" ? store.listRecentDailyReviews({ ownerId, limit }) : [],
+          typeof store.listGoals === "function" ? store.listGoals({ ownerId }) : []
+        ]);
+        let approvedMemories = [];
+        try {
+          const mc = await getMemoryCore(env);
+          if (typeof mc?.listMemories === "function") {
+            const mRes = await mc.listMemories({ category: "all", maxItems: 50 });
+            approvedMemories = Array.isArray(mRes?.items) ? mRes.items : [];
+          }
+        } catch {
+          approvedMemories = [];
+        }
+        const pattern = buildLongTermPatternSummary({
+          period: rawPeriod,
+          cycles,
+          reviews,
+          goals,
+          approvedMemories,
+          nowIso
+        });
+        return jsonResponse({ ok: true, pattern, request_id: requestId }, { status: 200, requestId });
+      }
+
+      // S2-OPT-02: POST /api/ai/local-batch (optional PC local AI batch assistant, loopback-only, ₩0 fallback)
+      if (pathname === "/ai/local-batch" || pathname === "/api/ai/local-batch") {
+        if (method !== "POST") {
+          return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
+        }
+        const parsed = await readSafeJsonBody(request);
+        if (!parsed.ok) {
+          return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const kstMonth = isoToKstDate(nowIso).slice(0, 7);
+        const batchResult = await runLocalAiBatchAssistant({
+          jobs: parsed.data.jobs,
+          localNode: parsed.data.local_node || { enabled: false, online: false },
+          localExecutor: typeof deps.localBatchExecutor === "function" ? deps.localBatchExecutor : null,
+          nowIso
+        });
+        if (!batchResult.ok) {
+          return jsonResponse({ ...batchResult, request_id: requestId }, { status: 400, requestId });
+        }
+        const inputHash = (await sha256Hex(`local_batch:${batchResult.summary.total}:${nowIso}`)).slice(0, 12);
+        const logEntry = buildMinimalRouterLog({
+          decision: {
+            route: batchResult.summary.local_executed > 0 ? "local_ai_helper" : "deterministic_code",
+            provider: batchResult.summary.local_executed > 0 ? "local_pc_node" : "none",
+            task_type: "local_batch_helper",
+            reason_code: batchResult.local_node_status,
+            estimated_cost_cents: 0
+          },
+          inputHash12: inputHash,
+          nowIso
+        });
+        await store.recordAiRouterLog({ ownerId, kstMonth, logEntry });
+        return jsonResponse({ ...batchResult, minimal_log: logEntry, request_id: requestId }, { status: 200, requestId });
       }
 
       return jsonResponse({ ok: false, code: "NOT_FOUND", request_id: requestId }, { status: 404, requestId });
