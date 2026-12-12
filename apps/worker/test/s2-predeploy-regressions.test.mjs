@@ -632,3 +632,34 @@ test("N-03: backup retains all owner memos, replay metadata and checksum beyond 
   assert.equal((await call("backup/verify", { data: { large: "x".repeat(4 * 1024 * 1024) } })).status, 413);
   sqlite.close();
 });
+
+test("D-01: in-memory and D1 backup exports share identical memo schema (tags_json) for SQLite restore", async () => {
+  const clock = Date.parse("2026-12-13T02:00:00Z");
+  const { db, sqlite } = createMigratedSqliteD1();
+  const d1App = createWorkerApp({ now: () => clock });
+  const memApp = createWorkerApp({ now: () => clock });
+  const d1Call = await auditClient(d1App, makeEnv({ DB: db }), clock);
+  const memCall = await auditClient(memApp, makeEnv(), clock);
+  const payload = { content: "schema parity memo", kind: "memo", tags: ["tagA", "tagB"] };
+  assert.equal((await d1Call("memos", payload, { "Idempotency-Key": "parity-1" })).status, 201);
+  assert.equal((await memCall("memos", payload, { "Idempotency-Key": "parity-1" })).status, 201);
+
+  const d1Row = (await d1Call("backup/export")).data.data.memos[0];
+  const memRow = (await memCall("backup/export")).data.data.memos[0];
+  assert.deepEqual(Object.keys(memRow).sort(), Object.keys(d1Row).sort());
+  assert.equal(memRow.tags_json, d1Row.tags_json);
+  assert.equal(memRow.idempotency_key, "parity-1");
+  assert.equal(memRow.request_hash, d1Row.request_hash);
+
+  // Rehydrate in-memory backup directly into a fresh migrated SQLite DB using D1 column schema
+  const restored = createMigratedSqliteD1();
+  restored.sqlite.prepare(
+    "INSERT INTO memos (id,owner_id,kind,content,tags_json,source_channel,created_at,updated_at,idempotency_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?,?)"
+  ).run(memRow.id, memRow.owner_id, memRow.kind, memRow.content, memRow.tags_json, memRow.source_channel,
+    memRow.created_at, memRow.updated_at, memRow.idempotency_key, memRow.request_hash);
+  const found = await restored.store.searchMemos({ ownerId: OWNER_EMAIL, query: "tagA" });
+  assert.equal(found.length, 1);
+  assert.deepEqual(found[0].tags, ["tagA", "tagB"]);
+  restored.sqlite.close();
+  sqlite.close();
+});

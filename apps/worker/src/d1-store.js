@@ -196,7 +196,17 @@ export function createInMemoryOperationalStore() {
       return {
         goals: goalsArr.filter((g) => g.owner_id === ownerId).map((g) => structuredClone(g)),
         memos: memos.filter((m) => m.owner_id === ownerId).map((m) => ({
-          ...structuredClone(m), idempotency_key: null, request_hash: null, ...metadata.get(m.id)
+          id: m.id,
+          owner_id: m.owner_id,
+          kind: m.kind,
+          content: m.content,
+          tags_json: JSON.stringify(Array.isArray(m.tags) ? m.tags : []),
+          source_channel: m.source_channel,
+          created_at: m.created_at,
+          updated_at: m.updated_at ?? m.created_at,
+          idempotency_key: null,
+          request_hash: null,
+          ...metadata.get(m.id)
         })),
         recovery_tasks: recArr.filter((r) => r.owner_id === ownerId).map((r) => structuredClone(r)),
         timer_sessions: (this._timerSessions || []).filter((t) => t.owner_id === ownerId).map((t) => structuredClone(t)),
