@@ -1,3 +1,4 @@
+import { readUsageBudget } from "../services/usage-events.js";
 import { buildMinimalRouterLog, computeEffectiveMonthlyCapCents, isoToKstDate } from "@sonseo/core";
 import { sha256Hex } from "@sonseo/google-bridge";
 import { jsonResponse, readSafeJsonBody } from "../security.js";
@@ -58,14 +59,14 @@ export async function handleRouterStatus({ method, requestId, nowFn, env, store,
   if (method !== "GET") {
     return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
   }
-  const nowIso = new Date(nowFn()).toISOString();
-  const kstMonth = isoToKstDate(nowIso).slice(0, 7);
+  const nowMs = nowFn();
+  const kstDay = isoToKstDate(new Date(nowMs).toISOString());
+  const kstMonth = kstDay.slice(0, 7);
   const capCents = computeEffectiveMonthlyCapCents(Number(env.AI_MONTHLY_BUDGET_USD || 2) * 100);
   const summary = await store.getAiRouterMonthlySummary({ ownerId, kstMonth, limit: 20 });
-  const limiterSnap =
-    typeof usageLimiter?.getSnapshot === "function" ? usageLimiter.getSnapshot() : null;
-  const limiterMonthCents = Math.round(Number(limiterSnap?.months?.[kstMonth]?.estimatedCostUsd || 0) * 100);
-  const combinedSpentCents = Math.max(Number(summary.spent_cents || 0), limiterMonthCents);
+  const { spentCents: combinedSpentCents } = await readUsageBudget(
+    store, usageLimiter, nowMs, kstDay, summary.spent_cents
+  );
   return jsonResponse(
     {
       ok: true,

@@ -11,7 +11,7 @@ import { signDevJwtHs256 } from "../src/security.js";
 const TEST_DEV_KEY = "synthetic-s2-predeploy-reg-key-2026-12-12";
 const OWNER_EMAIL = "owner@sonseo.test";
 
-function createMigratedSqliteD1() {
+function createMigratedSqliteD1(beforeMigration) {
   const sqlite = new DatabaseSync(":memory:");
   const migrationsDir = path.resolve("apps/worker/migrations");
   const files = fs
@@ -19,6 +19,7 @@ function createMigratedSqliteD1() {
     .filter((f) => f.endsWith(".sql"))
     .sort();
   for (const file of files) {
+    beforeMigration?.(sqlite, file);
     sqlite.exec(fs.readFileSync(path.join(migrationsDir, file), "utf8"));
   }
   const db = {
@@ -412,4 +413,151 @@ test("Regression 2: Two separate Worker app instances sharing one D1 DB enforce 
   assert.equal(day3Res.cycle.status, "started");
   assert.equal(day3Res.cycle.morning_analysis_mode, "cloud_ai");
   assert.equal(aiCalls, 4);
+});
+
+async function auditClient(app, env, clock) {
+  const headers = await makeHeaders(clock);
+  return async (path, body, extra = {}, method = body ? "POST" : "GET") => {
+    const res = await app.fetch(new Request("https://example.test/api/" + path, {
+      method, headers: { ...headers, ...extra }, body: JSON.stringify(body)
+    }), env);
+    return { status: res.status, data: await res.json() };
+  };
+}
+
+test("F-01: policy and status account for limiter usage even without a router log", async () => {
+  const now = Date.now();
+  let calls = 0;
+  const app = createWorkerApp({
+    now: () => now,
+    openaiAdapter: {
+      name: "openai_api", model: "synthetic", isExternal: true, consumesQuota: true, estimatedCostUsd: 0.5,
+      async generate() { calls++; return { text: "synthetic" }; }
+    }
+  });
+  const call = await auditClient(app, makeEnv({ AI_DAILY_LIMIT: "1", EXTERNAL_SEND_ENABLED: "true" }), now);
+  const payload = { provider: "openai_api", prompt: "synthetic" };
+  assert.equal((await call("ai/external", payload)).data.code, "OK");
+  const status = (await call("ai/router/status")).data;
+  assert.equal(status.spent_cents, 50);
+  assert.equal(status.remaining_cents, 150);
+  const preview = (await call("ai/route-preview", {
+    task_type: "core_task_selection", explicit_cloud_consent: true, requested_provider: "openai_api"
+  })).data;
+  assert.equal(preview.budget.remaining_cents, 0);
+  assert.equal(preview.decision.route, "deterministic_code");
+  assert.equal((await call("ai/external", payload)).data.code, "gpt_internal_limit");
+  assert.equal(calls, 1);
+});
+
+for (const backend of ["memory", "sqlite"]) {
+  test("F-02/F-04: owner-scoped memo retries and conditional edits on " + backend, async () => {
+    const now = Date.now();
+    const app = createWorkerApp({ now: () => now });
+    const fixture = backend === "sqlite" ? createMigratedSqliteD1() : null;
+    const store = fixture?.store ?? app.store;
+    const call = await auditClient(app, makeEnv({ DB: fixture?.db }), now);
+    const key = { "Idempotency-Key": "memo-test-123" };
+    const save = () => call("memos", { content: "first" }, key);
+    const [a, b] = await Promise.all([save(), save()]);
+    assert.deepEqual([a.status, b.status].sort(), [200, 201]);
+    const memo = a.data.memo;
+    assert.equal(memo.id, b.data.memo.id);
+    assert.equal((await call("memos")).data.items.length, 1);
+    assert.equal((await call("memos", { content: "other" }, key)).status, 409);
+    const path = "memos/" + memo.id;
+    const patch = { content: "edited", expected_updated_at: memo.updated_at };
+    assert.equal((await call(path, { content: "missing" }, {}, "PATCH")).status, 428);
+    assert.equal((await store.updateMemo({ ownerId: "other", memoId: memo.id, content: "other",
+      expectedUpdatedAt: memo.updated_at, nowIso: new Date(now).toISOString() })).status, 403);
+    const updated = await call(path, patch, {}, "PATCH");
+    assert.equal(updated.status, 200);
+    assert.notEqual(updated.data.memo.updated_at, memo.updated_at);
+    assert.equal((await call(path, patch, {}, "PATCH")).status, 409);
+    assert.equal((await save()).data.memo.content, "edited");
+    assert.equal((await call("memos")).data.items[0].content, "edited");
+    const secondOwner = await store.saveMemoOnce({
+      ownerId: "second@example.test", content: "other", kind: "memo", tags: [], sourceChannel: "web",
+      nowIso: new Date(now).toISOString()
+    }, key["Idempotency-Key"]);
+    assert.equal(secondOwner.status, 201);
+    assert.notEqual(secondOwner.memo.id, memo.id);
+    assert.equal((await call("memos/" + secondOwner.memo.id, patch, {}, "PATCH")).status, 403);
+    assert.equal((await call("memos")).data.items.length, 1);
+    assert.equal((await call("memos", { content: "bad" }, { "Idempotency-Key": "bad key" })).status, 400);
+    const other = await call("memos", { content: "first" });
+    assert.notEqual(other.data.memo.id, memo.id);
+    fixture?.sqlite.close();
+  });
+
+  test("F-03: stale task writes cannot undo a decision on " + backend, async () => {
+    const clock = Date.now();
+    const app = createWorkerApp({ now: () => clock });
+    const fixture = backend === "sqlite" ? createMigratedSqliteD1() : null;
+    const store = fixture?.store ?? app.store;
+    const call = await auditClient(app, makeEnv({ DB: fixture?.db }), clock);
+    const p = { ownerId: OWNER_EMAIL, kstDate: "2026-12-13", nowIso: new Date(clock).toISOString() };
+    await store.upsertDailyCycle(p);
+    const cycle = await store.getDailyCycle(p);
+    await store.saveDailyCoreTask({ ...p, cycleId: cycle.id, task: { id: "dct_test", title: "test" } });
+    const path = "daily/core-task/dct_test/";
+    const approved = await call(path + "decision", { decision: "reduce", expected_updated_at: p.nowIso });
+    assert.equal(approved.status, 200);
+    const payload = { execution_status: "paused", user_confirmed: true, expected_updated_at: p.nowIso };
+    assert.equal((await call(path + "status", payload)).status, 409);
+    assert.equal((await call(path + "decision", { decision: "reject", expected_updated_at: p.nowIso })).status, 409);
+    const latest = approved.data.task.updated_at;
+    const saved = await call(path + "status", { ...payload, expected_updated_at: latest });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.task.is_lite_mode, true);
+    assert.equal(saved.data.task.approval_status, "approved");
+    fixture?.sqlite.close();
+  });
+}
+
+test("F-03: concurrent legacy D1 updates both reading the same version cannot silently overwrite", async () => {
+  const { store, sqlite } = createMigratedSqliteD1();
+  const p = { ownerId: OWNER_EMAIL, kstDate: "2026-12-13", nowIso: "2026-12-13T00:00:00.000Z" };
+  await store.upsertDailyCycle(p);
+  const cycle = await store.getDailyCycle(p);
+  await store.saveDailyCoreTask({ ...p, cycleId: cycle.id, task: { id: "dct_test", title: "test" } });
+  const update = patch => store.updateDailyCoreTask({ ...p, taskId: "dct_test", patch });
+  const both = await Promise.all([update({ approval_status: "approved" }), update({ execution_status: "paused" })]);
+  assert.deepEqual(both.map(x => x.status).sort(), [200, 409]);
+  sqlite.close();
+});
+
+test("F-01: separate Worker instances read the shared daily and monthly quota", async () => {
+  const { db, store, sqlite } = createMigratedSqliteD1();
+  const clock = Date.parse("2026-12-12T18:00:00Z");
+  await store.reserveAiQuotaAtomic({ kstDay: "2026-12-13", kstMonth: "2026-12",
+    dailyLimit: 1, estimatedCostUsd: 0.5, nowIso: new Date(clock).toISOString() });
+  const env = makeEnv({ DB: db, AI_DAILY_LIMIT: "1", EXTERNAL_SEND_ENABLED: "true" });
+  const call = await auditClient(createWorkerApp({ now: () => clock }), env, clock);
+  assert.equal((await call("ai/router/status")).data.spent_cents, 50);
+  const preview = (await call("ai/route-preview", {
+    task_type: "core_task_selection", explicit_cloud_consent: true, cloud_provider_configured: true
+  })).data;
+  assert.equal(preview.budget.remaining_cents, 0);
+  assert.equal(preview.decision.route, "deterministic_code");
+  sqlite.close();
+});
+
+test("F-04: migrate and edit a pre-existing memo without changing its identity", async () => {
+  const created = "2026-12-12T01:00:00.000Z";
+  const { store, sqlite } = createMigratedSqliteD1((db, file) => {
+    if (file.startsWith("0011_")) {
+      db.prepare("INSERT INTO memos (id,owner_id,content,created_at) VALUES (?,?,?,?)")
+        .run("memo_old", OWNER_EMAIL, "before", created);
+    }
+  });
+  const [old] = await store.searchMemos({ ownerId: OWNER_EMAIL });
+  assert.equal(old.updated_at, created);
+  const result = await store.updateMemo({ ownerId: OWNER_EMAIL, memoId: old.id,
+    expectedUpdatedAt: old.updated_at, content: "after", nowIso: created });
+  assert.equal(result.memo.id, "memo_old");
+  assert.equal(result.memo.created_at, created);
+  assert.equal(result.memo.content, "after");
+  assert.notEqual(result.memo.updated_at, created);
+  sqlite.close();
 });

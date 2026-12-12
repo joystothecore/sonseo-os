@@ -6,6 +6,53 @@
  * All D1 queries are 100% parameterized.
  */
 
+import { sha256Hex } from "@sonseo/google-bridge";
+
+function memoFromRow(row) {
+  return {
+    id: row.id,
+    owner_id: row.owner_id,
+    kind: row.kind,
+    content: row.content,
+    tags: safeParseJson(row.tags_json || "[]", []),
+    source_channel: row.source_channel,
+    created_at: row.created_at,
+    updated_at: row.updated_at ?? row.created_at
+  };
+}
+
+async function memoFingerprint({ kind, content, tags, sourceChannel }) {
+  return sha256Hex(JSON.stringify([kind, content, tags, sourceChannel]));
+}
+
+function memoReplay(memo, originalHash, hash) {
+  if (originalHash !== hash) return { ok: false, status: 409, code: "MEMO_KEY_CONFLICT" };
+  return { ok: true, status: 200, code: "MEMO_REPLAYED", memo };
+}
+
+function memoEditError(row, ownerId, expectedUpdatedAt) {
+  if (!row) return { ok: false, status: 404, code: "MEMO_NOT_FOUND" };
+  if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "MEMO_FORBIDDEN" };
+  if ((row.updated_at ?? row.created_at) !== expectedUpdatedAt) return versionConflict();
+}
+
+function makeMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso }) {
+  return {
+    id: generateId("memo"), owner_id: ownerId, kind, content: String(content),
+    tags: Array.isArray(tags) ? tags.map(String) : [], source_channel: sourceChannel,
+    created_at: nowIso, updated_at: nowIso
+  };
+}
+
+// Keep the comparison token distinct even under a fixed or low-resolution clock.
+function nextTimestamp(previous, nowIso) {
+  return new Date(Math.max(Date.parse(nowIso), Date.parse(previous) + 1)).toISOString();
+}
+
+function versionConflict() {
+  return { ok: false, status: 409, code: "VERSION_CONFLICT" };
+}
+
 function generateId(prefix) {
   if (typeof globalThis.crypto?.randomUUID === "function") {
     return `${prefix}_${globalThis.crypto.randomUUID().slice(0, 12)}`;
@@ -50,6 +97,7 @@ export function createInMemoryOperationalStore() {
   const sessions = new Map();
   const messages = [];
   const memos = [];
+  const memoRequests = new Map();
   const approvals = new Map();
   const approvalByIdem = new Map();
   const notifications = new Map();
@@ -150,18 +198,34 @@ export function createInMemoryOperationalStore() {
       };
     },
 
-    async saveMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso }) {
-      const memo = {
-        id: generateId("memo"),
-        owner_id: ownerId,
-        kind,
-        content: String(content),
-        tags: Array.isArray(tags) ? tags.map(String) : [],
-        source_channel: sourceChannel,
-        created_at: nowIso
-      };
+    async saveMemo(input) {
+      const memo = makeMemo(input);
       memos.unshift(memo);
       return structuredClone(memo);
+    },
+
+    async saveMemoOnce(input, key) {
+      const ownerKey = JSON.stringify([input.ownerId, key]);
+      const hash = await memoFingerprint(input);
+      const prior = memoRequests.get(ownerKey);
+      if (prior) {
+        const memo = memos.find(item => item.id === prior.id && item.owner_id === input.ownerId);
+        return memoReplay(structuredClone(memo), prior.hash, hash);
+      }
+      // No await between the key check and both writes.
+      const memo = makeMemo(input);
+      memos.unshift(memo);
+      memoRequests.set(ownerKey, { id: memo.id, hash });
+      return { ok: true, status: 201, code: "MEMO_SAVED", memo: structuredClone(memo) };
+    },
+
+    async updateMemo({ ownerId, memoId, content, expectedUpdatedAt, nowIso }) {
+      const memo = memos.find(item => item.id === memoId);
+      const error = memoEditError(memo, ownerId, expectedUpdatedAt);
+      if (error) return error;
+      memo.content = content;
+      memo.updated_at = nextTimestamp(expectedUpdatedAt, nowIso);
+      return { ok: true, memo: structuredClone(memo) };
     },
 
     async searchMemos({ ownerId, query = "", limit = 20 }) {
@@ -494,6 +558,13 @@ export function createInMemoryOperationalStore() {
       }
       existing.updated_at = nowIso;
       return { ok: true, status: 200, code: "RECOVERY_UPDATED", task: structuredClone(existing) };
+    },
+
+    async readAiQuota({ kstDay, kstMonth }) {
+      return {
+        used: this._dailyQuota?.get(kstDay) ?? 0,
+        monthlySpentUsd: (this._monthlyQuota?.get(kstMonth) ?? 0) / 1_000_000
+      };
     },
 
     async reserveAiQuotaAtomic({ kstDay, kstMonth, dailyLimit = 30, monthlyBudgetUsd = 2, estimatedCostUsd = 0.002, nowIso }) {
@@ -872,10 +943,11 @@ export function createInMemoryOperationalStore() {
       return structuredClone(row);
     },
 
-    async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso }) {
+    async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso, expectedUpdatedAt }) {
       const found = (this._dailyCoreTasks || []).find((t) => t.id === taskId);
       if (!found) return { ok: false, status: 404, code: "CORE_TASK_NOT_FOUND", task: null };
       if (found.owner_id !== ownerId) return { ok: false, status: 403, code: "CORE_TASK_FORBIDDEN", task: null };
+      if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== found.updated_at) return versionConflict();
       if (patch.title !== undefined) found.title = String(patch.title).slice(0, 200);
       if (patch.start_time_kst !== undefined) found.start_time_kst = String(patch.start_time_kst).slice(0, 32);
       if (patch.estimated_minutes !== undefined) {
@@ -890,7 +962,7 @@ export function createInMemoryOperationalStore() {
       if (["pending", "in_progress", "completed", "paused", "deferred"].includes(patch.execution_status)) {
         found.execution_status = patch.execution_status;
       }
-      found.updated_at = nowIso;
+      found.updated_at = nextTimestamp(found.updated_at, nowIso);
       return { ok: true, status: 200, code: "CORE_TASK_UPDATED", task: structuredClone(found) };
     },
 
@@ -1321,8 +1393,38 @@ export function createD1OperationalStore(db) {
         content: String(content),
         tags: tagsList,
         source_channel: sourceChannel,
-        created_at: nowIso
+        created_at: nowIso,
+        updated_at: nowIso
       };
+    },
+
+    async saveMemoOnce(input, key) {
+      const memo = makeMemo(input);
+      const hash = await memoFingerprint(input);
+      const result = await db.prepare(
+        `INSERT INTO memos (id, owner_id, kind, content, tags_json, source_channel, created_at,
+          updated_at, idempotency_key, request_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(owner_id, idempotency_key) DO NOTHING`
+      ).bind(memo.id, memo.owner_id, memo.kind, memo.content, JSON.stringify(memo.tags), memo.source_channel,
+        memo.created_at, memo.updated_at, key, hash).run();
+      if (result.meta.changes === 1) return { ok: true, status: 201, code: "MEMO_SAVED", memo };
+      const prior = await db.prepare("SELECT * FROM memos WHERE owner_id = ? AND idempotency_key = ?")
+        .bind(input.ownerId, key).first();
+      if (!prior) throw new Error("Memo replay unavailable");
+      return memoReplay(memoFromRow(prior), prior.request_hash, hash);
+    },
+
+    async updateMemo({ ownerId, memoId, content, expectedUpdatedAt, nowIso }) {
+      const row = await db.prepare("SELECT * FROM memos WHERE id = ?").bind(memoId).first();
+      const error = memoEditError(row, ownerId, expectedUpdatedAt);
+      if (error) return error;
+      const updatedAt = nextTimestamp(expectedUpdatedAt, nowIso);
+      const result = await db.prepare(
+        `UPDATE memos SET content = ?, updated_at = ?
+         WHERE id = ? AND owner_id = ? AND COALESCE(updated_at, created_at) = ?`
+      ).bind(content, updatedAt, memoId, ownerId, expectedUpdatedAt).run();
+      if (result.meta.changes !== 1) return versionConflict();
+      return { ok: true, memo: memoFromRow({ ...row, content, updated_at: updatedAt }) };
     },
 
     async searchMemos({ ownerId, query = "", limit = 20 }) {
@@ -1334,27 +1436,19 @@ export function createD1OperationalStore(db) {
         const pattern = `%${escaped}%`;
         res = await db
           .prepare(
-            "SELECT id, owner_id, kind, content, tags_json, source_channel, created_at FROM memos WHERE owner_id = ? AND (content LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\') ORDER BY created_at DESC LIMIT ?"
+            "SELECT id, owner_id, kind, content, tags_json, source_channel, created_at, updated_at FROM memos WHERE owner_id = ? AND (content LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\') ORDER BY created_at DESC LIMIT ?"
           )
           .bind(ownerId, pattern, pattern, clampedLimit)
           .all();
       } else {
         res = await db
           .prepare(
-            "SELECT id, owner_id, kind, content, tags_json, source_channel, created_at FROM memos WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?"
+            "SELECT id, owner_id, kind, content, tags_json, source_channel, created_at, updated_at FROM memos WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?"
           )
           .bind(ownerId, clampedLimit)
           .all();
       }
-      return (res?.results || []).map((row) => ({
-        id: row.id,
-        owner_id: row.owner_id,
-        kind: row.kind,
-        content: row.content,
-        tags: safeParseJson(row.tags_json || "[]", []),
-        source_channel: row.source_channel,
-        created_at: row.created_at
-      }));
+      return (res?.results || []).map(memoFromRow);
     },
 
     async createApproval({ ownerId, actionType, payload, idempotencyKey, expiresAtIso, nowIso }) {
@@ -1923,6 +2017,14 @@ export function createD1OperationalStore(db) {
           updated_at: nowIso
         }
       };
+    },
+
+    async readAiQuota({ kstDay, kstMonth }) {
+      const totals = await db.prepare(
+        `SELECT (SELECT reserved_calls FROM ai_daily_quota WHERE kst_day = ?) AS used,
+                (SELECT spent_micro_usd FROM ai_monthly_quota WHERE kst_month = ?) AS micros`
+      ).bind(kstDay, kstMonth).first();
+      return { used: Number(totals.used ?? 0), monthlySpentUsd: Number(totals.micros ?? 0) / 1_000_000 };
     },
 
     async reserveAiQuotaAtomic({ kstDay, kstMonth, dailyLimit = 30, monthlyBudgetUsd = 2, estimatedCostUsd = 0.002, nowIso }) {
@@ -2689,10 +2791,11 @@ export function createD1OperationalStore(db) {
 
 
 
-    async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso }) {
+    async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso, expectedUpdatedAt }) {
       const row = await db.prepare("SELECT * FROM daily_core_tasks WHERE id = ?").bind(taskId).first();
       if (!row) return { ok: false, status: 404, code: "CORE_TASK_NOT_FOUND", task: null };
       if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "CORE_TASK_FORBIDDEN", task: null };
+      if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== row.updated_at) return versionConflict();
       const next = {
         id: row.id,
         cycle_id: row.cycle_id,
@@ -2718,14 +2821,14 @@ export function createD1OperationalStore(db) {
           ? patch.execution_status
           : row.execution_status,
         created_at: row.created_at,
-        updated_at: nowIso
+        updated_at: nextTimestamp(row.updated_at, nowIso)
       };
-      await db
+      const result = await db
         .prepare(
           `UPDATE daily_core_tasks SET
             title = ?, start_time_kst = ?, estimated_minutes = ?, steps_json = ?,
             done_criteria = ?, is_lite_mode = ?, approval_status = ?, execution_status = ?, updated_at = ?
-           WHERE id = ? AND owner_id = ?`
+           WHERE id = ? AND owner_id = ? AND updated_at = ?`
         )
         .bind(
           next.title,
@@ -2736,11 +2839,13 @@ export function createD1OperationalStore(db) {
           next.is_lite_mode ? 1 : 0,
           next.approval_status,
           next.execution_status,
-          nowIso,
+          next.updated_at,
           taskId,
-          ownerId
+          ownerId,
+          row.updated_at
         )
         .run();
+      if (result.meta.changes !== 1) return versionConflict();
       return { ok: true, status: 200, code: "CORE_TASK_UPDATED", task: next };
     },
 

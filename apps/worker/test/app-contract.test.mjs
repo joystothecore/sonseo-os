@@ -58,6 +58,7 @@ test("preflight and authentication precede route lookup", async () => {
   assert.equal(await call(app, "/unknown", "OPTIONS", false), 204);
   assert.equal((await call(app, "/unknown", "GET", false)).status, 401);
   assert.equal((await call(app, "/unknown")).status, 404);
+  assert.equal((await call(app, "/api/memos/memo_test", "PATCH", false, { content: "test" })).status, 401);
 });
 
 test("latest aliases preserve the owner, limit and channel, and reject writes", async () => {

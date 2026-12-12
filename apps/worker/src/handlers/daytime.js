@@ -58,7 +58,7 @@ export async function handleCoreTaskDecision({ method, requestId, coreTaskDecisi
   }
 
   const nowIso = new Date(nowFn()).toISOString();
-  const updated = await store.updateDailyCoreTask({ taskId, ownerId, patch, nowIso });
+  const updated = await store.updateDailyCoreTask({ taskId, ownerId, patch, nowIso, expectedUpdatedAt: parsed.data.expected_updated_at });
   if (!updated.ok) {
     return jsonResponse({ ok: false, code: updated.code, request_id: requestId }, { status: updated.status, requestId });
   }
@@ -91,6 +91,7 @@ export async function handleCoreTaskStatus({ method, requestId, coreTaskStatusMa
   const updated = await store.updateDailyCoreTask({
     taskId,
     ownerId,
+    expectedUpdatedAt: parsed.data.expected_updated_at,
     patch: { execution_status: execStatus },
     nowIso
   });

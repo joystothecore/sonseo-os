@@ -1,3 +1,4 @@
+import { readUsageBudget } from "./usage-events.js";
 import { computeEffectiveMonthlyCapCents, isoToKstDate, reverifyBeforeDispatch, routeAiTask } from "@sonseo/core";
 import { evaluateExternalSendPolicy, isConfiguredValue } from "../security.js";
 
@@ -29,12 +30,9 @@ export function createAiPolicyService({ nowFn, deps }) {
       typeof runtime.store.getAiRouterMonthlySummary === "function"
         ? await runtime.store.getAiRouterMonthlySummary({ ownerId, kstMonth })
         : { spent_cents: 0 };
-    const limiterSnap =
-      typeof runtime.usageLimiter?.getSnapshot === "function" ? runtime.usageLimiter.getSnapshot() : null;
-    const limiterMonthCents = Math.round(Number(limiterSnap?.months?.[kstMonth]?.estimatedCostUsd || 0) * 100);
-    const dailyLimit = Number(env.AI_DAILY_LIMIT ?? 100);
-    const dailyReserved = Number(limiterSnap?.days?.[kstDate]?.reserved || 0);
-    const spentCents = Math.max(Number(summary.spent_cents || 0), limiterMonthCents);
+    const { spentCents, dailyReserved, dailyLimit } = await readUsageBudget(
+      runtime.store, runtime.usageLimiter, nowMs, kstDate, summary.spent_cents
+    );
 
     let remainingBudgetCents = simulateUnknownBudget ? null : Math.max(0, capCents - spentCents);
     if (remainingBudgetCents !== null && dailyReserved >= dailyLimit) {

@@ -410,19 +410,26 @@ export function createCoreEngine({
   const goals = goalStore || createInMemoryGoalStore();
   const recovery = recoveryStore || createInMemoryRecoveryStore();
 
-  async function saveMemo({ ownerId, content, kind = "memo", tags = [], sourceChannel = "web" }) {
+  async function saveMemo({ ownerId, content, kind = "memo", tags = [], sourceChannel = "web", idempotencyKey }) {
     const clean = String(content ?? "").trim();
     if (!clean) {
       return { ok: false, code: "EMPTY_MEMO_CONTENT", memo: null };
     }
-    const memo = await memoStore.saveMemo({
+    const input = {
       ownerId,
       kind: kind === "idea" ? "idea" : "memo",
       content: clean,
       tags,
       sourceChannel,
       nowIso: new Date(now()).toISOString()
-    });
+    };
+    if (idempotencyKey) {
+      if (typeof memoStore.saveMemoOnce !== "function") {
+        return { ok: false, status: 503, code: "MEMO_RETRY_UNAVAILABLE" };
+      }
+      return memoStore.saveMemoOnce(input, idempotencyKey);
+    }
+    const memo = await memoStore.saveMemo(input);
     return { ok: true, code: "MEMO_SAVED", memo };
   }
 

@@ -14,7 +14,7 @@ import { handlePrioritizedTasks, handleDecomposeTask, handleTasks, handleTaskAct
 import { handleTimer } from "./handlers/timer.js";
 import { handleSchedule } from "./handlers/schedule.js";
 import { handleApprovals, handleApprovalAction } from "./handlers/approvals.js";
-import { handleMemos } from "./handlers/memos.js";
+import { handleMemos, handleMemoEdit } from "./handlers/memos.js";
 import { handleMemorySearch, handleMemoryList, handleMemoryViews } from "./handlers/memory-read.js";
 import {
   handleMemoryCandidates,
@@ -345,6 +345,11 @@ export function createWorkerApp(deps = {}) {
       // 9. Deterministic Memos: GET/POST /memos or /api/memos
       if (pathname === "/memos" || pathname === "/api/memos") {
         return await handleMemos({ method, url, core, ownerId, requestId, request });
+      }
+
+      const memoEdit = pathname.match(/^\/(?:api\/)?memos\/(memo_[A-Za-z0-9_-]{3,80})$/);
+      if (memoEdit) {
+        return await handleMemoEdit({ method, request, requestId, ownerId, store, nowFn, memoId: memoEdit[1] });
       }
 
       // 10. Synthetic Memory Core Search (M2-05 + M2-07 P0 access-level enforcement & failure fallback)

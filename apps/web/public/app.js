@@ -949,6 +949,62 @@ function formatMemoTimestampKst(iso) {
   return `${kst.slice(0, 10)} ${kst.slice(11, 16)}`;
 }
 
+// Keep one retry key per draft in this page only. A new edit starts a new request.
+const memoAttempts = new WeakMap();
+let hadLiveConnection = false;
+
+async function submitMemo(input, event = null) {
+  const initial = input.value;
+  const text = initial.trim();
+  if (!text) return;
+  const content = event ? `[${event.summary}] ${text}` : text;
+  const previous = memoAttempts.get(input);
+  if (previous?.sending) return;
+  if (!state.liveConnected) {
+    if (hadLiveConnection || previous) {
+      showToast("연결이 끊겨 메모를 저장하지 못했습니다. 연결 후 다시 시도해 주세요.");
+      return;
+    }
+    state.savedMemos.unshift({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
+    input.value = "";
+    if (event) renderTimetable();
+    else renderMemoArchiveModal();
+    showToast("합성 데모: 메모가 저장되었습니다.");
+    return;
+  }
+
+  const attempt = previous?.content === content && previous.eventId === event?.id
+    ? previous
+    : { content, eventId: event?.id, key: crypto.randomUUID() };
+  memoAttempts.set(input, attempt);
+  attempt.sending = true;
+  let res;
+  try {
+    res = await apiFetch("/api/memos", {
+      method: "POST",
+      headers: { "Idempotency-Key": attempt.key },
+      body: JSON.stringify({ content, kind: "memo" })
+    });
+  } catch {
+    showToast("메모 저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.");
+    return;
+  } finally {
+    attempt.sending = false;
+  }
+  if (!res.ok || !res.data?.ok || !res.data.memo?.id) {
+    showToast(`메모 저장 실패 (${res.data?.code || res.status})`);
+    return;
+  }
+  memoAttempts.delete(input);
+  if (input.value === initial) input.value = "";
+  showToast(event ? "현재 일정 메모를 저장했습니다. (📝 메모함에서 모아볼 수 있어요)" : "메모가 저장되었습니다.");
+  try {
+    await loadSavedMemos();
+  } catch {
+    showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
+  }
+}
+
 async function loadSavedMemos() {
   if (!state.liveConnected) {
     renderMemoArchiveModal();
@@ -1993,6 +2049,7 @@ async function syncWithBackend() {
     }
 
     state.liveConnected = true;
+    hadLiveConnection = true;
     state.lastSyncError = null;
     for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
       const el = $(id);
@@ -2556,26 +2613,7 @@ function wireEvents() {
   });
   $("memoArchiveAddForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const content = $("memoArchiveAddInput")?.value.trim() || "";
-    if (!content) return;
-    if (!state.liveConnected) {
-      state.savedMemos.unshift({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
-      $("memoArchiveAddInput").value = "";
-      renderMemoArchiveModal();
-      showToast("합성 데모: 메모가 저장되었습니다.");
-      return;
-    }
-    const res = await apiFetch("/api/memos", {
-      method: "POST",
-      body: JSON.stringify({ content, kind: "memo" })
-    });
-    if (res.ok) {
-      $("memoArchiveAddInput").value = "";
-      await loadSavedMemos();
-      showToast("메모가 저장되었습니다.");
-    } else {
-      showToast(`메모 저장 실패 (${res.data?.code || res.status})`);
-    }
+    await submitMemo($("memoArchiveAddInput"));
   });
 
   $("memoryEditForm")?.addEventListener("submit", async (e) => {
@@ -3092,30 +3130,7 @@ function wireEvents() {
     e.preventDefault();
     const active = state.events.find((ev) => ev.id === state.nowActiveEventId);
     if (!active) return;
-    const text = $("nowMemoInput").value.trim();
-    if (!text) return;
-    const nowStr = new Date().toTimeString().slice(0, 5);
-    (state.memosByEvent[active.id] ||= []).unshift({ text, at: nowStr });
-    $("nowMemoInput").value = "";
-    renderTimetable();
-
-    if (state.liveConnected) {
-      const res = await apiFetch("/api/memos", {
-        method: "POST",
-        body: JSON.stringify({ content: `[${active.summary}] ${text}`, kind: "memo" })
-      });
-      if (res.ok) {
-        await loadSavedMemos();
-      }
-    } else {
-      state.savedMemos.unshift({
-        id: `memo_demo_${Date.now()}`,
-        kind: "memo",
-        content: `[${active.summary}] ${text}`,
-        created_at: new Date().toISOString()
-      });
-    }
-    showToast("현재 일정 메모를 저장했습니다. (📝 메모함에서 모아볼 수 있어요)");
+    await submitMemo($("nowMemoInput"), active);
   });
 
   $("btnAddNowTestEvent")?.addEventListener("click", () => {
@@ -3875,8 +3890,12 @@ async function decideS2CoreTask(decision) {
   if (!ct?.id) return showToast("먼저 [오늘 하루 시작!] 또는 [후보 가져오기]를 눌러주세요.");
   const res = await apiFetch(`/api/daily/core-task/${ct.id}/decision`, {
     method: "POST",
-    body: JSON.stringify({ decision })
+    body: JSON.stringify({ decision, expected_updated_at: ct.updated_at })
   });
+  if (res.status === 409) {
+    showToast("다른 기기에서 변경한 내용이 있습니다. 최신 상태를 확인한 뒤 다시 시도해 주세요.");
+    return loadS2Today();
+  }
   if (!res.ok || !res.data?.ok) return showToast("처리에 실패했습니다.");
   S2_STATE.coreTasks[0] = res.data.task;
   renderS2Morning();
@@ -3888,8 +3907,12 @@ async function updateS2CoreStatus(executionStatus) {
   if (!ct?.id) return showToast("먼저 [오늘 하루 시작!]을 눌러주세요.");
   const res = await apiFetch(`/api/daily/core-task/${ct.id}/status`, {
     method: "POST",
-    body: JSON.stringify({ execution_status: executionStatus, user_confirmed: true })
+    body: JSON.stringify({ execution_status: executionStatus, user_confirmed: true, expected_updated_at: ct.updated_at })
   });
+  if (res.status === 409) {
+    showToast("다른 기기에서 변경한 내용이 있습니다. 최신 상태를 확인한 뒤 다시 시도해 주세요.");
+    return loadS2Today();
+  }
   if (!res.ok || !res.data?.ok) return showToast("상태 저장에 실패했습니다.");
   S2_STATE.coreTasks[0] = res.data.task;
   renderS2Morning();
