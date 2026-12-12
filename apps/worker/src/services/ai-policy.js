@@ -35,7 +35,9 @@ export function createAiPolicyService({ nowFn, deps }) {
     );
 
     let remainingBudgetCents = simulateUnknownBudget ? null : Math.max(0, capCents - spentCents);
-    if (remainingBudgetCents !== null && dailyReserved >= dailyLimit) {
+    const configuredLimit = Number(env.AI_DAILY_LIMIT ?? dailyLimit);
+    const effectiveLimit = Number.isFinite(configuredLimit) ? Math.min(configuredLimit, dailyLimit) : 0;
+    if (remainingBudgetCents !== null && dailyReserved >= effectiveLimit) {
       remainingBudgetCents = 0;
     }
 

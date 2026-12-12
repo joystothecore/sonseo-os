@@ -561,3 +561,74 @@ test("F-04: migrate and edit a pre-existing memo without changing its identity",
   assert.notEqual(result.memo.updated_at, created);
   sqlite.close();
 });
+
+test("N-01: sub-cent reservations and changed limits survive runtime reuse", async () => {
+  const clock = Date.parse("2026-12-12T18:00:00Z");
+  const { db, store, sqlite } = createMigratedSqliteD1();
+  const app = createWorkerApp({ now: () => clock });
+  const env = makeEnv({ DB: db, AI_DAILY_LIMIT: "5", EXTERNAL_SEND_ENABLED: "true" });
+  const call = await auditClient(app, env, clock);
+  const reserve = estimatedCostUsd => store.reserveAiQuotaAtomic({
+    kstDay: "2026-12-13", kstMonth: "2026-12", estimatedCostUsd, nowIso: new Date(clock).toISOString()
+  });
+  await reserve(0.002);
+  const status = (await call("ai/router/status")).data;
+  assert.equal(status.spent_cents, 1);
+  assert.equal(status.remaining_cents, 199);
+  const preview = () => call("ai/route-preview", {
+    task_type: "core_task_selection", explicit_cloud_consent: true, cloud_provider_configured: true
+  });
+  env.AI_DAILY_LIMIT = "1";
+  assert.equal((await preview()).data.budget.remaining_cents, 0);
+  env.AI_DAILY_LIMIT = "5";
+  await reserve(0.008);
+  assert.equal((await preview()).data.budget.remaining_cents, 199);
+  await reserve(0.06);
+  assert.equal((await call("ai/router/status")).data.spent_cents, 7);
+  sqlite.close();
+});
+
+test("N-03: backup retains all owner memos, replay metadata and checksum beyond 32 KiB", async () => {
+  const { db, store, sqlite } = createMigratedSqliteD1();
+  const clock = Date.now();
+  const call = await auditClient(createWorkerApp({ now: () => clock }), makeEnv({ DB: db }), clock);
+  const input = { ownerId: OWNER_EMAIL, kind: "memo", content: "original", tags: [], sourceChannel: "web",
+    nowIso: new Date(clock - 1000).toISOString() };
+  const first = await store.saveMemoOnce(input, "retry-01");
+  const edit = await store.updateMemo({ ownerId: OWNER_EMAIL, memoId: first.memo.id, content: "edited",
+    expectedUpdatedAt: input.nowIso, nowIso: new Date(clock).toISOString() });
+  for (let i = 0; i < 205; i++) await store.saveMemo({ ...input, content: "x".repeat(200), nowIso: new Date(clock).toISOString() });
+  await store.saveMemo({ ...input, ownerId: "other@example.test" });
+  const backup = (await call("backup/export")).data;
+  assert.equal(backup.counts.memos, 206);
+  assert.ok(backup.data.memos.every(m => m.owner_id === OWNER_EMAIL));
+  const row = backup.data.memos.find(m => m.id === first.memo.id);
+  assert.equal(row.updated_at, edit.memo.updated_at);
+  assert.equal(row.idempotency_key, "retry-01");
+  assert.match(row.request_hash, /^[a-f0-9]{64}$/);
+  assert.ok(JSON.stringify(backup).length > 32768);
+  assert.equal((await call("backup/verify", backup)).status, 200);
+  // Rehydrate the exported rows into a separate migrated SQLite database.
+  const restored = createMigratedSqliteD1();
+  const insert = restored.sqlite.prepare(
+    "INSERT INTO memos (id,owner_id,kind,content,tags_json,source_channel,created_at,updated_at,idempotency_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?,?)"
+  );
+  for (const m of backup.data.memos) {
+    insert.run(m.id, m.owner_id, m.kind, m.content, m.tags_json, m.source_channel,
+      m.created_at, m.updated_at, m.idempotency_key, m.request_hash);
+  }
+  const replay = await restored.store.saveMemoOnce(input, "retry-01");
+  assert.equal(replay.status, 200);
+  assert.equal(replay.memo.id, row.id);
+  assert.equal(replay.memo.content, "edited");
+  assert.equal(restored.sqlite.prepare("SELECT count(*) AS n FROM memos").get().n, 206);
+  const stale = await restored.store.updateMemo({ ownerId: OWNER_EMAIL, memoId: row.id,
+    expectedUpdatedAt: input.nowIso, content: "stale", nowIso: new Date(clock).toISOString() });
+  assert.equal(stale.status, 409);
+  restored.sqlite.close();
+  row.updated_at = input.nowIso;
+  assert.equal((await call("backup/verify", backup)).data.code, "BACKUP_CHECKSUM_MISMATCH");
+  assert.equal((await call("memos", { content: "x".repeat(33000) })).status, 413);
+  assert.equal((await call("backup/verify", { data: { large: "x".repeat(4 * 1024 * 1024) } })).status, 413);
+  sqlite.close();
+});

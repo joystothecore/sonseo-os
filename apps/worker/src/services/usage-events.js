@@ -22,8 +22,11 @@ export async function readUsageBudget(store, usageLimiter, nowMs, kstDay, logged
   const local = usageLimiter.snapshot(nowMs);
   const shared = await store.readAiQuota?.({ kstDay, kstMonth: kstDay.slice(0, 7) });
   const dollars = Math.max(local.monthlySpentUsd, shared?.monthlySpentUsd ?? 0);
+  // Match D1 micro-USD precision. Round up once on the cumulative total,
+  // never per request (and avoid floating-point overshoot at whole cents).
+  const reservedMicros = Math.round(dollars * 1_000_000);
   return {
-    spentCents: Math.max(Number(loggedCents || 0), Math.round(dollars * 100)),
+    spentCents: Math.max(Number(loggedCents || 0), Math.ceil(reservedMicros / 10_000)),
     dailyReserved: Math.max(local.used, shared?.used ?? 0),
     dailyLimit: local.limit
   };

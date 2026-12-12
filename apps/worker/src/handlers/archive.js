@@ -1,6 +1,9 @@
 import { sha256Hex } from "@sonseo/google-bridge";
 import { jsonResponse, readSafeJsonBody } from "../security.js";
 
+// Only the authenticated backup verifier accepts a larger JSON envelope.
+const MAX_BACKUP_BYTES = 4 * 1024 * 1024;
+
 export async function handleBackupExport({ method, requestId, nowFn, store, ownerId, safeAudit }) {
   if (method !== "GET") {
     return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -44,7 +47,7 @@ export async function handleBackupVerify({ method, requestId, request }) {
   if (method !== "POST") {
     return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
   }
-  const parsed = await readSafeJsonBody(request);
+  const parsed = await readSafeJsonBody(request, MAX_BACKUP_BYTES);
   if (!parsed.ok) {
     return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
   }

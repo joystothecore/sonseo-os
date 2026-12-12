@@ -998,24 +998,20 @@ async function submitMemo(input, event = null) {
   memoAttempts.delete(input);
   if (input.value === initial) input.value = "";
   showToast(event ? "현재 일정 메모를 저장했습니다. (📝 메모함에서 모아볼 수 있어요)" : "메모가 저장되었습니다.");
-  try {
-    await loadSavedMemos();
-  } catch {
-    showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
-  }
+  if (!(await loadSavedMemos())) showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
 }
 
 async function loadSavedMemos() {
   if (!state.liveConnected) {
     renderMemoArchiveModal();
-    return;
+    return true;
   }
-  const res = await apiFetch("/api/memos");
-  if (res.ok && Array.isArray(res.data?.items)) {
-    state.savedMemos = res.data.items;
-    renderTimetable();
-    if ($("memoArchiveModal")?.open) renderMemoArchiveModal();
-  }
+  const res = await apiFetch("/api/memos").catch(() => null);
+  if (!res?.ok || !Array.isArray(res.data?.items)) return false;
+  state.savedMemos = res.data.items;
+  renderTimetable();
+  if ($("memoArchiveModal")?.open) renderMemoArchiveModal();
+  return true;
 }
 
 function renderMemoArchiveModal() {
@@ -1059,7 +1055,7 @@ async function openMemoArchiveModal() {
   renderMemoArchiveModal();
   const dlg = $("memoArchiveModal");
   if (dlg && !dlg.open) dlg.showModal();
-  await loadSavedMemos();
+  if (!(await loadSavedMemos())) showToast("메모 목록을 새로 불러오지 못했습니다.");
 }
 
 function renderChatAiControls(usageSnapshot = null) {

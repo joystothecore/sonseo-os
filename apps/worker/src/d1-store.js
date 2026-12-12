@@ -186,11 +186,18 @@ export function createInMemoryOperationalStore() {
     },
 
     async exportOwnerBackup({ ownerId }) {
+      const metadata = new Map();
+      for (const [ownerKey, { id, hash }] of memoRequests) {
+        const [owner, key] = JSON.parse(ownerKey);
+        if (owner === ownerId) metadata.set(id, { idempotency_key: key, request_hash: hash });
+      }
       const goalsArr = Array.isArray(goals) ? goals : [...goals.values()];
       const recArr = Array.isArray(recoveryTasks) ? recoveryTasks : [...recoveryTasks.values()];
       return {
         goals: goalsArr.filter((g) => g.owner_id === ownerId).map((g) => structuredClone(g)),
-        memos: memos.filter((m) => m.owner_id === ownerId).map((m) => structuredClone(m)),
+        memos: memos.filter((m) => m.owner_id === ownerId).map((m) => ({
+          ...structuredClone(m), idempotency_key: null, request_hash: null, ...metadata.get(m.id)
+        })),
         recovery_tasks: recArr.filter((r) => r.owner_id === ownerId).map((r) => structuredClone(r)),
         timer_sessions: (this._timerSessions || []).filter((t) => t.owner_id === ownerId).map((t) => structuredClone(t)),
         shared_profiles: (this._sharedProfiles || []).filter((p) => p.owner_id === ownerId).map((p) => structuredClone(p)),
@@ -1361,7 +1368,7 @@ export function createD1OperationalStore(db) {
     async exportOwnerBackup({ ownerId }) {
       const [gRes, mRes, rRes, tRes, spRes, pkgRes] = await Promise.all([
         db.prepare("SELECT id, owner_id, title, reason, importance, done_criteria, status, created_at, updated_at FROM goals WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100").bind(ownerId).all(),
-        db.prepare("SELECT id, owner_id, kind, content, tags_json, source_channel, created_at FROM memos WHERE owner_id = ? ORDER BY created_at DESC LIMIT 200").bind(ownerId).all(),
+        db.prepare("SELECT id, owner_id, kind, content, tags_json, source_channel, created_at, updated_at, idempotency_key, request_hash FROM memos WHERE owner_id = ? ORDER BY created_at DESC, id DESC").bind(ownerId).all(),
         db.prepare("SELECT id, owner_id, title, priority_score, last_checkpoint, first_tiny_step, status, created_at, updated_at FROM recovery_tasks WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100").bind(ownerId).all(),
         db.prepare("SELECT id, owner_id, task_title, duration_sec, outcome, abort_reason, energy_mode, finished_at FROM timer_sessions WHERE owner_id = ? ORDER BY finished_at DESC LIMIT 200").bind(ownerId).all(),
         db.prepare("SELECT id, owner_id, version, access_tier, included_count, approved_at, created_at FROM shared_profiles WHERE owner_id = ? ORDER BY created_at DESC LIMIT 30").bind(ownerId).all(),

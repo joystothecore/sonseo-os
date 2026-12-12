@@ -30,6 +30,7 @@ export function createRuntimeService({ deps }) {
   // M1/M2 synthetic isolate-local limiter (no cross-request env.DB closure capture;
   // M4 live external AI enablement will migrate quota reservation to atomic D1/Durable Object).
   let cachedLimiter = deps.usageLimiter || null;
+  let cachedDailyLimit;
 
   let cachedLiveOAuth = null;
   let cachedLiveOAuthSig = null;
@@ -108,6 +109,12 @@ export function createRuntimeService({ deps }) {
         monthlyBudgetUsd: env.AI_MONTHLY_BUDGET_USD ?? 2,
         now: nowFn
       }));
+
+    // Reconfigure the same limiter so a limit change never resets usage.
+    const dailyLimit = Number(env.AI_DAILY_LIMIT ?? 100);
+    if (!deps.usageLimiter && dailyLimit !== cachedDailyLimit) {
+      if (usageLimiter.setDailyLimit(dailyLimit).ok) cachedDailyLimit = dailyLimit;
+    }
 
     const externalSendEnabled = String(env.EXTERNAL_SEND_ENABLED ?? "false").trim() === "true";
     const telegramSendEnabled = String(env.TELEGRAM_SEND_ENABLED ?? "false").trim() === "true";
