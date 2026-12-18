@@ -1,0 +1,2 @@
+# Today feedback · 2026-12-19
+Duplicate only. 9 threads and 2 replies. Both themes use compact focus, lighter weather, contextual sample, single-line controls, plus-only action, 261px vertical timeline with static time marker and selected calendar examples. Task heading and day shortcut kept at y509/663. 102px square cards with 10px gap, horizontal overflow after three. Screenshot and geometry checks. Four-card gesture untested. Enlarged button labels use local scaling without style links. New copy needs desktop pixel font QA. No app changes or comment resolution.
