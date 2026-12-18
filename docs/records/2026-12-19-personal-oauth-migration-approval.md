@@ -1,0 +1,7 @@
+# Personal OAuth migration — 2026-12-19
+
+Owner explicitly approved switching Google service integration to Personal mode. Scope: separate owner-only Google OAuth project/client, enable Calendar/Tasks/Sheets APIs, obtain new refresh grant with necessary existing service scopes, update only Google OAuth credentials on existing production Worker, verify read-only service access. Preserve current project, Cloudflare Access/OIDC, data IDs, files, DB, and other credentials. No paid resources, no new Pages deploy or main code changes planned.
+
+Repository review: `runtime.js` consumes the client ID, client secret and refresh token as a matched credential set; calendar/tasks and Sheets memory use the same client. `live-google.js` uses Calendar events, Tasks and Sheets reads/writes. New client must support these existing functions; no additional Gmail/Drive permissions. Google Personal mode cannot convert an existing External app; separate project preferred. Token generation and secret entry performed by owner in trusted local/Google/Cloudflare interfaces, never copied to chat or repo. Validate new grant before switching where possible; keep existing project intact, and avoid partial credential update. Existing grant is already rejected, so rollback to it does not guarantee restoration.
+
+Status: approval recorded, code read-only review completed. Project creation, API enablement, secret update and operational verification not yet performed.
