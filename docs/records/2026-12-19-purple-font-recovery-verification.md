@@ -1,0 +1,2 @@
+# Purple duplicate · post-local verification
+2026-12-19 KST. Owner observed the font change. Read-only Figma audit confirmed 24/24 expected families and 548/548 text nodes matching bound font family and size (includes hidden layers). All six wordmarks measured 91×20. Pixel typography visible in six phone previews. Remote runtime still flags missing fonts. No full scroll or device QA. Today Light shows timeline before controls, Dark after controls. Preserved current order pending design review. No production changes.
