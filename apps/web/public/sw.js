@@ -1,51 +1,65 @@
 /**
- * SONSEO OS PWA Service Worker (App Shell Only — Dust Mist v2)
- * Security invariant: NEVER caches /api/*, /chat, /briefing, /memory/*, or personal data.
+ * SONSEO OS PWA service worker.
+ * Cache only explicitly listed static files; never cache documents, API data,
+ * authentication responses, redirects, query strings, or private responses.
  */
-const SHELL_CACHE = "sonseo-os-shell-v30";
-const SHELL_ASSETS = [
-  "/",
-  "/index.html",
-  "/styles.css",
-  "/app.js",
-  "/manifest.webmanifest",
-  "/assets/icons/px-today.svg",
-  "/assets/icons/px-chat.svg",
-  "/assets/icons/px-restart.svg",
-  "/assets/icons/px-memory.svg",
-  "/assets/icons/px-status.svg",
-  "/assets/icons/px-mic.svg"
-];
+const SHELL_CACHE = "sonseo-os-shell-v31";
+const STATIC_TYPES = new Map([
+  ["/styles.css", "text/css"],
+  ["/app.js", "javascript"],
+  ["/manifest.webmanifest", "json"],
+  ["/assets/icons/px-today.svg", "image/svg+xml"],
+  ["/assets/icons/px-chat.svg", "image/svg+xml"],
+  ["/assets/icons/px-restart.svg", "image/svg+xml"],
+  ["/assets/icons/px-memory.svg", "image/svg+xml"],
+  ["/assets/icons/px-status.svg", "image/svg+xml"],
+  ["/assets/icons/px-mic.svg", "image/svg+xml"],
+  ["/assets/icons/app-192.png", "image/png"],
+  ["/assets/icons/app-512.png", "image/png"]
+]);
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
-  );
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches.keys().then((keys) => Promise.all(
+      keys.filter((key) => key.startsWith("sonseo-os-shell-") && key !== SHELL_CACHE)
+        .map((key) => caches.delete(key))
+    )).then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-  if (event.request.method !== "GET") return;
-  if (url.origin !== self.location.origin) return;
+  const request = event.request;
+  const url = new URL(request.url);
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/webhook/")) return;
+  if (request.method !== "GET" || url.origin !== self.location.origin || url.search ||
+      request.mode === "navigate" || !STATIC_TYPES.has(url.pathname)) return;
 
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy));
+  event.respondWith((async () => {
+    try {
+      const response = await fetch(request);
+      const contentType = response.headers.get("content-type") || "";
+      const cacheControl = response.headers.get("cache-control") || "";
+      if (response.ok && !response.redirected && response.type !== "opaque" &&
+          contentType.toLowerCase().includes(STATIC_TYPES.get(url.pathname)) &&
+          !/(?:^|,)\s*(?:private|no-store|no-cache)\b/i.test(cacheControl)) {
+        const copy = response.clone();
+        try {
+          const cache = await caches.open(SHELL_CACHE);
+          await cache.put(request, copy);
+        } catch (_) {
+          // A full or unavailable cache must not prevent the network response.
         }
-        return res;
-      })
-      .catch(() => caches.match(event.request))
-  );
+      }
+      return response;
+    } catch (error) {
+      const cache = await caches.open(SHELL_CACHE);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      throw error;
+    }
+  })());
 });
