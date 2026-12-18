@@ -1,0 +1,3 @@
+# Purple duplicate — local font recovery preparation
+2026-12-19 KST. All 24 local Purple styles retain expected sizes but specify Noto Sans KR. Three target font loads failed on remote Figma. No Figma mutation, main change or deployment.
+Prepared offline SONSEO-Purple-Fonts.zip for owner desktop. Guarded by page, board and style IDs, names and sizes. Shared styles affect all their consumers in the duplicate. Node syntax and mock tests passed (13/3/8 assignments, wrong page and missing font abort). Desktop import and rendering unverified. Run locally once, compare wordmarks, clipping and overrides across six screens. Prior duplicate checkpoint retained. Design approval pending.
