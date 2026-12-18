@@ -5,6 +5,17 @@
 - **대상 브랜치**: `design/ux-redesign-20261219` (운영 코드·DB·배포·`main` 무변경)
 - **비용**: 추가 비용 ₩0
 
+> [!WARNING]
+> **시각 검수 PASS 판정 철회 및 재검토 (2026-12-19 독립 검수 반영)**
+>
+> - **판정 상태**: 기존 시각 검수 PASS 판정 철회 · **실제 픽셀 렌더링 정상화 검증 전까지 디자인 승인 대기 유지**.
+> - **발견 사항 (ChatGPT 독립 검수)**: `473/473` 텍스트의 `textStyleId` 연결 및 `fontName`/`fontSize` 속성은 정상이나, **390개 노드(`139:*` 11, `140:*` 44, `141:*` 335)**의 글리프 렌더링 캐시(`derivedTextData`)가 Remote MCP 생성 당시 `Noto Sans KR`로 동결되어 일반 고딕으로 표시되는 불일치가 확인되었다(`114:*` 83개만 Windows Figma Desktop 캐시로 픽셀 서체 정상 표시).
+> - **대표 노드 대조 (`Purple/01 Brand/Wordmark` · `카페24 프로업 Regular 16px` · Remote MCP `hasMissingFont: true`)**:
+>   - `114:759` (`Today` `SONSEO OS`): `91×20` (`renderBounds 89.5×13.5`, 픽셀 서체 정상)
+>   - `141:833` (`Week` `SONSEO OS`) · `141:1368` (`Month` `SONSEO OS`): `87×18` (`renderBounds 85.3×11.5`, 고딕 캐시 동결)
+> - **Windows 로컬 환경 확인**: `%LOCALAPPDATA%\Microsoft\Windows\Fonts`에 `카페24 프로업`, `PF Stardust S`, `PF Stardust S ExtraBold` 3종 TTF 정상 설치 및 OpenType 이름 일치 확인. `Figma.exe` (`app-126.13.7`) 및 `figma_agent.exe` 실행 중.
+> - **브라우저 자동화 상태**: Chrome DevTools MCP `list_pages`가 2회 연속 1분 타임아웃(`BLOCKED`)으로 중단되어 파일 미수정 상태로 대기 중. Windows Figma Desktop에서 대표 노드 `141:833` 단독 `Recompute text layout in selection` 검증 후 필요 범위(`107:684`)만 반영·전수 재검수 예정.
+
 ## 1. 작업 목적
 
 사용자 요청에 따라 Figma `02 · Purple Edition — UX Draft` 페이지(`107:684`)에 남아 있던 미지정 텍스트 노드를 기존 24개 `Purple/*` 로컬 텍스트 스타일에 **100% 정리·바인딩(미적용 0건)**하고, 각 스타일 이름이 쓰이는 범위를 Google Drive 개발 설계서·개발 계획서·체크리스트에 정본으로 명시했다.
@@ -35,7 +46,7 @@
   - 컬러 변수 컬렉션 `VariableCollectionId:107:685`: 21개 유지(기존 시맨틱 13개 + `cal/*` 8개).
   - 원본 Stage 1 페이지(`0:1`) 무변경(`origPageTopCount: 46`).
   - 미해결 검토 댓글 임의 해결 처리 없음(현재 미해결 루트 댓글 9건 확인).
-- **시각 검수**: 5개 보드 스크린샷 다운로드·육안 확인 완료(`Today` 수직 2줄 정렬 보정 후 재촬영 통과 포함, 잘림·겹침 0건).
+- **시각 검수 (재검토 필요 — 상단 정정 공지 참조)**: 초기 5개 보드 육안 검수는 잘림·겹침 여부만 확인해 390개 노드의 고딕 글리프 캐시 잔존(`derivedTextData`)을 놓쳤으므로 **기존 PASS 판정을 철회**한다. Windows Figma Desktop에서 글리프 캐시 재계산 및 전수 재검수 완료 전까지 디자인 승인 대기 상태를 유지한다.
 - **참고(헤드리스 폰트 제약)**: 원격 `use_figma` 런타임에는 `카페24 프로업`, `PF Stardust S`, `PF Stardust S ExtraBold`가 미설치되어 있어, 문구 수정·컨테이너 리사이즈를 먼저 수행한 뒤 `setTextStyleIdAsync()`를 적용했고 마스터 `139:859`를 마지막에 바인딩했다.
 
 ## 3. Purple 타이포그래피 24종 적용 범위 표
