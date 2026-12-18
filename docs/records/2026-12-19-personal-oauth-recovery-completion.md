@@ -1,0 +1,8 @@
+# 2026-12-19 — PWA and Google OAuth recovery completion
+
+- PWA installation and standalone launch observed on Android after Pages deployment `48521d98` (main PWA commit `597292f750464bf110a8b7a65157952e7243bd70`).
+- Original backend error confirmed in production log: Google OAuth refresh HTTP 400 invalid_grant; External/Testing audience observed in selected prior project; exact old grant expiry reason not independently proven.
+- Owner approved separate Personal-mode OAuth setup, reported enabling Calendar/Tasks/Sheets APIs and new grant issuance. Local token validation reported PASS; initial stdin upload failed despite misleading wrapper PASS (corrected in prior records). Actual Wrangler success for three Google OAuth secrets confirmed in screenshot at 03:45 KST.
+- Following instruction to relaunch and check Calendar, Tasks, memory and errors, owner reported success (`됐다..`). Record user-observed operational recovery; individual API tests, future automatic refresh and 7-day longevity not independently verified. Personal mode excludes testing-specific 7-day expiry but grant may still be revoked or expire under other provider rules.
+- No DB mutations or code changes for OAuth recovery requested, no additional cost reported; old OAuth project and Cloudflare Access policy retained. Do not change OWNER_ALLOWED_EMAIL warning without separate authorized security review. Existing record branch only, no additional main merge or Pages deployment. No secret values stored.
+- Close incident on owner confirmation; normal usage provides further longitudinal confirmation. If error recurs, inspect safe filtered provider logs before changing credentials.
