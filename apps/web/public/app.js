@@ -2564,6 +2564,7 @@ function wireEvents() {
     });
   });
 
+  const taskAttempts = new WeakMap();
   $("googleTaskAddForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const title = $("googleTaskTitleInput")?.value.trim() || "";
@@ -2588,28 +2589,48 @@ function wireEvents() {
       return;
     }
 
+    const form = e.currentTarget;
+    const previous = taskAttempts.get(form);
+    if (previous?.pending) return;
+    const signature = JSON.stringify([title, dueDate, dueTime]);
+    const attempt = previous?.signature === signature ? previous : {
+      signature, key: crypto.randomUUID(),
+      date: dueDate || (dueTime ? state.selectedDateKst || getTodayKstString() : "")
+    };
+    taskAttempts.set(form, attempt);
+    attempt.pending = true;
     const submitBtn = $("btnSubmitGoogleTask");
     if (submitBtn) submitBtn.disabled = true;
     try {
       const res = await apiFetch("/api/tasks", {
         method: "POST",
+        headers: { "Idempotency-Key": attempt.key },
+        timeoutMs: 30000,
         body: JSON.stringify({
-          title,
-          due_date: dueDate || (dueTime ? state.selectedDateKst || getTodayKstString() : ""),
-          due_time: dueTime || null,
-          approval_confirmed: true
+          title, due_date: attempt.date, due_time: dueTime || null, approval_confirmed: true
         })
       });
-      if (res.ok) {
+      if (res.ok && res.data?.ok === true) {
+        taskAttempts.delete(form);
         $("googleTaskTitleInput").value = "";
         $("googleTaskTimeInput").value = "";
         $("googleTaskAddForm")?.classList.add("hidden");
-        await loadGoogleTasks();
+        try {
+          await loadGoogleTasks();
+        } catch {
+          showToast("저장했지만 목록을 새로 불러오지 못했습니다.");
+          return;
+        }
         showToast(dueTime ? `✅ 태스크 등록 완료! (${dueTime} 타임테이블에 표시됨)` : "✅ 구글 태스크가 등록되었습니다.");
+      } else if (!res.data?.code || res.status >= 500 || res.data.code === "PROVIDER_WRITE_UNCERTAIN_NO_RETRY") {
+        throw Error();
       } else {
         showToast(`태스크 등록 실패 (${res.data?.code || res.status})`);
       }
+    } catch {
+      showToast("저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.");
     } finally {
+      attempt.pending = false;
       if (submitBtn) submitBtn.disabled = false;
     }
   });

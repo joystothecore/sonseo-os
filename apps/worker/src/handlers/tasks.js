@@ -67,8 +67,10 @@ export async function handleTasks({ method, runtime, requestId, request, safeAud
     if (dueTime && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(dueTime)) {
       return jsonResponse({ ok: false, code: "INVALID_TIME_FORMAT", request_id: requestId }, { status: 400, requestId });
     }
-    const idempotencyKey =
-      String(request.headers.get("idempotency-key") || parsed.data.idempotency_key || `web_task_${requestId}`).trim();
+    const idempotencyKey = request.headers.get("Idempotency-Key") ?? parsed.data.idempotency_key;
+    if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
+      return jsonResponse({ ok: false, code: "INVALID_TASK_KEY", request_id: requestId }, { status: 400, requestId });
+    }
     const created = await runtime.calendarTasks.addApprovedTask({
       title,
       priority: parsed.data.priority === "high" ? "high" : "normal",

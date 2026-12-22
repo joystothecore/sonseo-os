@@ -564,7 +564,8 @@ export function createLiveGoogleCalendarTasks({
     const cleanTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime ?? "").trim())
       ? String(dueTime).trim()
       : extractTaskTimeKst({ title: cleanTitle, notes });
-    const noteParts = [`SONSEO OS approved write (${String(approvalId)})`];
+    const marker = `SONSEO_CREATE_KEY=${await sha256Hex(key)}`;
+    const noteParts = [`SONSEO OS approved write (${String(approvalId)})`, marker];
     if (cleanTime) noteParts.push(`SONSEO_TIME_KST=${cleanTime}`);
     if (String(notes ?? "").trim()) noteParts.push(String(notes).trim().slice(0, 200));
 
@@ -575,6 +576,40 @@ export function createLiveGoogleCalendarTasks({
     };
     if (targetDate) {
       body.due = `${targetDate}T00:00:00.000Z`;
+    }
+
+    const query = new URLSearchParams({
+      updatedMin: new Date(now() - 86400000).toISOString(),
+      showCompleted: "true", showHidden: "true", maxResults: "100"
+    });
+    const seen = new Set();
+    try {
+      while (true) {
+        const page = await googleApiFetch(oauthClient, fetchFn, url + "?" + query, {
+          method: "GET", allowSingleAuthRetry: true
+        });
+        if (!page.ok) throw Error();
+        const list = await page.json();
+        if (!list || typeof list !== "object" || Array.isArray(list) ||
+            (list.items !== undefined && !Array.isArray(list.items))) throw Error();
+        for (const item of list.items ?? []) {
+          if (!item.id) throw Error();
+          if (!String(item.notes ?? "").split(/\r\n?|\n/).includes(marker)) continue;
+          const task = {
+            id: item.id, title: cleanUntrusted(item.title || ""), status: item.status || "needsAction",
+            dueDate: item.due?.slice(0, 10) || "unscheduled", dueTime: extractTaskTimeKst(item)
+          };
+          taskIdemMap.set(key, task);
+          return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", task: structuredClone(task) };
+        }
+        const next = list.nextPageToken;
+        if (next === undefined || next === "") break;
+        if (typeof next !== "string" || seen.has(next)) throw Error();
+        seen.add(next);
+        query.set("pageToken", next);
+      }
+    } catch {
+      return { ok: false, code: "GOOGLE_TASKS_READ_FAILED", task: null };
     }
 
     try {
@@ -592,8 +627,9 @@ export function createLiveGoogleCalendarTasks({
       }
 
       const data = await res.json().catch(() => ({}));
+      if (!data?.id) return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
       const created = {
-        id: String(data?.id || generateId("tsk")),
+        id: String(data.id),
         title: cleanTitle,
         priority: priority === "high" ? "high" : "normal",
         status: String(data?.status || "needsAction"),

@@ -497,7 +497,7 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
   });
   assert.equal(created.ok, true);
   assert.equal(created.task.dueTime, "16:00");
-  assert.match(requests[1].body.notes, /SONSEO_TIME_KST=16:00/);
+  assert.match(requests[2].body.notes, /SONSEO_TIME_KST=16:00/);
 
   const updated = await ws.updateTask({
     taskId: "t1",
@@ -509,14 +509,14 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
   assert.equal(updated.ok, true);
   assert.equal(updated.task.dueDate, "2026-12-03");
   assert.equal(updated.task.dueTime, "15:00");
-  assert.equal(requests[2].method, "GET");
-  assert.equal(requests[3].method, "PATCH");
-  assert.match(requests[3].body.notes, /SONSEO_TIME_KST=15:00/);
+  assert.equal(requests[3].method, "GET");
+  assert.equal(requests[4].method, "PATCH");
+  assert.match(requests[4].body.notes, /SONSEO_TIME_KST=15:00/);
 
   const done = await ws.completeTask({ taskId: "t1", approvalId: "appr_2" });
   assert.equal(done.ok, true);
-  assert.equal(requests[4].method, "PATCH");
-  assert.equal(requests[4].body.status, "completed");
+  assert.equal(requests[5].method, "PATCH");
+  assert.equal(requests[5].body.status, "completed");
 });
 
 function taskFixture(notes, failRead = false) {
@@ -583,4 +583,46 @@ test("PATCH response with null notes returns TASK_UPDATED and keeps time fallbac
   assert.equal(timed.code, "TASK_UPDATED");
   assert.equal(timed.task.dueTime, "09:30");
   assert.equal(task.notes, null);
+});
+
+test("lost POST response replays a hidden completed task on page two in a fresh instance", async () => {
+  const tasks = [];
+  const queries = [];
+  let broken = false;
+  const fresh = () => createLiveGoogleCalendarTasks({
+    now: () => Date.parse("2026-12-23T00:00:00Z"),
+    oauthClient: { getAccessToken: async () => "fake" },
+    fetchFn: async (url, init) => {
+      if (init.method === "POST") {
+        const task = { ...JSON.parse(init.body), id: String(tasks.length + 1), status: "completed", hidden: true };
+        tasks.push(task);
+        if (tasks.length === 1) throw Error("response lost");
+        return Response.json(task);
+      }
+      const params = new URL(url).searchParams;
+      queries.push(params);
+      if (broken) return new Response(null, { status: 503 });
+      if (params.get("pageToken") === "next") return Response.json({ items: tasks });
+      const notes = tasks[0]?.notes.split("\n").map(line => "prefix" + line).join("\n");
+      return Response.json({ items: [{ id: "decoy", notes }], nextPageToken: "next" });
+    }
+  });
+  const create = key => fresh().addApprovedTask({ title: "same", approvalId: "ok", idempotencyKey: key });
+  assert.equal((await create("one")).ok, false);
+  assert.equal(tasks.length, 1);
+  const retry = await create("one");
+  assert.equal(retry.deduplicated, true);
+  assert.equal(retry.task.id, "1");
+  assert.equal(tasks.length, 1);
+  assert.equal((await create("two")).deduplicated, false);
+  assert.equal(tasks.length, 2);
+  assert.equal(queries.length, 6);
+  for (const q of queries) {
+    assert.equal(q.get("updatedMin"), "2026-12-22T00:00:00.000Z");
+    assert.equal(q.get("showCompleted"), "true");
+    assert.equal(q.get("showHidden"), "true");
+  }
+  broken = true;
+  assert.equal((await create("three")).ok, false);
+  assert.equal(tasks.length, 2);
 });
