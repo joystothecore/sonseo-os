@@ -376,7 +376,7 @@ export function createLiveGoogleCalendarTasks({
   }
 
   function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
-  let m = notes.match(timeLine);
+  let m = String(notes ?? "").match(timeLine);
   if (m) return m[1];
 
   const dueStr = String(due ?? "").trim();

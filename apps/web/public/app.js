@@ -2500,7 +2500,10 @@ function wireEvents() {
     if ((dueDate || "unscheduled") !== (originalDate || "unscheduled")) {
       changes.due_date = dueDate || "unscheduled";
     }
-    if (dueTime !== (task.dueTime || "")) changes.due_time = dueTime || null;
+    if (dueTime !== (task.dueTime || "")) {
+      changes.due_time = dueTime || null;
+      if (dueTime && !dueDate) changes.due_date = getTodayKstString();
+    }
     if (!Object.keys(changes).length) {
       $("taskEditModal")?.close();
       state.editingTask = null;

@@ -569,3 +569,18 @@ test("failed original read prevents even a combined patch", async () => {
   assert.equal((await edit({ title: "change", dueTime: null })).ok, false);
   assert.equal(patches.length, 0);
 });
+
+test("PATCH response with null notes returns TASK_UPDATED and keeps time fallbacks", async () => {
+  const { task, patches, edit } = taskFixture(null);
+  const updated = await edit({ title: "Renamed" });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.code, "TASK_UPDATED");
+  assert.equal(updated.task.dueTime, null);
+  assert.equal(task.notes, null);
+  assert.deepEqual(patches, [{ title: "Renamed" }]);
+
+  const timed = await edit({ title: "[09:30] Renamed" });
+  assert.equal(timed.code, "TASK_UPDATED");
+  assert.equal(timed.task.dueTime, "09:30");
+  assert.equal(task.notes, null);
+});
