@@ -114,7 +114,7 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
       return jsonResponse({ ok: false, code: "TASK_UPDATE_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
     }
     const title = String(parsed.data.title ?? "").trim().slice(0, 160);
-    if (!title) {
+    if ("title" in parsed.data && !title) {
       return jsonResponse({ ok: false, code: "EMPTY_TASK_TITLE", request_id: requestId }, { status: 400, requestId });
     }
     const dueDate = parsed.data.due_date ? String(parsed.data.due_date).trim() : "";
@@ -127,10 +127,9 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
     }
     const updated = await runtime.calendarTasks.updateTask({
       taskId,
-      title,
-      dueDate: dueDate || (dueTime ? "today" : "unscheduled"),
-      dueTime,
-      notes: String(parsed.data.notes ?? "").trim().slice(0, 200),
+      ...("title" in parsed.data && { title }),
+      ...("due_date" in parsed.data && { dueDate: dueDate || null }),
+      ...("due_time" in parsed.data && { dueTime }),
       approvalId: `owner_web_${requestId}`
     });
     await safeAudit(store, {

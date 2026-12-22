@@ -2494,16 +2494,26 @@ function wireEvents() {
       return;
     }
 
+    const changes = {};
+    const originalDate = task.dueDate === "today" ? getTodayKstString() : task.dueDate;
+    if (title !== task.title) changes.title = title;
+    if ((dueDate || "unscheduled") !== (originalDate || "unscheduled")) {
+      changes.due_date = dueDate || "unscheduled";
+    }
+    if (dueTime !== (task.dueTime || "")) changes.due_time = dueTime || null;
+    if (!Object.keys(changes).length) {
+      $("taskEditModal")?.close();
+      state.editingTask = null;
+      return;
+    }
+
     const submitBtn = $("btnSubmitTaskEdit");
     if (submitBtn) submitBtn.disabled = true;
     try {
       const res = await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/update`, {
         method: "POST",
         body: JSON.stringify({
-          title,
-          due_date: dueDate || (dueTime ? getTodayKstString() : "unscheduled"),
-          due_time: dueTime || null,
-          notes: task.notes || "",
+          ...changes,
           approval_confirmed: true
         })
       });

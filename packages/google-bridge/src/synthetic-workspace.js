@@ -180,7 +180,7 @@ export function createSyntheticCalendarTasks() {
       return { ok: true, deduplicated: false, code: "TASK_CREATED", task: structuredClone(created) };
     },
 
-    async updateTask({ taskId, title, dueDate = null, dueTime = null, notes = "", approvalId }) {
+    async updateTask({ taskId, title, dueDate, dueTime, approvalId }) {
       if (!approvalId || !String(approvalId).trim()) {
         return { ok: false, code: "APPROVAL_REQUIRED", task: null };
       }
@@ -189,13 +189,12 @@ export function createSyntheticCalendarTasks() {
         return { ok: false, code: "TASK_NOT_FOUND", task: null };
       }
       const cleanTitle = String(title ?? "").trim().slice(0, 160);
-      if (!cleanTitle) {
+      if (title !== undefined && !cleanTitle) {
         return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
       }
-      found.title = cleanTitle;
-      found.dueDate = dueDate && dueDate !== "unscheduled" ? String(dueDate) : "unscheduled";
-      found.dueTime = dueTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime)) ? String(dueTime) : null;
-      found.notes = String(notes ?? "").trim().slice(0, 200);
+      if (title !== undefined) found.title = cleanTitle;
+      if (dueDate !== undefined) found.dueDate = dueDate && dueDate !== "unscheduled" ? String(dueDate) : "unscheduled";
+      if (dueTime !== undefined) found.dueTime = dueTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime)) ? String(dueTime) : null;
       return { ok: true, code: "TASK_UPDATED", task: structuredClone(found) };
     },
 

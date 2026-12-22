@@ -365,10 +365,19 @@ export function createLiveGoogleCalendarTasks({
     return listEventsByDate("today");
   }
 
-function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
-  const noteStr = String(notes ?? "");
-  let m = noteStr.match(/SONSEO_TIME_KST=([01]\d|2[0-3]):([0-5]\d)/);
-  if (m) return `${m[1]}:${m[2]}`;
+  const timeLine = /^SONSEO_TIME_KST=((?:[01]\d|2[0-3]):[0-5]\d)(\r\n|\n|\r|$)/m;
+
+  function withTaskTime(notes, time) {
+    const marker = time ? `SONSEO_TIME_KST=${time}` : "";
+    if (!timeLine.test(notes)) return time ? marker + (notes ? "\n" + notes : "") : notes;
+    return notes.replace(new RegExp(timeLine, "gm"), (_, oldTime, newline) =>
+      time ? marker + newline : ""
+    );
+  }
+
+  function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
+  let m = notes.match(timeLine);
+  if (m) return m[1];
 
   const dueStr = String(due ?? "").trim();
   if (dueStr && !/T00:00:00(?:\.000)?(?:Z|\+00:00|\+09:00)$/i.test(dueStr)) {
@@ -419,13 +428,13 @@ function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
       .filter((t) => String(t?.status || "needsAction") !== "completed")
       .map((t) => {
         const title = cleanUntrusted(t?.title || "(할 일)").slice(0, 160);
-        const notes = cleanUntrusted(t?.notes || "").slice(0, 300);
+        const notes = String(t?.notes ?? "");
         const dueDate = t?.due ? String(t.due).slice(0, 10) : null;
         const dueTime = extractTaskTimeKst({ due: t?.due, title, notes });
         return {
           id: String(t.id || generateId("tsk")),
           title,
-          notes: notes.replace(/\s*SONSEO_TIME_KST=\d{2}:\d{2}\s*/g, " ").trim(),
+          notes: cleanUntrusted(withTaskTime(notes, null)).slice(0, 300), // Display only.
           priority: "normal",
           status: String(t?.status || "needsAction"),
           dueDate: dueDate || "unscheduled",
@@ -599,7 +608,7 @@ function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
     }
   }
 
-  async function updateTask({ taskId, title, dueDate = null, dueTime = null, notes = "", approvalId }) {
+  async function updateTask({ taskId, title, dueDate, dueTime, approvalId }) {
     if (!approvalId || !String(approvalId).trim()) {
       return { ok: false, code: "APPROVAL_REQUIRED", task: null };
     }
@@ -607,32 +616,48 @@ function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
     if (!/^[A-Za-z0-9._-]{1,128}$/.test(safeId)) {
       return { ok: false, code: "INVALID_TASK_ID", task: null };
     }
-    const cleanTitle = String(title ?? "").trim().slice(0, 160);
-    if (!cleanTitle) {
-      return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
+    const body = {};
+    if (title !== undefined) {
+      body.title = String(title ?? "").trim().slice(0, 160);
+      if (!body.title) return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
     }
-    const rawDue = String(dueDate ?? "").trim();
-    const targetDate = rawDue && rawDue !== "unscheduled" ? resolveDateKst(rawDue, now()) : null;
-    const rawTime = dueTime === null || dueTime === undefined ? "" : String(dueTime).trim();
-    const cleanTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(rawTime) ? rawTime : null;
-
-    const noteParts = [`SONSEO OS updated (${String(approvalId)})`];
-    if (cleanTime) noteParts.push(`SONSEO_TIME_KST=${cleanTime}`);
-    const cleanNotes = String(notes ?? "").replace(/\s*SONSEO_TIME_KST=\d{2}:\d{2}\s*/g, " ").trim().slice(0, 200);
-    if (cleanNotes) noteParts.push(cleanNotes);
-
-    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks/${encodeURIComponent(safeId)}`;
-    const body = {
-      title: cleanTitle,
-      notes: noteParts.join("\n"),
-      due: targetDate ? `${targetDate}T00:00:00.000Z` : null
-    };
+    if (dueDate !== undefined) {
+      const rawDue = String(dueDate ?? "").trim();
+      const date = rawDue && rawDue !== "unscheduled" ? resolveDateKst(rawDue, now()) : null;
+      body.due = date ? date + "T00:00:00.000Z" : null;
+    }
+    const url = GOOGLE_TASKS_API_BASE + "/lists/" + safeTaskListId + "/tasks/" + encodeURIComponent(safeId);
+    const headers = {};
+    if (dueTime !== undefined) {
+      if (dueTime !== null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) {
+        return { ok: false, code: "INVALID_TIME_FORMAT", task: null };
+      }
+      let original;
+      try {
+        const read = await googleApiFetch(oauthClient, fetchFn, url, { method: "GET", allowSingleAuthRetry: true });
+        if (read.ok) original = await read.json();
+      } catch {
+        // No write is safe without the current task.
+      }
+      if (original?.id !== safeId || (original.notes != null && typeof original.notes !== "string")) {
+        return { ok: false, code: "GOOGLE_TASKS_READ_FAILED", task: null };
+      }
+      const notes = original.notes ?? "";
+      const next = withTaskTime(notes, dueTime);
+      if (next !== notes) {
+        body.notes = next;
+        if (original.etag) headers["If-Match"] = original.etag;
+      }
+    }
+    if (!Object.keys(body).length) return { ok: true, code: "TASK_UNCHANGED", task: null };
     try {
       const res = await googleApiFetch(oauthClient, fetchFn, url, {
         method: "PATCH",
+        headers,
         allowSingleAuthRetry: false,
         body
       });
+      if (res.status === 412) return { ok: false, code: "TASK_CONFLICT", task: null };
       if (res.status === 401 || res.status === 403) {
         return { ok: false, code: "GOOGLE_TASKS_WRITE_FORBIDDEN", task: null };
       }
@@ -648,11 +673,10 @@ function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
         code: "TASK_UPDATED",
         task: {
           id: String(data?.id || safeId),
-          title: cleanTitle,
-          notes: cleanNotes,
+          title: cleanUntrusted(data?.title ?? body.title ?? "").slice(0, 160),
           status: String(data?.status || "needsAction"),
-          dueDate: targetDate || "unscheduled",
-          dueTime: cleanTime
+          dueDate: String(data?.due ?? body.due ?? "").slice(0, 10) || "unscheduled",
+          dueTime: dueTime === undefined ? extractTaskTimeKst(data ?? {}) : dueTime
         }
       };
     } catch {

@@ -450,6 +450,9 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
     const u = String(url);
     const method = (init.method || "GET").toUpperCase();
     requests.push({ url: u, method, body: init.body ? JSON.parse(init.body) : null });
+    if (method === "GET" && u.endsWith("/tasks/t1")) {
+      return Response.json({ id: "t1", notes: "SONSEO_TIME_KST=14:30" });
+    }
     if (method === "GET" && u.includes("/tasks/v1/lists/")) {
       return new Response(
         JSON.stringify({
@@ -506,11 +509,63 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
   assert.equal(updated.ok, true);
   assert.equal(updated.task.dueDate, "2026-12-03");
   assert.equal(updated.task.dueTime, "15:00");
-  assert.equal(requests[2].method, "PATCH");
-  assert.match(requests[2].body.notes, /SONSEO_TIME_KST=15:00/);
+  assert.equal(requests[2].method, "GET");
+  assert.equal(requests[3].method, "PATCH");
+  assert.match(requests[3].body.notes, /SONSEO_TIME_KST=15:00/);
 
   const done = await ws.completeTask({ taskId: "t1", approvalId: "appr_2" });
   assert.equal(done.ok, true);
-  assert.equal(requests[3].method, "PATCH");
-  assert.equal(requests[3].body.status, "completed");
+  assert.equal(requests[4].method, "PATCH");
+  assert.equal(requests[4].body.status, "completed");
+});
+
+function taskFixture(notes, failRead = false) {
+  const task = { id: "t1", title: "original", notes, etag: '"v1"' };
+  const patches = [];
+  const ws = createLiveGoogleCalendarTasks({
+    oauthClient: { async getAccessToken() { return "fake"; } },
+    fetchFn: async (url, init) => {
+      if (init.method === "PATCH") {
+        patches.push(JSON.parse(init.body));
+        Object.assign(task, patches.at(-1));
+      } else if (failRead) return new Response(null, { status: 503 });
+      return Response.json(url.endsWith("/t1") ? task : { items: [task] });
+    }
+  });
+  const edit = fields => ws.updateTask({ taskId: task.id, approvalId: "test", ...fields });
+  return { task, patches, edit, ws };
+}
+
+const longText = "  first\r\n\r\n" + "line  \n".repeat(70) + "inline SONSEO_TIME_KST=11:00 text  ";
+
+test("five title edits and a date edit never write preview notes", async () => {
+  const { task, patches, edit } = taskFixture(longText);
+  for (let i = 0; i < 5; i++) {
+    const title = "edit " + i;
+    assert.equal((await edit({ title, notes: "preview" })).ok, true);
+    assert.equal(task.notes, longText);
+    assert.deepEqual(patches[i], { title });
+  }
+  assert.equal((await edit({ dueDate: null })).ok, true);
+  assert.deepEqual(patches.at(-1), { due: null });
+});
+
+test("time edits preserve fresh multiline notes including whitespace beyond preview", async () => {
+  const prefix = longText + "\r\n";
+  const { ws, task, patches, edit } = taskFixture(prefix + "SONSEO_TIME_KST=10:00\r\nend");
+  assert.equal((await ws.listOpenTasks())[0].dueTime, "10:00");
+  task.notes += "  fresh\n";
+  await edit({ dueTime: "12:34", notes: "preview" });
+  assert.deepEqual(patches[0], { notes: prefix + "SONSEO_TIME_KST=12:34\r\nend  fresh\n" });
+  await edit({ dueTime: null });
+  assert.equal(task.notes, prefix + "end  fresh\n");
+  await edit({ dueTime: "13:00" });
+  await edit({ dueTime: null });
+  assert.equal(task.notes, prefix + "end  fresh\n");
+});
+
+test("failed original read prevents even a combined patch", async () => {
+  const { edit, patches } = taskFixture(longText, true);
+  assert.equal((await edit({ title: "change", dueTime: null })).ok, false);
+  assert.equal(patches.length, 0);
 });
