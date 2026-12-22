@@ -216,7 +216,9 @@ test("M6-04: Storage failure fails closed without leaking internals; backup expo
   assert.match(errText, /INTERNAL_FAIL_CLOSED/);
 });
 
-test("M4-04: Telegram push test, briefing send, and Cloudflare Cron scheduled() once-only dispatch", async () => {
+test("M4-04: Telegram push test, briefing send, and Cloudflare Cron scheduled() once-only dispatch", async t => {
+  // Keep this dispatch test outside automatic morning/evening briefing windows.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-23T12:00:00+09:00") });
   const telegramEnv = { ...BASE_ENV, TELEGRAM_SEND_ENABLED: "true" };
   const sentMessages = [];
   const app = createWorkerApp({

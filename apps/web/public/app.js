@@ -3097,7 +3097,7 @@ function wireEvents() {
       try {
         const a = document.createElement("a");
         a.href = url;
-        a.download = `sonseo-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.download = `sonseo-os-backup-${getTodayKstString()}.json`;
         a.click();
       } finally {
         URL.revokeObjectURL(url);

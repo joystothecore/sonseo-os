@@ -753,7 +753,26 @@ test("all 16 memory tables restore with D1 columns and CLI never prints row cont
     fs.writeFileSync(filename, text);
     const result = spawnSync(process.execPath, ["scripts/verify-restore.mjs", filename], { encoding: "utf8" });
     assert.equal(result.status, valid ? 0 : 1);
-    assert.equal(result.stderr.trim(), valid ? "" : "FAIL");
+    assert.equal(restoreStderr(result.stderr), valid ? "" : "FAIL");
     assert.equal(result.stdout.trim(), valid ? Object.keys(file.counts).map(name => name + " 1 PASS").join("\n") : "");
+  }
+});
+
+function restoreStderr(stderr) {
+  return stderr.replace(/\r\n/g, "\n").replace(
+    /^\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(?:\(Use \x60node --trace-warnings \.\.\.\x60 to show where the warning was created\)\n)?/m,
+    ""
+  ).trim();
+}
+
+test("restore CLI explains absent files without exposing paths", () => {
+  for (const [args, expected] of [
+    [[], "백업 파일 경로를 입력해 주세요."],
+    [["not-a-real-path/sample.json"], "백업 파일을 찾을 수 없습니다."]
+  ]) {
+    const result = spawnSync(process.execPath, ["scripts/verify-restore.mjs", ...args], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(restoreStderr(result.stderr), expected);
   }
 });

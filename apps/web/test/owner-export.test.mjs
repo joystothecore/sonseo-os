@@ -13,7 +13,7 @@ const file = { ok: true, schema_version: "sonseo-os-backup-v2", storage: "cloudf
 file.envelope_sha256 = digest(file);
 
 async function run(connected, response) {
-  let click, blobs = 0, downloads = 0, timeout;
+  let click, filename, blobs = 0, downloads = 0, timeout;
   const alerts = [];
   vm.runInNewContext(handler, {
     $: () => ({ addEventListener: (_, fn) => { click = fn; } }),
@@ -25,11 +25,12 @@ async function run(connected, response) {
     },
     Blob: class { constructor() { blobs++; } },
     URL: { createObjectURL: () => "local", revokeObjectURL() {} },
-    document: { createElement: () => ({ click: () => downloads++ }) },
+    getTodayKstString: () => "2026-12-23",
+    document: { createElement: () => ({ click() { downloads++; filename = this.download; } }) },
     showToast: msg => alerts.push(msg)
   });
   await click();
-  return { blobs, downloads, alerts, timeout };
+  return { filename, blobs, downloads, alerts, timeout };
 }
 
 test("offline, HTTP errors, timeout and malformed exports never create a file or report success", async () => {
@@ -57,6 +58,7 @@ test("offline, HTTP errors, timeout and malformed exports never create a file or
 
 test("verified D1 export downloads once with a 30 second request timeout", async () => {
   const result = await run(true, { ok: true, data: file });
+  assert.equal(result.filename, "sonseo-os-backup-2026-12-23.json");
   assert.equal(result.timeout, 30000);
   assert.equal(result.downloads, 1);
   assert.equal(result.alerts.length, 1);

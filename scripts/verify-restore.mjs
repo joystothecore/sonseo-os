@@ -59,8 +59,19 @@ export function verifyRestore(raw) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!process.argv[2]) {
+    console.error("백업 파일 경로를 입력해 주세요.");
+    process.exit(1);
+  }
+  let raw;
   try {
-    const db = verifyRestore(readFileSync(process.argv[2], "utf8"));
+    raw = readFileSync(process.argv[2], "utf8");
+  } catch (error) {
+    console.error(error.code === "ENOENT" ? "백업 파일을 찾을 수 없습니다." : "백업 파일을 읽을 수 없습니다.");
+    process.exit(1);
+  }
+  try {
+    const db = verifyRestore(raw);
     try {
       for (const table of included) {
         const { n } = db.prepare(`SELECT count(*) AS n FROM ${table}`).get();
