@@ -1,0 +1,64 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+
+const src = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const handler = src.slice(src.indexOf('$("btnDownloadBackup")'), src.indexOf("function setNowMinimized"));
+const data = Object.fromEntries("sessions messages memos goals recovery_tasks recovery_sessions timer_sessions shared_profiles context_packages notifications proactive_prefs daily_cycles daily_core_tasks daily_reviews proactive_events proactive_candidates".split(" ").map(t => [t, []]));
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const file = { ok: true, schema_version: "sonseo-os-backup-v2", storage: "cloudflare_d1",
+  data, checksum_sha256: digest(data), counts: Object.fromEntries(Object.keys(data).map(t => [t, 0])) };
+file.envelope_sha256 = digest(file);
+
+async function run(connected, response) {
+  let click, blobs = 0, downloads = 0, timeout;
+  const alerts = [];
+  vm.runInNewContext(handler, {
+    $: () => ({ addEventListener: (_, fn) => { click = fn; } }),
+    state: { liveConnected: connected }, crypto, TextEncoder,
+    apiFetch: async (_, opts) => {
+      timeout = opts?.timeoutMs;
+      if (response instanceof Error) throw response;
+      return response;
+    },
+    Blob: class { constructor() { blobs++; } },
+    URL: { createObjectURL: () => "local", revokeObjectURL() {} },
+    document: { createElement: () => ({ click: () => downloads++ }) },
+    showToast: msg => alerts.push(msg)
+  });
+  await click();
+  return { blobs, downloads, alerts, timeout };
+}
+
+test("offline, HTTP errors, timeout and malformed exports never create a file or report success", async () => {
+  const malformed = [
+    null, {}, { ...file, envelope_sha256: "bad" },
+    ...[{ ok: false }, { schema_version: "v1" }, { storage: "in_memory" },
+      { data: {}, checksum_sha256: digest({}) }, { counts: {} },
+      { counts: { ...file.counts, goals: 1 } }, { checksum_sha256: "0".repeat(64) }]
+      .map(change => {
+        const { envelope_sha256, ...snapshot } = { ...file, ...change };
+        return { ...snapshot, envelope_sha256: digest(snapshot) };
+      })
+  ];
+  for (const [connected, response] of [
+    [false, null], [true, { ok: false, data: file }], [true, new Error("timeout")],
+    ...malformed.map(data => [true, { ok: true, data }])
+  ]) {
+    const result = await run(connected, response);
+    assert.equal(result.blobs, 0);
+    assert.equal(result.downloads, 0);
+    assert.equal(result.alerts.length, 1);
+    assert.match(result.alerts[0], /실패/);
+  }
+});
+
+test("verified D1 export downloads once with a 30 second request timeout", async () => {
+  const result = await run(true, { ok: true, data: file });
+  assert.equal(result.timeout, 30000);
+  assert.equal(result.downloads, 1);
+  assert.equal(result.alerts.length, 1);
+  assert.doesNotMatch(result.alerts[0], /실패/);
+});

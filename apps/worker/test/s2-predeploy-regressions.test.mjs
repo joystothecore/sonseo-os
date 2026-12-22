@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import { spawnSync } from "node:child_process";
+import { handleBackupExport } from "../src/handlers/archive.js";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createSyntheticCalendarTasks } from "@sonseo/google-bridge";
 import { createWorkerApp } from "../src/app.js";
-import { createD1OperationalStore } from "../src/d1-store.js";
+import { createD1OperationalStore, createInMemoryOperationalStore } from "../src/d1-store.js";
 import { signDevJwtHs256 } from "../src/security.js";
 
 const TEST_DEV_KEY = "synthetic-s2-predeploy-reg-key-2026-12-12";
@@ -23,6 +26,9 @@ function createMigratedSqliteD1(beforeMigration) {
     sqlite.exec(fs.readFileSync(path.join(migrationsDir, file), "utf8"));
   }
   const db = {
+    async batch(statements) {
+      return Promise.all(statements.map(async stmt => ({ success: true, ...await stmt.all() })));
+    },
     prepare(sql) {
       const stmt = sqlite.prepare(sql);
       const makeRunner = (args) => ({
@@ -662,4 +668,92 @@ test("D-01: in-memory and D1 backup exports share identical memo schema (tags_js
   assert.deepEqual(found[0].tags, ["tagA", "tagB"]);
   restored.sqlite.close();
   sqlite.close();
+});
+
+test("owner export classifies every migrated table and restores all rows with no cross-owner leakage", async t => {
+  const { sqlite, db } = createMigratedSqliteD1();
+  t.after(() => sqlite.close());
+  for (const owner of [OWNER_EMAIL, "other"]) {
+    sqlite.prepare("INSERT INTO sessions(id,owner_id,created_at,updated_at) VALUES (?,?,1,1)").run(owner, owner);
+    sqlite.prepare("INSERT INTO messages(id,session_id,role,content,created_at) VALUES (?,?,'user','synthetic',1)").run(owner, owner);
+    for (let i = 0; i < 101; i++) {
+      sqlite.prepare("INSERT INTO goals VALUES (?,?,?,'short','why','high','done','active','note',1,1)").run(owner+i, owner, "sample");
+    }
+    for (let i = 0; i < 201; i++) {
+      sqlite.prepare("INSERT INTO timer_sessions VALUES (?,?,'sample',30,'completed',NULL,'normal',1)").run(owner+i, owner);
+    }
+  }
+  const clock = Date.now();
+  const call = await auditClient(createWorkerApp({ now: () => clock }), makeEnv({ DB: db }), clock);
+  const snapshot = (await call("backup/export")).data;
+  assert.equal(snapshot.counts.goals, 101);
+  assert.equal(snapshot.counts.timer_sessions, 201);
+  assert.deepEqual(snapshot.data.messages.map(m => m.session_id), [OWNER_EMAIL]);
+  assert.equal(snapshot.data.goals[0].progress_note, "note");
+  const migrated = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+  assert.deepEqual([...Object.keys(snapshot.data), ...snapshot.excluded_tables].sort(), migrated.map(r => r.name).sort());
+  assert.deepEqual(Object.keys(snapshot.data).sort(), "sessions messages memos goals recovery_tasks recovery_sessions timer_sessions shared_profiles context_packages notifications proactive_prefs daily_cycles daily_core_tasks daily_reviews proactive_events proactive_candidates".split(" ").sort());
+  for (const [table, rows] of Object.entries(snapshot.data)) {
+    if (table !== "messages") assert.ok(rows.every(row => row.owner_id === OWNER_EMAIL));
+  }
+  const { verifyRestore } = await import("../../../scripts/verify-restore.mjs");
+  const restored = verifyRestore(JSON.stringify(snapshot));
+  t.after(() => restored.close());
+  const again = await createD1OperationalStore({
+    prepare: sql => ({ bind: owner => () => restored.prepare(sql).all(owner) }),
+    batch: statements => statements.map(run => ({ success: true, results: run() }))
+  }).exportOwnerBackup({ ownerId: OWNER_EMAIL });
+  assert.deepEqual(JSON.parse(JSON.stringify(again)), snapshot.data);
+  assert.throws(() => verifyRestore(JSON.stringify(snapshot).replace("sample", "samplE")));
+  assert.throws(() => verifyRestore(JSON.stringify({ ...snapshot, request_id: "changed" })));
+  const batch = db.batch;
+  db.batch = async statements => {
+    const results = await batch(statements);
+    results[3] = { success: false };
+    return results;
+  };
+  assert.equal((await call("backup/export")).status, 503);
+});
+
+test("all 16 memory tables restore with D1 columns and CLI never prints row contents", async t => {
+  const store = createInMemoryOperationalStore();
+  const nowIso = "2026-12-23T01:00:00Z";
+  for (const ownerId of ["first", "second"]) {
+    const input = { ownerId, nowIso, kstDate: "2026-12-23", title: "sample", content: "hidden-text" };
+    const session = await store.ensureSession(input);
+    await store.appendMessage({ ...input, sessionId: session.id, role: "user" });
+    await store.saveMemo(input);
+    await store.createGoal({ ...input, reason: "test", doneCriteria: "done" });
+    await store.saveRecoveryTask({ ...input, lastCheckpoint: "A", firstTinyStep: "B", steps: ["C"] });
+    await store.createRecoverySession(input);
+    await store.recordTimerSession(input);
+    await store.saveSharedProfile({ ...input, version: "1", profile: { test: true } });
+    await store.saveContextPackage({ ...input, targetApp: "sample", taskTitle: "test" });
+    await store.createNotification({ ...input, body: "text", scheduledAtIso: nowIso, idempotencyKey: ownerId });
+    await store.upsertProactivePrefs(input);
+    const cycle = await store.upsertDailyCycle(input);
+    await store.saveDailyCoreTask({ ...input, cycleId: cycle.id });
+    await store.upsertDailyReview(input);
+    await store.saveProactiveEvent({ ...input, event: { decision: "allow" } });
+    await store.saveProactiveCandidate({ ...input, candidate: {} });
+  }
+  const response = await handleBackupExport({ method: "GET", requestId: "fixture", store,
+    ownerId: "first", nowFn: Date.now, safeAudit: async () => {} });
+  const file = await response.json();
+  assert.equal(Object.keys(file.counts).length, 16);
+  assert.ok(Object.values(file.counts).every(n => n === 1));
+  const { verifyRestore } = await import("../../../scripts/verify-restore.mjs");
+  const raw = JSON.stringify(file);
+  const db = verifyRestore(raw);
+  t.after(() => db.close());
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "owner-export-"));
+  const filename = path.join(folder, "fixture.json");
+  t.after(() => { fs.unlinkSync(filename); fs.rmdirSync(folder); });
+  for (const [text, valid] of [[raw, true], [raw.replace("hidden-text", "hidden-texT"), false], [raw + " ", false]]) {
+    fs.writeFileSync(filename, text);
+    const result = spawnSync(process.execPath, ["scripts/verify-restore.mjs", filename], { encoding: "utf8" });
+    assert.equal(result.status, valid ? 0 : 1);
+    assert.equal(result.stderr.trim(), valid ? "" : "FAIL");
+    assert.equal(result.stdout.trim(), valid ? Object.keys(file.counts).map(name => name + " 1 PASS").join("\n") : "");
+  }
 });

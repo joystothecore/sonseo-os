@@ -169,16 +169,16 @@ test("M6-04: Storage failure fails closed without leaking internals; backup expo
   const expRes = await app.fetch(new Request("https://worker.test/api/backup/export", { headers }), BASE_ENV);
   assert.equal(expRes.status, 200);
   const expData = await expRes.json();
-  assert.equal(expData.schema_version, "sonseo-os-backup-v1");
+  assert.equal(expData.schema_version, "sonseo-os-backup-v2");
   assert.equal(expData.counts.goals, 1);
   assert.match(expData.checksum_sha256, /^[0-9a-f]{64}$/);
 
-  // Valid snapshot verifies 200
+  // Legacy v1 files still verify the checksum over data alone.
   const verOk = await app.fetch(
     new Request("https://worker.test/api/backup/verify", {
       method: "POST",
       headers,
-      body: JSON.stringify({ checksum_sha256: expData.checksum_sha256, data: expData.data })
+      body: JSON.stringify({ schema_version: "sonseo-os-backup-v1", checksum_sha256: expData.checksum_sha256, data: expData.data })
     }),
     BASE_ENV
   );
@@ -262,4 +262,19 @@ test("M4-04: Telegram push test, briefing send, and Cloudflare Cron scheduled() 
   const cron2 = await app.scheduled({}, telegramEnv);
   assert.equal(cron2.dispatchedCount, 0);
   assert.equal(sentMessages.length, 3);
+});
+
+test("unavailable or non-D1 production export fails closed", async () => {
+  const { handleBackupExport } = await import("../src/handlers/archive.js");
+  const { createInMemoryOperationalStore } = await import("../src/d1-store.js");
+  for (const store of [
+    { backend: "cloudflare_d1" },
+    { backend: "cloudflare_d1", exportOwnerBackup: async () => { throw Error(); } },
+    createInMemoryOperationalStore()
+  ]) {
+    const res = await handleBackupExport({ method: "GET", env: { APP_ENV: "production" },
+      store, ownerId: "test", nowFn: Date.now, safeAudit: async () => {} });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).ok, false);
+  }
 });

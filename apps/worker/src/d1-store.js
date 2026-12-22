@@ -7,6 +7,15 @@
  */
 
 import { sha256Hex } from "@sonseo/google-bridge";
+import { included, orderKey } from "./owner-export.js";
+
+function memoryRows(collection, ownerId) {
+  const rows = [...(collection?.values() ?? [])].filter(row => row.owner_id === ownerId);
+  return rows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
+    if (value && typeof value === "object") return [key + "_json", JSON.stringify(value)];
+    return [key, typeof value === "boolean" ? Number(value) : value];
+  })));
+}
 
 function memoFromRow(row) {
   return {
@@ -191,10 +200,11 @@ export function createInMemoryOperationalStore() {
         const [owner, key] = JSON.parse(ownerKey);
         if (owner === ownerId) metadata.set(id, { idempotency_key: key, request_hash: hash });
       }
-      const goalsArr = Array.isArray(goals) ? goals : [...goals.values()];
-      const recArr = Array.isArray(recoveryTasks) ? recoveryTasks : [...recoveryTasks.values()];
+      const owned = collection => memoryRows(collection, ownerId);
       return {
-        goals: goalsArr.filter((g) => g.owner_id === ownerId).map((g) => structuredClone(g)),
+        sessions: owned(sessions),
+        messages: messages.filter(m => sessions.get(m.session_id)?.owner_id === ownerId).map(m => ({ ...m })),
+        goals: owned(goals),
         memos: memos.filter((m) => m.owner_id === ownerId).map((m) => ({
           id: m.id,
           owner_id: m.owner_id,
@@ -208,10 +218,18 @@ export function createInMemoryOperationalStore() {
           request_hash: null,
           ...metadata.get(m.id)
         })),
-        recovery_tasks: recArr.filter((r) => r.owner_id === ownerId).map((r) => structuredClone(r)),
-        timer_sessions: (this._timerSessions || []).filter((t) => t.owner_id === ownerId).map((t) => structuredClone(t)),
-        shared_profiles: (this._sharedProfiles || []).filter((p) => p.owner_id === ownerId).map((p) => structuredClone(p)),
-        context_packages: (this._contextPackages || []).filter((p) => p.owner_id === ownerId).map((p) => structuredClone(p))
+        recovery_tasks: owned(recoveryTasks),
+        recovery_sessions: owned(this._recoverySessions),
+        timer_sessions: owned(this._timerSessions),
+        shared_profiles: owned(this._sharedProfiles),
+        context_packages: owned(this._contextPackages),
+        notifications: owned(notifications),
+        proactive_prefs: owned(this._proactivePrefs),
+        daily_cycles: owned(this._dailyCycles),
+        daily_core_tasks: owned(this._dailyCoreTasks),
+        daily_reviews: owned(this._dailyReviews),
+        proactive_events: owned(this._proactiveEvents),
+        proactive_candidates: owned(this._proactiveCandidates)
       };
     },
 
@@ -1376,22 +1394,19 @@ export function createD1OperationalStore(db) {
     },
 
     async exportOwnerBackup({ ownerId }) {
-      const [gRes, mRes, rRes, tRes, spRes, pkgRes] = await Promise.all([
-        db.prepare("SELECT id, owner_id, title, reason, importance, done_criteria, status, created_at, updated_at FROM goals WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100").bind(ownerId).all(),
-        db.prepare("SELECT id, owner_id, kind, content, tags_json, source_channel, created_at, updated_at, idempotency_key, request_hash FROM memos WHERE owner_id = ? ORDER BY created_at DESC, id DESC").bind(ownerId).all(),
-        db.prepare("SELECT id, owner_id, title, priority_score, last_checkpoint, first_tiny_step, status, created_at, updated_at FROM recovery_tasks WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100").bind(ownerId).all(),
-        db.prepare("SELECT id, owner_id, task_title, duration_sec, outcome, abort_reason, energy_mode, finished_at FROM timer_sessions WHERE owner_id = ? ORDER BY finished_at DESC LIMIT 200").bind(ownerId).all(),
-        db.prepare("SELECT id, owner_id, version, access_tier, included_count, approved_at, created_at FROM shared_profiles WHERE owner_id = ? ORDER BY created_at DESC LIMIT 30").bind(ownerId).all(),
-        db.prepare("SELECT id, owner_id, target_app, task_title, access_tier, char_count, status, approved_at, created_at FROM context_packages WHERE owner_id = ? ORDER BY created_at DESC LIMIT 50").bind(ownerId).all()
-      ]);
-      return {
-        goals: gRes?.results || [],
-        memos: mRes?.results || [],
-        recovery_tasks: rRes?.results || [],
-        timer_sessions: tRes?.results || [],
-        shared_profiles: spRes?.results || [],
-        context_packages: pkgRes?.results || []
-      };
+      const statements = included.map(table => {
+        const filter = table === "messages"
+          ? "session_id IN (SELECT id FROM sessions WHERE owner_id = ?)"
+          : "owner_id = ?";
+        return db.prepare(`SELECT * FROM ${table} WHERE ${filter} ORDER BY ${orderKey(table)}`).bind(ownerId);
+      });
+      const results = await db.batch(statements);
+      if (results.length !== statements.length) throw Error("Incomplete export");
+      return Object.fromEntries(included.map((table, i) => {
+        const result = results[i];
+        if (!result?.success || result.error || !Array.isArray(result.results)) throw Error("Export query failed");
+        return [table, result.results];
+      }));
     },
 
     async saveMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso }) {

@@ -3049,27 +3049,42 @@ function wireEvents() {
 
   // M6-04: Operational D1 Backup JSON Download
   $("btnDownloadBackup")?.addEventListener("click", async () => {
-    let payload = null;
-    if (state.liveConnected) {
-      const res = await apiFetch("/api/backup/export");
-      if (res.ok) payload = res.data;
-    }
-    if (!payload) {
-      payload = {
-        schema_version: "sonseo-os-backup-v1",
-        exported_at: new Date().toISOString(),
-        storage: "offline_demo",
-        data: { events: state.events, timer_sessions: state.timerHistory, m5_packages: state.m5PkgHistory }
+    try {
+      if (!state.liveConnected) throw Error();
+      const res = await apiFetch("/api/backup/export", { timeoutMs: 30000 });
+      const file = res.data;
+      if (!res.ok || file?.ok !== true || file.schema_version !== "sonseo-os-backup-v2" ||
+          file.storage !== "cloudflare_d1") throw Error();
+      const tables = [
+        "sessions", "messages", "memos", "goals", "recovery_tasks", "recovery_sessions",
+        "timer_sessions", "shared_profiles", "context_packages", "notifications", "proactive_prefs",
+        "daily_cycles", "daily_core_tasks", "daily_reviews", "proactive_events", "proactive_candidates"
+      ];
+      const { data, counts, checksum_sha256 } = file;
+      if (Object.keys(data).length !== tables.length || Object.keys(counts).length !== tables.length ||
+          !tables.every(t => Array.isArray(data[t]) && counts[t] === data[t].length &&
+            data[t].every(row => row && typeof row === "object" && !Array.isArray(row)))) throw Error();
+      const digest = async value => {
+        const bytes = new TextEncoder().encode(JSON.stringify(value));
+        const hash = await crypto.subtle.digest("SHA-256", bytes);
+        return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
       };
+      const { envelope_sha256, ...snapshot } = file;
+      if (checksum_sha256 !== await digest(data) || envelope_sha256 !== await digest(snapshot)) throw Error();
+      const blob = new Blob([JSON.stringify(file)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `sonseo-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      showToast("운영 백업 검증을 마치고 다운로드를 시작했습니다.");
+    } catch {
+      showToast("운영 백업 다운로드에 실패했습니다. 연결 상태와 백업 응답을 확인하세요.");
     }
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `sonseo-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast("운영 백업 JSON을 내려받았습니다.");
   });
 
   function setNowMinimized(minimized) {

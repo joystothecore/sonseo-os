@@ -1,19 +1,35 @@
+import { excluded, snapshotCounts } from "../owner-export.js";
 import { sha256Hex } from "@sonseo/google-bridge";
 import { jsonResponse, readSafeJsonBody } from "../security.js";
 
 // Only the authenticated backup verifier accepts a larger JSON envelope.
 const MAX_BACKUP_BYTES = 4 * 1024 * 1024;
 
-export async function handleBackupExport({ method, requestId, nowFn, store, ownerId, safeAudit }) {
+export async function handleBackupExport({ env, method, requestId, nowFn, store, ownerId, safeAudit }) {
   if (method !== "GET") {
     return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
   }
-  const nowIso = new Date(nowFn()).toISOString();
-  const data =
-    typeof store.exportOwnerBackup === "function"
-      ? await store.exportOwnerBackup({ ownerId })
-      : { goals: [], memos: [], recovery_tasks: [], timer_sessions: [], shared_profiles: [], context_packages: [] };
-  const checksum = await sha256Hex(JSON.stringify(data));
+  let snapshot;
+  try {
+    if (String(env?.APP_ENV).trim().toLowerCase() === "production" && store.backend !== "cloudflare_d1") {
+      throw Error("D1 required");
+    }
+    const data = await store.exportOwnerBackup({ ownerId });
+    snapshot = {
+      ok: true,
+      schema_version: "sonseo-os-backup-v2",
+      exported_at: new Date(nowFn()).toISOString(),
+      storage: store.backend,
+      excluded_tables: excluded,
+      counts: snapshotCounts(data),
+      data,
+      checksum_sha256: await sha256Hex(JSON.stringify(data)),
+      request_id: requestId
+    };
+    snapshot.envelope_sha256 = await sha256Hex(JSON.stringify(snapshot));
+  } catch {
+    return jsonResponse({ ok: false, code: "EXPORT_UNAVAILABLE", request_id: requestId }, { status: 503, requestId });
+  }
   await safeAudit(store, {
     layer: "WORKER_API",
     requestId,
@@ -21,26 +37,7 @@ export async function handleBackupExport({ method, requestId, nowFn, store, owne
     decision: "ALLOW",
     code: "OK"
   });
-  return jsonResponse(
-    {
-      ok: true,
-      schema_version: "sonseo-os-backup-v1",
-      exported_at: nowIso,
-      storage: store.backend,
-      checksum_sha256: checksum,
-      counts: {
-        goals: data.goals.length,
-        memos: data.memos.length,
-        recovery_tasks: data.recovery_tasks.length,
-        timer_sessions: data.timer_sessions.length,
-        shared_profiles: data.shared_profiles.length,
-        context_packages: data.context_packages.length
-      },
-      data,
-      request_id: requestId
-    },
-    { status: 200, requestId }
-  );
+  return jsonResponse(snapshot, { status: 200, requestId });
 }
 
 export async function handleBackupVerify({ method, requestId, request }) {
@@ -57,7 +54,9 @@ export async function handleBackupVerify({ method, requestId, request }) {
     return jsonResponse({ ok: false, code: "INVALID_BACKUP_SNAPSHOT", request_id: requestId }, { status: 400, requestId });
   }
   const computed = await sha256Hex(JSON.stringify(payloadData));
-  if (computed !== expected) {
+  const { envelope_sha256, ...snapshot } = parsed.data;
+  const checkEnvelope = snapshot.schema_version === "sonseo-os-backup-v2" || envelope_sha256 !== undefined;
+  if (computed !== expected || (checkEnvelope && envelope_sha256 !== await sha256Hex(JSON.stringify(snapshot)))) {
     return jsonResponse({ ok: false, code: "BACKUP_CHECKSUM_MISMATCH", request_id: requestId }, { status: 400, requestId });
   }
   return jsonResponse(

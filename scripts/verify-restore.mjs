@@ -1,0 +1,76 @@
+// Run with Node.js supporting node:sqlite. No on-disk database or external services.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { included, excluded, orderKey, snapshotCounts } from "../apps/worker/src/owner-export.js";
+
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const migrations = new URL("../apps/worker/migrations/", import.meta.url);
+
+function restoreTable(db, table, rows) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+  const placeholders = columns.map(() => "?").join(",");
+  const insert = db.prepare(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${placeholders})`);
+  for (const row of rows) {
+    assert.equal(Object.keys(row).length, columns.length);
+    assert.ok(columns.every(key => Object.hasOwn(row, key)));
+    insert.run(...columns.map(key => row[key]));
+  }
+  const actual = db.prepare(`SELECT * FROM ${table} ORDER BY ${orderKey(table)}`).all();
+  assert.equal(actual.length, rows.length);
+  const expected = new Map(rows.map(row => [row[orderKey(table)], row]));
+  for (const row of actual) assert.deepEqual({ ...row }, expected.get(row[orderKey(table)]));
+}
+
+export function verifyRestore(raw) {
+  const file = JSON.parse(raw);
+  // The browser writes compact JSON. Reject duplicate keys and byte-level formatting changes.
+  assert.ok(raw === JSON.stringify(file));
+  const { envelope_sha256, ...snapshot } = file;
+  assert.equal(envelope_sha256, digest(snapshot));
+  assert.equal(file.ok, true);
+  assert.equal(file.schema_version, "sonseo-os-backup-v2");
+  assert.ok(["cloudflare_d1", "in_memory"].includes(file.storage));
+  assert.equal(file.checksum_sha256, digest(file.data));
+  assert.deepEqual(file.excluded_tables, excluded);
+  assert.deepEqual(file.counts, snapshotCounts(file.data));
+
+  const db = new DatabaseSync(":memory:");
+  try {
+    for (const name of readdirSync(migrations).filter(n => n.endsWith(".sql")).sort()) {
+      db.exec(readFileSync(new URL(name, migrations), "utf8"));
+    }
+    db.exec("PRAGMA foreign_keys = ON");
+    const owners = new Set();
+    for (const table of included) {
+      const rows = file.data[table];
+      if (table !== "messages") for (const row of rows) owners.add(row.owner_id);
+      restoreTable(db, table, rows);
+    }
+    assert.ok(owners.size <= 1);
+    assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const db = verifyRestore(readFileSync(process.argv[2], "utf8"));
+    try {
+      for (const table of included) {
+        const { n } = db.prepare(`SELECT count(*) AS n FROM ${table}`).get();
+        console.log(table, n, "PASS");
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    console.error("FAIL");
+    process.exitCode = 1;
+  }
+}

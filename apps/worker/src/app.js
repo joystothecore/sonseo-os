@@ -413,7 +413,7 @@ export function createWorkerApp(deps = {}) {
 
       // 11g. M6-04 Operational Backup Export / Integrity Verify
       if (pathname === "/backup/export" || pathname === "/api/backup/export") {
-        return await handleBackupExport({ method, requestId, nowFn, store, ownerId, safeAudit });
+        return await handleBackupExport({ env, method, requestId, nowFn, store, ownerId, safeAudit });
       }
 
       if (pathname === "/backup/verify" || pathname === "/api/backup/verify") {
