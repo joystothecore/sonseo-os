@@ -74,6 +74,7 @@ export function mountNow({
   api: rawApi,
   connected: isConnected,
   getWeather = () => "",
+  onNavigateChat = () => {},
   onNavigateToday = () => {},
   onFiveEnd = () => {},
   lockBackground = (locked) => {
@@ -104,7 +105,12 @@ export function mountNow({
 
   cardRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="now" aria-label="지금 할 일">
-  <div class="nt"><h2 id="nh">지금</h2><span id="nd"></span></div>
+  <div class="nt"><h2 id="nh">지금</h2><span id="ndw">
+    <span id="nd"></span>
+    <button type="button" id="openChat" aria-label="대화 열기">
+      <img src="/assets/icons/px-chat.svg" width="20" height="20" alt="" />
+    </button>
+  </span></div>
   <button id="pl" type="button" aria-label="오늘의 식물, 정원 보기">
     <canvas id="plc" width="32" height="42"></canvas>
     <span><b id="plt"></b><span id="pls"></span></span>
@@ -2150,6 +2156,7 @@ export function mountNow({
     drawGarden();
   }
 
+  $c("openChat").onclick = () => onNavigateChat();
   $c("pl").onclick = () => {
     gardenView = 0;
     gardenPrev = 0;

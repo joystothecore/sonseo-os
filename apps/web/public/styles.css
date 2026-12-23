@@ -252,6 +252,12 @@ body {
   flex-direction: column;
   gap: 14px;
 }
+/* Keep the shared task dialog and undo toast available from Today. */
+#tab-tasks:not(.active),
+#tab-tasks:not(.active) #googleTasksCard {
+  display: contents;
+  --task-list-display: none;
+}
 .tab-panel.active {
   display: flex;
 }
@@ -1677,6 +1683,9 @@ textarea:focus {
 }
 
 /* Bottom 5-Tab Navigation (Figma Comp / BottomNav) */
+.app-shell[inert] .bottom-nav {
+  display: none;
+}
 .bottom-nav {
   position: fixed;
   bottom: 0;

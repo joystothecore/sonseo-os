@@ -261,14 +261,19 @@ async function apiFetch(path, opts = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
-const TAB_ORDER = ["today", "chat", "recovery", "memory", "status"];
+const TAB_ORDER = ["today", "tasks", "recovery", "memory", "status"];
 const HOUR_HEIGHT_PX = 56;
 
 function switchTab(tabName, direction = null) {
   const prevIdx = TAB_ORDER.indexOf(state.activeTab);
   const nextIdx = TAB_ORDER.indexOf(tabName);
-  const slideDir = direction || (nextIdx > prevIdx ? "right" : nextIdx < prevIdx ? "left" : null);
+  const slideDir = direction || (state.activeTab === "chat" && tabName === "today" ? "left" :
+    nextIdx > prevIdx ? "right" : nextIdx < prevIdx ? "left" : null);
 
+  if (tabName !== state.activeTab) {
+    window.scrollTo(0, 0);
+    $("mainView").scrollTop = 0;
+  }
   state.activeTab = tabName;
   document.querySelectorAll(".tab-panel").forEach((p) => {
     const isTarget = p.id === `tab-${tabName}`;
@@ -2874,7 +2879,8 @@ function wireEvents() {
     mainView.addEventListener(
       "touchstart",
       (e) => {
-        if (e.touches.length !== 1) return;
+        swipeTracking = false;
+        if (e.touches.length !== 1 || state.activeTab === "chat") return;
         const tag = String(e.target?.tagName || "").toUpperCase();
         if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
         if (e.target?.closest?.('[data-no-swipe="true"]')) return;
@@ -2893,6 +2899,7 @@ function wireEvents() {
         const dy = e.changedTouches[0].clientY - touchStartY;
         if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
         const idx = TAB_ORDER.indexOf(state.activeTab);
+        if (idx < 0) return;
         if (dx < 0 && idx < TAB_ORDER.length - 1) {
           switchTab(TAB_ORDER[idx + 1], "right");
         } else if (dx > 0 && idx > 0) {
@@ -4154,6 +4161,7 @@ nowCard = mountNow({
   tasks,
   api: apiFetch,
   connected: () => state.liveConnected,
+  onNavigateChat: () => switchTab("chat", "right"),
   onNavigateToday: () => switchTab("today"),
   onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title)
 });

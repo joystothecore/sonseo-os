@@ -43,6 +43,7 @@ button {
   outline-offset: 2px;
 }
 main {
+  display: var(--task-list-display, block);
   max-width: 692px;
   margin: auto;
   background: var(--card);

@@ -73,6 +73,27 @@ canvas {
 #now h2 {
   color: #fff;
 }
+#now > .nt {
+  align-items: center;
+}
+#ndw {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -8px 0;
+}
+#openChat {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: #ffffff24;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+#openChat img {
+  filter: brightness(0) invert(1);
+}
 .nt {
   display: flex;
   justify-content: space-between;
