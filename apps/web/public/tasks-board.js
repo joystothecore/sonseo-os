@@ -123,7 +123,7 @@ export async function save(old, x, send) {
   }
   return id;
 }
-export function mountTasks(host, api, connected, publish) {
+export function mountTasks(host, api, connected, publish, onComplete) {
   const root = host.attachShadow({ mode: "open" });
   const $ = (id) => root.getElementById(id);
   root.innerHTML = `<link rel="stylesheet" href="/tasks.css"><main><div class="top"><h1><button id="home">할 일</button></h1><button id="add" aria-label="할 일 추가"><svg viewBox="0 0 18 18"><path d="M9 2v14M2 9h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button></div>
@@ -222,7 +222,26 @@ export function mountTasks(host, api, connected, publish) {
     last,
     blocked = false,
     liveMode = false,
+    initialLoaded = false,
     readId = 0;
+  const listeners = new Set();
+  const notify = () => {
+    const snap = getState();
+    for (const fn of listeners) {
+      try {
+        fn(snap);
+      } catch {}
+    }
+  };
+  function getState() {
+    return {
+      items: S.items,
+      chk: S.chk,
+      blocked,
+      liveMode,
+      initialLoaded: liveMode ? initialLoaded : true,
+    };
+  }
   const q = queue(),
     aliases = new Map();
   function resolve(id) {
@@ -256,11 +275,13 @@ export function mountTasks(host, api, connected, publish) {
         .filter((x) => x.id)
         .map((x) => ({ id: x.id, title: x.t, dueDate: x.d, dueTime: x.time })),
     );
+    notify();
   }
   function block() {
     blocked = true;
     $("notice").textContent =
       "할 일 연결을 점검해 주세요. 저장은 잠시 중지됩니다.";
+    notify();
   }
   async function load() {
     if (q.busy()) return;
@@ -277,6 +298,7 @@ export function mountTasks(host, api, connected, publish) {
       aliases.clear();
       last = null;
       liveMode = true;
+      initialLoaded = false;
       S.items = [];
       S.chk = read(storageKey(), []);
       blocked = true;
@@ -295,11 +317,13 @@ export function mountTasks(host, api, connected, publish) {
         Array.isArray(res.data.tasks)
       ) {
         S.items = tree(res.data.tasks);
+        initialLoaded = true;
         refresh();
       }
       return block();
     }
     blocked = false;
+    initialLoaded = true;
     $("notice").textContent = "";
     S.items = [
       ...tree(res.data.tasks),
@@ -410,9 +434,12 @@ export function mountTasks(host, api, connected, publish) {
       }
       refresh();
     }
+    const removedTopLevel = removed.filter((r) => !r.parent).map((r) => r.x);
+    let rewardUndo = null;
     function undo() {
       if (!writable()) return;
       state.undo = true;
+      rewardUndo?.();
       restore(true);
       if (state.finished)
         enqueue(async () => {
@@ -437,11 +464,22 @@ export function mountTasks(host, api, connected, publish) {
         restore(false);
       }
       const error = state.failed[0];
-      if (error || !state.undo)
-        say(
-          error ? message(error.code) : "체크한 할 일을 정리했어요",
-          !state.undo && state.done.length ? undo : null,
+      let text = error ? message(error.code) : "체크한 할 일을 정리했어요";
+      if (!state.undo && state.done.length && typeof onComplete === "function") {
+        const completedTop = removedTopLevel.filter((x) =>
+          state.done.includes(resolve(x.id)),
         );
+        const res = onComplete({
+          done: state.done,
+          failed: state.failed,
+          removedTopLevel: completedTop,
+          undo,
+        });
+        if (res?.text && !error) text = res.text;
+        if (typeof res?.undo === "function") rewardUndo = res.undo;
+      }
+      if (error || !state.undo)
+        say(text, !state.undo && state.done.length ? undo : null);
     });
   }
   function archive(x, to, offer = true) {
@@ -1005,5 +1043,144 @@ export function mountTasks(host, api, connected, publish) {
   document.addEventListener("visibilitychange", midnight);
   turn(0);
   refresh();
-  return { load, complete, edit: (id) => open(find(id)) };
+  function addNoDate(title) {
+    const clean = String(title || "").trim();
+    if (!clean) return Promise.resolve({ ok: false, code: "INVALID_TITLE" });
+    if (!writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
+    const x = {
+      t: clean,
+      d: "",
+      time: "",
+      dl: "",
+      m: "",
+      rank: 0,
+      star: false,
+      sub: [],
+    };
+    const draft = attempt(null, patch(null, x));
+    x.key = draft.key;
+    x.id = "local-" + x.key;
+    x.createdAt = new Date().toISOString();
+    S.items.unshift(x);
+    refresh();
+    return new Promise((resolveDone) => {
+      enqueue(async () => {
+        try {
+          const id = await save(null, x, send);
+          aliases.set(x.id, id);
+          x.id = id;
+          refresh();
+          resolveDone({ ok: true, id });
+        } catch (error) {
+          const i = S.items.indexOf(x);
+          if (i >= 0) S.items.splice(i, 1);
+          refresh();
+          resolveDone({ ok: false, code: error?.code || "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" });
+        }
+      });
+    });
+  }
+  function setDueDate(id, dueDate) {
+    if (!writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
+    const target = find(id);
+    if (!target) return Promise.resolve({ ok: false, code: "NOT_FOUND" });
+    const prevDate = target.d || "";
+    target.d = dueDate || "";
+    refresh();
+    return new Promise((resolveDone) => {
+      enqueue(async () => {
+        const r = await send(target.id, "update", { due_date: dueDate || null });
+        if (!r.ok) {
+          target.d = prevDate;
+          refresh();
+          resolveDone({ ok: false, code: r.code });
+        } else {
+          resolveDone({ ok: true, prevDate });
+        }
+      });
+    });
+  }
+  function completeWithResult(ids) {
+    if (!ids.length) return Promise.resolve({ done: [], failed: [], uncertain: false, undo: () => {} });
+    if (!writable()) return Promise.resolve({ done: [], failed: [{ code: "BLOCKED" }], uncertain: false, undo: () => {} });
+    const state = {};
+    const checked = [...S.chk];
+    const removed = [];
+    for (const list of [S.items, ...S.items.map((x) => x.sub)]) {
+      for (let i = list.length - 1; i >= 0; i--)
+        if (ids.includes(list[i].id))
+          removed.unshift({
+            parent: S.items.find((p) => p.sub === list)?.id,
+            i,
+            x: list.splice(i, 1)[0],
+          });
+    }
+    function restore(undo) {
+      for (const { parent, i, x } of removed) {
+        const list = parent ? find(parent)?.sub : S.items;
+        if (!list) continue;
+        x.id = resolve(x.id);
+        if (undo)
+          for (const item of [x, ...x.sub])
+            if (checked.includes(item.id) && !S.chk.includes(item.id))
+              S.chk.push(item.id);
+        if (!undo && state.done.includes(x.id)) continue;
+        if (!undo) x.sub = x.sub.filter((s) => !state.done.includes(s.id));
+        if (!find(x.id)) list.splice(i, 0, x);
+        if (!undo && !S.chk.includes(x.id)) S.chk.push(x.id);
+      }
+      refresh();
+    }
+    function undo() {
+      if (!writable()) return;
+      state.undo = true;
+      restore(true);
+      if (state.finished)
+        enqueue(async () => {
+          state.failed = [];
+          await reopen(state, send);
+          if (state.failed.length) say(message(state.failed[0].code));
+        });
+    }
+    refresh();
+    return new Promise((resolveDone) => {
+      enqueue(async () => {
+        await push(ids.map(resolve), state, async (id, verb) => {
+          const result = await send(id, verb);
+          if (!liveMode && verb === "complete") {
+            const row = removed.find((r) => r.x.id === id);
+            result.completed_ids = [...(row?.x.sub || []).map((s) => s.id), id];
+          }
+          return result;
+        });
+        if (!state.undo) {
+          S.chk = S.chk.filter((k) => !state.done.includes(k));
+          restore(false);
+        }
+        const uncertain = state.failed.some(
+          (f) => f?.code === "PROVIDER_WRITE_UNCERTAIN_NO_RETRY",
+        );
+        resolveDone({
+          done: state.done || [],
+          failed: state.failed || [],
+          uncertain,
+          undo,
+          removed,
+        });
+      });
+    });
+  }
+  return {
+    load,
+    complete,
+    edit: (id) => open(find(id)),
+    getState,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    addNoDate,
+    setDueDate,
+    completeWithResult,
+  };
 }

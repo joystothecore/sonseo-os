@@ -1,4 +1,5 @@
 import { mountTasks } from "./tasks-board.js";
+import { mountNow } from "./now-board.js";
 /**
  * SONSEO OS — Dust Mist Mobile & PC PWA Client (Figma Design System + M0-05 v2)
  * Same-origin `/api/*` via Cloudflare Pages Functions Service Binding on *.pages.dev,
@@ -173,9 +174,6 @@ const state = {
       content: "안녕하세요! AI 호출 없이도 일정·할 일·메모·기억 검색이 즉시 작동합니다. (/브리핑, /메모, 내일 오후 3시 치과 예약 등)"
     }
   ],
-  timerHandle: null,
-  timerRemainingSec: 300,
-  lastTimerDurationSec: 300,
   timerHistory: [],
   timerSummary: {
     total_count: 0,
@@ -1225,28 +1223,6 @@ function formatSec(sec) {
   return `${m}:${s}`;
 }
 
-function updateTimerDisplays() {
-  const txt = formatSec(Math.max(0, state.timerRemainingSec));
-  $("timerDisplay").textContent = txt;
-  if ($("dockTimerDisplay")) $("dockTimerDisplay").textContent = txt;
-}
-
-function startTimer(seconds) {
-  clearInterval(state.timerHandle);
-  state.lastTimerDurationSec = seconds;
-  state.timerRemainingSec = seconds;
-  updateTimerDisplays();
-  state.timerHandle = setInterval(() => {
-    state.timerRemainingSec -= 1;
-    updateTimerDisplays();
-    if (state.timerRemainingSec <= 0) {
-      clearInterval(state.timerHandle);
-      $("abortReasonBox").classList.add("hidden");
-      $("recoveryModal").showModal();
-    }
-  }, 1000);
-}
-
 function formatDurationLabel(sec) {
   const s = Math.max(1, Number(sec) || 300);
   if (s >= 60) return `${Math.round(s / 60)}분`;
@@ -1883,6 +1859,7 @@ async function loadWeather() {
     const isCloudy = code >= 2 && code < 51;
     $("weatherIcon").textContent = isRain ? "비" : isCloudy ? "흐림" : "맑음";
     $("weatherTemp").textContent = `${temp}°C`;
+    nowCard?.setWeather(`${$("weatherIcon").textContent} ${temp}°`);
     const days = (data.daily?.time || []).map(
       (d, i) => `<div class="item-row"><span>${escapeHtml(d)}</span><strong>${Math.round(data.daily.temperature_2m_min[i])}° / ${Math.round(data.daily.temperature_2m_max[i])}°</strong></div>`
     );
@@ -1891,6 +1868,7 @@ async function loadWeather() {
   } catch {
     $("weatherIcon").textContent = "맑음";
     $("weatherTemp").textContent = "12°C";
+    nowCard?.setWeather("");
     $("weatherDetailBody").innerHTML = `<div class="item-row">오프라인/합성 폴백: 서울 맑음 12°C (Open-Meteo 무료 API)</div>`;
   }
 }
@@ -2002,6 +1980,7 @@ async function syncWithBackend() {
     renderStatus(health.data);
     await loadScheduleForCurrentView();
     await tasks.load();
+    nowCard?.refresh();
     renderApprovals();
     renderRecovery();
     renderTimerHistory();
@@ -2131,9 +2110,8 @@ function wireEvents() {
   $("btnVoice").addEventListener("click", () => triggerVoiceInput("chatInput"));
   $("dockBtnVoice")?.addEventListener("click", () => triggerVoiceInput("dockChatInput"));
 
-  $("btnStartTimer").addEventListener("click", () => startTimer(300));
-  $("dockBtnStartTimer")?.addEventListener("click", () => startTimer(300));
-  $("btnQuickTestTimer").addEventListener("click", () => startTimer(3));
+  $("btnStartNowFive")?.addEventListener("click", () => nowCard?.startFiveMin());
+  $("dockBtnStartNowFive")?.addEventListener("click", () => nowCard?.startFiveMin());
 
   async function completeRecovery() {
     if (state.liveConnected && state.recovery?.id) {
@@ -2148,14 +2126,9 @@ function wireEvents() {
   }
 
   $("btnRecoveryDone").addEventListener("click", completeRecovery);
-  $("btnInlineDone")?.addEventListener("click", completeRecovery);
 
   $("btnRecoverySkip").addEventListener("click", () => {
     $("abortReasonBox").classList.remove("hidden");
-  });
-  $("btnInlineSkip")?.addEventListener("click", () => {
-    $("abortReasonBox").classList.remove("hidden");
-    $("recoveryModal").showModal();
   });
 
   document.querySelectorAll(".chip-btn").forEach((chip) => {
@@ -4164,9 +4137,24 @@ function wireS2DailyLifecycle() {
   $("btnS2DismissEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "dismiss"));
 }
 
-const tasks = mountTasks($("googleTasksCard"), apiFetch, () => state.liveConnected, rows => {
-  state.googleTasks = rows;
-  renderCalendarViews();
+let nowCard = null;
+const tasks = mountTasks(
+  $("googleTasksCard"),
+  apiFetch,
+  () => state.liveConnected,
+  rows => {
+    state.googleTasks = rows;
+    renderCalendarViews();
+  },
+  info => nowCard?.onTasksComplete(info)
+);
+nowCard = mountNow({
+  cardHost: $("nowFocusCard"),
+  overlayHost: $("nowOverlays"),
+  tasks,
+  api: apiFetch,
+  connected: () => state.liveConnected,
+  onNavigateToday: () => switchTab("today")
 });
 applyTheme("light");
 wireEvents();

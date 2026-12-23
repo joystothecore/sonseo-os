@@ -1,0 +1,1722 @@
+import { off } from "./tasks-model.js";
+import * as PX from "./pixel-plants.js";
+import {
+  DEFAULT_PLAN,
+  DEFAULT_REWARD,
+  PLANS,
+  POSTPONE_LIMIT,
+  WHY,
+  addMinutesHHMM,
+  buildDoneEvent,
+  buildPostponeEvent,
+  buildReasonEvent,
+  buildSpendEvent,
+  computeRewardsForCompletion,
+  dueText,
+  esc,
+  formatHeaderDate,
+  hm,
+  learnWant,
+  liveTasks,
+  makeStatePatch,
+  mmss,
+  nowKstHHMM,
+  pendingDelta,
+  pickCurrent,
+  planLabel,
+  plantText,
+  pruneTimerMaps,
+  safeHttpUrls,
+  stripHttpUrls,
+  tidy,
+  timerFinished,
+  timerRemainingMs,
+  todayKst,
+  todayTopTasks,
+} from "./now-model.js";
+
+const TROPHY_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 5H3.5v2A3.8 3.8 0 0 0 7.4 10.8M17 5h3.5v2a3.8 3.8 0 0 1-3.9 3.8M12 14v4M8 21h8M9.5 21c0-2 1-3 2.5-3s2.5 1 2.5 3"/><path d="M7 3h10v6a5 5 0 0 1-10 0z" fill="currentColor"/></svg>';
+
+function paintCanvas(canvas, grid) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < grid.d.length; i++) {
+    const k = grid.d[i];
+    if (!k) continue;
+    ctx.fillStyle = PX.C[k];
+    ctx.fillRect(i % grid.w, Math.floor(i / grid.w), 1, 1);
+  }
+}
+
+export function mountNow({
+  cardHost,
+  overlayHost,
+  tasks,
+  api,
+  connected,
+  getWeather = () => "",
+  onNavigateToday = () => {},
+  lockBackground = (locked) => {
+    const shell = document.querySelector(".app-shell");
+    if (shell) shell.inert = locked;
+    document.documentElement.style.overflow = locked ? "hidden" : "";
+  },
+  nowFn = () => Date.now(),
+  storage = typeof localStorage !== "undefined" ? localStorage : null,
+  uuid = () => crypto.randomUUID(),
+}) {
+  const cardRoot = cardHost.attachShadow({ mode: "open" });
+  const ovRoot = overlayHost.attachShadow({ mode: "open" });
+  const $c = (id) => cardRoot.getElementById(id);
+  const $o = (id) => ovRoot.getElementById(id);
+
+  cardRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
+<section id="now" aria-label="지금 할 일">
+  <div class="nt"><h2 id="nh">지금</h2><span id="nd"></span></div>
+  <div id="pl" role="img" aria-label="오늘의 식물">
+    <canvas id="plc" width="32" height="42"></canvas>
+    <span><b id="plt"></b><span id="pls"></span></span>
+  </div>
+  <p id="why"></p>
+  <div class="bw">
+    <button id="big" type="button"></button>
+    <div class="rg xs" id="pr" role="timer" aria-label="남은 노는 시간" hidden>
+      <svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="106"/><circle id="parc" cx="116" cy="116" r="106" pathLength="100" stroke-dasharray="100 200"/></svg>
+      <b id="pt"></b>
+    </div>
+  </div>
+  <p id="sub"></p>
+  <div class="gain" id="g1"></div>
+  <div class="nb"><button id="fin" type="button">실행하기</button><button id="other" type="button" hidden>다른 일</button></div>
+  <div class="low"><button id="hate" type="button" hidden>하기 싫어</button><button id="bank" type="button" hidden></button></div>
+</section>`;
+
+  ovRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
+<section id="foc" aria-label="하는 중" hidden><div class="fi">
+  <div class="nt"><button class="home" id="h1" type="button">처음으로</button><span id="ft"></span></div>
+  <div id="tmr" role="timer" aria-label="남은 시간" hidden>
+    <svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="108"/><circle id="arc" cx="116" cy="116" r="108" pathLength="100" stroke-dasharray="100 200"/></svg>
+    <b id="left"></b>
+  </div>
+  <p id="pln" hidden><span id="plw"></span><button id="plb" type="button">바꾸기</button></p>
+  <p id="five" role="status" hidden></p>
+  <p id="back" role="status" hidden>하던 일이 여기 있어요. 이어서 하면 돼요.</p>
+  <p id="fw"></p>
+  <p id="fb" tabindex="-1"></p>
+  <div class="gain" id="g2"></div>
+  <p id="fm"></p>
+  <div id="fl"></div>
+  <form id="jot"><label for="ji">딴생각이 나면 적어 두고 돌아오기</label><div><input id="ji" maxlength="160" autocomplete="off" placeholder="예: 충전기 주문"><button type="submit">할 일로</button><button id="jw" type="button">아이디어로</button></div><p id="js" role="status"></p></form>
+  <button id="fin2" type="button" hidden>${TROPHY_SVG}<span id="f2t">내가 해냄</span></button>
+  <div class="nb"><button id="more" type="button" hidden>5분 더 하기</button><button id="fd" type="button">완료</button><button id="fs" type="button">그만하기</button></div>
+</div></section>
+<section id="won" aria-label="얻은 시간" hidden><div class="fi">
+  <div class="nt"><button class="home" id="h2" type="button">처음으로</button><h2>해냈어요</h2></div>
+  <p id="wa"></p>
+  <p id="wb" tabindex="-1"></p>
+  <p id="wc"></p>
+  <div class="nb"><button id="wy" type="button">지금 쓰기</button><button id="wk" type="button">모아 두기</button></div>
+  <button id="wu" type="button">완료 되돌리기</button>
+</div></section>
+<section id="aft" aria-label="타이머가 끝난 뒤" hidden><div class="fi" id="ab"></div></section>
+<dialog id="tim" aria-labelledby="timh"><div class="hd"><h2 id="timh">얼마나 할까요?</h2><button type="button" id="timx" aria-label="닫기">✕</button></div><div id="tl" role="radiogroup" aria-labelledby="timh"></div><form class="ask" id="own" hidden><div class="two"><div><label for="ow">몇 분 할까요?</label><input id="ow" type="number" inputmode="numeric" min="1" max="180" required></div><div><label for="or">몇 분 쉴까요?</label><input id="or" type="number" inputmode="numeric" min="1" max="60" required></div></div><button class="go" type="submit">이 시간으로 하기</button></form></dialog>
+<dialog id="no" aria-labelledby="noh"><div class="hd"><h2 id="noh">하기 싫어</h2><button type="button" id="nox" aria-label="닫기">✕</button></div>
+  <div id="pick">
+    <button class="w3" type="button" id="lazy"><b>그냥 귀찮아</b><span>5분 응급처방, 5분만 하고 그만해도 돼요</span></button>
+    <button class="w3" type="button" id="want"><b>다른 게 하고 싶어</b><span>끝내고 놀 시간을 걸어 둬요</span></button>
+    <button class="w3" type="button" id="skip"><b>오늘은 안 할래</b><span id="skn"></span></button>
+  </div>
+  <form class="ask" id="nof" hidden>
+    <label for="wt">지금 하고 싶은 건 뭐예요?</label><input id="wt" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="wch"></div>
+    <span class="q">끝내면 얼마나 할까요?</span><div class="ch" id="wmh"></div>
+    <button class="go" id="nog" type="submit"></button><button class="skip" type="button" id="prev">이전으로</button>
+  </form>
+</dialog>
+<dialog id="cnt" aria-label="마음 가다듬기"><p id="cq">딴거 생각하지 말고<br>이것만 하자</p><div id="cn" role="timer"></div><p id="cw"></p><button id="cx" type="button">취소</button></dialog>
+<dialog id="use" aria-labelledby="ush"><form class="ask" id="usf"><div class="hd"><h2 id="ush">모은 시간</h2><button type="button" id="usx" aria-label="닫기">✕</button></div>
+  <label for="ut">뭐 하면서 쓸까요?</label><input id="ut" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="uch"></div>
+  <span class="q">얼마나 쓸까요?</span><div class="ch" id="umh"></div><button class="go" id="usg" type="submit"></button>
+</form></dialog>
+<div id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>`;
+
+  const storageKey = () =>
+    connected() ? "sonseo.now.live.v1" : "sonseo.now.demo.v1";
+
+  function readLocal(key, fallback) {
+    try {
+      const raw = storage?.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  function writeLocal(key, val) {
+    try {
+      storage?.setItem(key, JSON.stringify(val));
+    } catch {}
+  }
+
+  let serverAvailable = true;
+  let serverVersion = 0;
+  let serverBank = 0;
+  let serverPostponed = 0;
+  let serverDoneToday = 0;
+  let readSeq = 0;
+  let stateWriteSeq = 0;
+  let flushing = false;
+  let flushTimer = null;
+  let weatherText = getWeather() || "";
+  let currentKey = "";
+  let currentView = null;
+  let afterKey = "";
+  let plantKey = "";
+  let awayAt = 0;
+  let countdownTimer = null;
+  let toastTimer = null;
+  let toastUndo = null;
+  let wantMin = 30;
+  let useMin = 30;
+  let pass = [];
+  let audioCtx = null;
+
+  const defaultLocal = () => ({
+    plan: { ...DEFAULT_PLAN },
+    wants: [],
+    rewards: {},
+    timer: {
+      run: null,
+      rem: null,
+      aft: null,
+      play: null,
+      won: null,
+      peek: false,
+      last: null,
+      ms: {},
+      steps: {},
+    },
+    outbox: [],
+    demoBank: 0,
+    demoPostponed: 0,
+    demoDone: 0,
+    demoDay: todayKst(nowFn()),
+  });
+
+  let L = loadLocalState();
+
+  function loadLocalState() {
+    const raw = readLocal(storageKey(), null);
+    const base = defaultLocal();
+    if (!raw || typeof raw !== "object") return base;
+    const today = todayKst(nowFn());
+    const merged = {
+      ...base,
+      ...raw,
+      plan: raw.plan && typeof raw.plan === "object" ? raw.plan : base.plan,
+      wants: Array.isArray(raw.wants) ? raw.wants : [],
+      rewards: raw.rewards && typeof raw.rewards === "object" ? raw.rewards : {},
+      timer: raw.timer && typeof raw.timer === "object" ? { ...base.timer, ...raw.timer } : base.timer,
+      outbox: Array.isArray(raw.outbox) ? raw.outbox : [],
+    };
+    if (!connected() && merged.demoDay !== today) {
+      merged.demoDay = today;
+      merged.demoPostponed = 0;
+      merged.demoDone = 0;
+    }
+    return merged;
+  }
+
+  function persistLocal() {
+    writeLocal(storageKey(), L);
+  }
+
+  function say(text, undoFn = null, hold = false) {
+    toastUndo = undoFn;
+    const el = $o("toast");
+    el.firstChild.textContent = text;
+    el.lastChild.hidden = !undoFn;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    if (!hold) toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
+  }
+  $o("toast").lastChild.onclick = () => {
+    const fn = toastUndo;
+    $o("toast").hidden = true;
+    fn?.();
+  };
+
+  function buzz(pattern = 8) {
+    try {
+      navigator.vibrate?.(pattern);
+    } catch {}
+  }
+
+  function readyAudio() {
+    try {
+      if (typeof AudioContext !== "undefined") {
+        audioCtx = audioCtx || new AudioContext();
+        audioCtx.resume?.();
+      }
+    } catch {}
+  }
+
+  function ringBell() {
+    buzz([200, 120, 200]);
+    try {
+      if (!audioCtx) return;
+      [659, 880].forEach((f, i) => {
+        const o = audioCtx.createOscillator();
+        const v = audioCtx.createGain();
+        const t = audioCtx.currentTime + i * 0.28;
+        o.frequency.value = f;
+        v.gain.setValueAtTime(0.0001, t);
+        v.gain.exponentialRampToValueAtTime(0.25, t + 0.03);
+        v.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+        o.connect(v).connect(audioCtx.destination);
+        o.start(t);
+        o.stop(t + 0.75);
+      });
+    } catch {}
+  }
+
+  function getBank() {
+    const today = todayKst(nowFn());
+    if (!connected()) return Math.max(0, L.demoBank || 0);
+    if (!serverAvailable) return 0;
+    const { bankDelta } = pendingDelta(L.outbox, today);
+    return Math.max(0, serverBank + bankDelta);
+  }
+
+  function getPostponedToday() {
+    const today = todayKst(nowFn());
+    if (!connected()) return Math.max(0, L.demoPostponed || 0);
+    if (!serverAvailable) return POSTPONE_LIMIT;
+    const { postponeDelta } = pendingDelta(L.outbox, today);
+    return Math.max(0, serverPostponed + postponeDelta);
+  }
+
+  function getPostponeLeft() {
+    if (connected() && !serverAvailable) return 0;
+    return Math.max(0, POSTPONE_LIMIT - getPostponedToday());
+  }
+
+  function getDoneToday() {
+    const today = todayKst(nowFn());
+    if (!connected()) return Math.max(0, L.demoDone || 0);
+    if (!serverAvailable) return 0;
+    const { doneDelta } = pendingDelta(L.outbox, today);
+    return Math.max(0, serverDoneToday + doneDelta);
+  }
+
+  function queueOutbox(entry) {
+    L.outbox.push(entry);
+    persistLocal();
+  }
+
+  function queueStateChange(keys) {
+    if (!connected()) return persistLocal();
+    const liveIds = liveTasks(tasks.getState().items).map((x) => x.id);
+    const pruned = pruneTimerMaps(L.timer.ms, L.timer.steps, liveIds, 20);
+    L.timer.ms = pruned.ms;
+    L.timer.steps = pruned.steps;
+    const changes = {};
+    for (const k of keys) {
+      if (k === "plan") changes.plan = { w: L.plan.w, r: L.plan.r };
+      if (k === "wants") changes.wants = [...L.wants].slice(0, 4);
+      if (k === "rewards") changes.rewards = { ...L.rewards };
+      if (k === "timer") {
+        const serialized = JSON.stringify(L.timer);
+        if (serialized.length <= 4096) changes.timer = JSON.parse(serialized);
+      }
+    }
+    if (!Object.keys(changes).length) return persistLocal();
+    L.outbox = L.outbox.filter((e) => e.type !== "state_merge");
+    L.outbox.push({ type: "state", id: uuid(), seq: ++stateWriteSeq, changes });
+    persistLocal();
+    flushOutbox();
+  }
+
+  async function sendSingleEvent(entry) {
+    const res = await api("/api/now/events", {
+      method: "POST",
+      timeoutMs: 15000,
+      body: JSON.stringify(entry.payload),
+    });
+    if (res?.ok && res.data?.ok) {
+      serverAvailable = true;
+      if (typeof res.data.bank_minutes === "number") serverBank = res.data.bank_minutes;
+      if (typeof res.data.postponed_today === "number") serverPostponed = res.data.postponed_today;
+      return { status: "ok", data: res.data };
+    }
+    const httpStatus = res?.status || 0;
+    if (httpStatus === 400 || httpStatus === 409) {
+      return { status: "reject", code: res?.data?.code || "INVALID_NOW_EVENT" };
+    }
+    if (httpStatus === 404 || httpStatus === 503 || httpStatus === 502) {
+      serverAvailable = false;
+    }
+    return { status: "retry" };
+  }
+
+  async function flushOutbox() {
+    if (!connected() || flushing || !L.outbox.length) return;
+    flushing = true;
+    clearTimeout(flushTimer);
+    try {
+      while (L.outbox.length) {
+        const head = L.outbox[0];
+        if (head.type === "event") {
+          if (head.undone) {
+            L.outbox.shift();
+            persistLocal();
+            continue;
+          }
+          if (head.afterEventId && L.outbox.some((e) => e.type === "event" && e.payload?.id === head.afterEventId)) {
+            break;
+          }
+          const r = await sendSingleEvent(head);
+          if (r.status === "ok") {
+            L.outbox.shift();
+            persistLocal();
+          } else if (r.status === "reject") {
+            L.outbox.shift();
+            persistLocal();
+            if (r.code === "POSTPONE_LIMIT") say("오늘은 3번 다 썼어요");
+            else if (r.code === "BANK_NOT_ENOUGH") say("모은 시간이 모자라요");
+            else say("기록을 저장하지 못했어요");
+            render();
+          } else {
+            break;
+          }
+        } else if (head.type === "undo") {
+          const res = await api(`/api/now/events/${encodeURIComponent(head.eventId)}/undo`, {
+            method: "POST",
+            timeoutMs: 15000,
+          });
+          if (res?.ok && res.data?.ok) {
+            if (typeof res.data.bank_minutes === "number") serverBank = res.data.bank_minutes;
+            if (typeof res.data.postponed_today === "number") serverPostponed = res.data.postponed_today;
+            L.outbox.shift();
+            persistLocal();
+          } else if (res?.status === 404 || res?.status === 400) {
+            L.outbox.shift();
+            persistLocal();
+          } else {
+            break;
+          }
+        } else if (head.type === "state") {
+          const res = await api("/api/now/state", {
+            method: "PATCH",
+            timeoutMs: 15000,
+            body: JSON.stringify(makeStatePatch(serverVersion, head.changes)),
+          });
+          if (res?.ok && res.data?.ok) {
+            serverAvailable = true;
+            serverVersion = Number(res.data.version) || serverVersion + 1;
+            L.outbox.shift();
+            persistLocal();
+          } else if (res?.status === 409 && res.data?.code === "VERSION_CONFLICT") {
+            serverVersion = Number(res.data.version) || serverVersion;
+            const st = res.data.state || {};
+            if (st.plan) L.plan = st.plan;
+            if (Array.isArray(st.wants)) L.wants = st.wants;
+            if (st.rewards && typeof st.rewards === "object") L.rewards = st.rewards;
+            if (st.timer && typeof st.timer === "object") L.timer = { ...defaultLocal().timer, ...st.timer };
+            L.outbox = L.outbox.filter((e) => e.type !== "state");
+            persistLocal();
+            say("다른 기기에서 바뀌어서 다시 불러왔어요");
+            render();
+            break;
+          } else if (res?.status === 400) {
+            L.outbox.shift();
+            persistLocal();
+            say("상태를 저장하지 못했어요");
+          } else {
+            if (res?.status === 404 || res?.status === 503) serverAvailable = false;
+            break;
+          }
+        } else {
+          L.outbox.shift();
+          persistLocal();
+        }
+      }
+    } finally {
+      flushing = false;
+      if (L.outbox.length && connected() && serverAvailable) {
+        flushTimer = setTimeout(() => flushOutbox(), 5000);
+      }
+    }
+  }
+
+  async function refreshFromServer() {
+    if (!connected()) {
+      serverAvailable = false;
+      L = loadLocalState();
+      render();
+      return;
+    }
+    await flushOutbox();
+    if (L.outbox.length) {
+      render();
+      return;
+    }
+    const seq = ++readSeq;
+    const writeSnap = stateWriteSeq;
+    const today = todayKst(nowFn());
+    let res;
+    try {
+      res = await api(`/api/now?from=${today}&to=${today}`, { timeoutMs: 15000 });
+    } catch {}
+    if (seq !== readSeq || writeSnap !== stateWriteSeq || L.outbox.length) return;
+    if (!res?.ok || !res.data?.ok) {
+      serverAvailable = false;
+      render();
+      return;
+    }
+    serverAvailable = true;
+    serverVersion = Number(res.data.version) || 0;
+    serverBank = Number(res.data.bank_minutes) || 0;
+    serverPostponed = Number(res.data.postponed_today) || 0;
+    const dayEntry = (res.data.days || []).find((d) => d.day === today);
+    serverDoneToday = Number(dayEntry?.done) || 0;
+    const st = res.data.state || {};
+    if (st.plan) L.plan = st.plan;
+    if (Array.isArray(st.wants)) L.wants = st.wants;
+    if (st.rewards && typeof st.rewards === "object") L.rewards = st.rewards;
+    if (st.timer && typeof st.timer === "object") {
+      L.timer = { ...defaultLocal().timer, ...st.timer };
+    }
+    persistLocal();
+    checkMissingRunningTask();
+    render();
+  }
+
+  function checkMissingRunningTask() {
+    const tState = tasks.getState();
+    if (!tState.initialLoaded || tState.blocked) return;
+    const live = liveTasks(tState.items);
+    if (L.timer.run && !live.some((x) => x.id === L.timer.run.id)) {
+      L.timer.run = null;
+      L.timer.peek = false;
+      persistLocal();
+      say("다른 기기에서 완료되거나 지워졌어요");
+    }
+    if (L.timer.aft && !live.some((x) => x.id === L.timer.aft.id)) {
+      L.timer.aft = null;
+      persistLocal();
+    }
+  }
+
+  function renderPlant(done, left) {
+    const info = plantText(done, left);
+    const key = `${done}/${info.total}`;
+    if (plantKey !== key) {
+      plantKey = key;
+      const sprite = PX.sprite(info.stage, info.full, 1);
+      paintCanvas($c("plc"), sprite);
+    }
+    $c("plt").textContent = info.title;
+    $c("pls").textContent = info.subtitle;
+    $c("pl").setAttribute("aria-label", `${info.title}, ${info.subtitle}`);
+  }
+
+  function holdRun() {
+    const R = L.timer.run;
+    if (!R) return;
+    const now = nowFn();
+    const left = R.end && !R.five ? R.end - now : 0;
+    L.timer.rem = left > 0 ? { id: R.id, ms: left, dur: R.dur, min: R.min } : null;
+    L.timer.ms[R.id] = (L.timer.ms[R.id] || 0) + Math.max(0, now - R.at);
+    L.timer.last = R.id;
+    L.timer.run = null;
+  }
+
+  function beginRun(id, min = 0) {
+    const rem = L.timer.rem?.id === id ? L.timer.rem : null;
+    const now = nowFn();
+    const dur = (min || L.plan.w) * 60_000;
+    L.timer.rem = null;
+    L.timer.peek = false;
+    L.timer.run = {
+      id,
+      at: now,
+      ...(min || rem?.min ? { min: min || rem.min } : {}),
+      ...(rem
+        ? { end: now + rem.ms, dur: rem.dur }
+        : dur
+          ? { end: now + dur, dur }
+          : {}),
+    };
+    $o("back").hidden = true;
+    $o("js").textContent = "";
+    queueStateChange(["timer"]);
+    render();
+    $o("foc").scrollTop = 0;
+    $o("fb").focus({ preventScroll: true });
+  }
+
+  function startFiveMin() {
+    onNavigateToday();
+    const tState = tasks.getState();
+    const view = pickCurrent({
+      items: tState.items,
+      chk: tState.chk,
+      pass,
+      last: L.timer.last,
+      runId: L.timer.run?.id || null,
+      stepsMap: L.timer.steps,
+      nowHHMM: nowKstHHMM(nowFn()),
+      today: todayKst(nowFn()),
+    });
+    if (!view.task) {
+      tasks.edit?.(null);
+      return;
+    }
+    readyAudio();
+    $o("cw").textContent = view.step ? view.step.t : view.task.t;
+    $o("cnt").showModal();
+    $o("cx").focus();
+    let k = 3;
+    const cn = $o("cn");
+    const step = () => {
+      if (!k) {
+        $o("cnt").close();
+        L.timer.aft = null;
+        L.timer.rem = null;
+        beginRun(view.task.id, 5);
+        L.timer.run.five = true;
+        L.timer.run.dur = 300_000;
+        L.timer.run.end = L.timer.run.at + 300_000;
+        queueStateChange(["timer"]);
+        render();
+        return;
+      }
+      cn.textContent = String(k--);
+      cn.classList.remove("go");
+      void cn.offsetWidth;
+      cn.classList.add("go");
+      buzz();
+      countdownTimer = setTimeout(step, 1000);
+    };
+    clearTimeout(countdownTimer);
+    step();
+  }
+
+  function openPlay(title, minutes) {
+    const now = nowFn();
+    const till = addMinutesHHMM(nowKstHHMM(now), minutes);
+    L.timer.play = { t: title, dur: minutes * 60_000, end: now + minutes * 60_000, till };
+    queueStateChange(["timer"]);
+  }
+
+  async function recordSpend(title, minutes, afterEventId = null) {
+    if (!connected()) {
+      L.demoBank = Math.max(0, (L.demoBank || 0) - minutes);
+      persistLocal();
+      return { ok: true };
+    }
+    const id = uuid();
+    const payload = buildSpendEvent({ id, title, minutes });
+    const entry = { type: "event", id, day: todayKst(nowFn()), payload, afterEventId };
+    queueOutbox(entry);
+    if (!afterEventId) {
+      flushOutbox();
+    }
+    return { ok: true, id };
+  }
+
+  async function postponeTask(task) {
+    if (!task) return;
+    if (connected() && !serverAvailable) {
+      return say("지금은 미루기 횟수를 확인할 수 없어요");
+    }
+    const tState = tasks.getState();
+    if (tState.blocked) {
+      return say("할 일 연결을 점검해 주세요");
+    }
+    if (getPostponeLeft() <= 0) {
+      return say("오늘은 3번 다 썼어요");
+    }
+    const today = todayKst(nowFn());
+    const tomorrow = addDays(today, 1);
+    const leftCount = Math.max(0, todayTopTasks(tState.items, today).filter((x) => x.id !== task.id).length);
+    const evId = uuid();
+    const payload = buildPostponeEvent({ id: evId, taskId: task.id, title: task.t, leftCount });
+
+    if (connected()) {
+      const r = await sendSingleEvent({ payload });
+      if (r.status === "reject") {
+        if (r.code === "POSTPONE_LIMIT") return say("오늘은 3번 다 썼어요");
+        return say("미루기를 저장하지 못했어요");
+      }
+      if (r.status === "retry") {
+        return say("연결을 확인한 뒤 다시 미뤄 주세요");
+      }
+    } else {
+      L.demoPostponed = (L.demoPostponed || 0) + 1;
+      persistLocal();
+    }
+
+    const moved = await tasks.setDueDate(task.id, tomorrow);
+    if (!moved.ok) {
+      if (connected()) {
+        queueOutbox({ type: "undo", id: uuid(), eventId: evId });
+        flushOutbox();
+      } else {
+        L.demoPostponed = Math.max(0, (L.demoPostponed || 0) - 1);
+        persistLocal();
+      }
+      say("날짜를 옮기지 못했어요");
+      render();
+      return;
+    }
+
+    pass.push(task.id);
+    L.timer.last = null;
+    L.timer.aft = null;
+    queueStateChange(["timer"]);
+    const msg =
+      task.dl && off(task.dl, today) <= 0
+        ? "내일로 옮김, 마감은 오늘"
+        : `내일로 옮겼어요. 오늘 ${getPostponeLeft()}번 남음`;
+    say(msg, async () => {
+      await tasks.setDueDate(task.id, moved.prevDate || "");
+      pass = pass.filter((p) => p !== task.id);
+      if (connected()) {
+        queueOutbox({ type: "undo", id: uuid(), eventId: evId });
+        flushOutbox();
+      } else {
+        L.demoPostponed = Math.max(0, (L.demoPostponed || 0) - 1);
+        persistLocal();
+      }
+      render();
+    });
+    render();
+  }
+
+  function addDays(ymd, days) {
+    const [y, m, d] = ymd.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  }
+
+  async function finishCurrent(isStep, targetTask, targetStep) {
+    if (!targetTask) return;
+    buzz();
+    $o("back").hidden = true;
+    $o("js").textContent = "";
+    const today = todayKst(nowFn());
+
+    if (isStep && targetStep) {
+      const res = await tasks.completeWithResult([targetStep.id]);
+      if (res.done.includes(targetStep.id)) {
+        L.timer.steps[targetTask.id] = (L.timer.steps[targetTask.id] || 0) + 1;
+        queueStateChange(["timer"]);
+      } else {
+        say("단계를 완료하지 못했어요");
+      }
+      render();
+      return;
+    }
+
+    const reward = L.rewards[targetTask.id] || DEFAULT_REWARD;
+    const savedReward = L.rewards[targetTask.id] ? { ...L.rewards[targetTask.id] } : null;
+    const countsToday = tasks.getState().items.some((x) => x.id === targetTask.id && off(x.d || x.dl || "", today) === 0 || x.dl === today);
+    const leftCount = Math.max(
+      0,
+      todayTopTasks(tasks.getState().items, today).filter((x) => x.id !== targetTask.id).length,
+    );
+
+    holdRun();
+    delete L.timer.ms[targetTask.id];
+    delete L.timer.steps[targetTask.id];
+    delete L.rewards[targetTask.id];
+    L.timer.last = null;
+    L.timer.rem = null;
+    const evId = uuid();
+    let wonRef = {
+      t: reward.t,
+      m: reward.m,
+      done: `${targetTask.t} 완료`,
+      evId,
+      taskId: targetTask.id,
+      savedReward,
+      spentEventId: null,
+      taskUndo: null,
+    };
+    L.timer.won = wonRef;
+    render();
+    $o("won").scrollTop = 0;
+    $o("wb").focus({ preventScroll: true });
+
+    const res = await tasks.completeWithResult([targetTask.id]);
+    wonRef.taskUndo = res.undo;
+    let confirmed = res.done.includes(targetTask.id);
+    if (!confirmed && res.uncertain) {
+      await tasks.load();
+      confirmed = !liveTasks(tasks.getState().items).some((x) => x.id === targetTask.id);
+    }
+
+    if (!confirmed) {
+      if (savedReward) L.rewards[targetTask.id] = savedReward;
+      if (L.timer.won?.evId === evId) L.timer.won = null;
+      if (L.timer.play && wonRef.spentEventId) {
+        L.timer.play = null;
+      }
+      queueStateChange(["rewards", "timer"]);
+      say("완료하지 못해서 되돌렸어요");
+      render();
+      return;
+    }
+
+    if (!connected()) {
+      L.demoBank = (L.demoBank || 0) + reward.m;
+      if (countsToday) L.demoDone = (L.demoDone || 0) + 1;
+      persistLocal();
+    } else {
+      const evPayload = buildDoneEvent({
+        id: evId,
+        taskId: targetTask.id,
+        title: targetTask.t,
+        minutes: reward.m,
+        countsToday,
+        leftCount,
+      });
+      queueOutbox({ type: "event", id: evId, day: today, payload: evPayload });
+      queueStateChange(["rewards", "timer"]);
+      flushOutbox();
+    }
+    render();
+  }
+
+  function undoWon() {
+    const w = L.timer.won;
+    if (!w) return;
+    w.taskUndo?.();
+    if (w.savedReward) L.rewards[w.taskId] = w.savedReward;
+    L.timer.won = null;
+    if (!connected()) {
+      L.demoBank = Math.max(0, (L.demoBank || 0) - w.m);
+      L.demoDone = Math.max(0, (L.demoDone || 0) - 1);
+      persistLocal();
+    } else {
+      const unsent = L.outbox.find((e) => e.type === "event" && e.id === w.evId);
+      if (unsent) {
+        unsent.undone = true;
+      } else {
+        queueOutbox({ type: "undo", id: uuid(), eventId: w.evId });
+      }
+      if (w.spentEventId) {
+        const unsentSpend = L.outbox.find((e) => e.type === "event" && e.id === w.spentEventId);
+        if (unsentSpend) unsentSpend.undone = true;
+        else queueOutbox({ type: "undo", id: uuid(), eventId: w.spentEventId });
+        L.timer.play = null;
+      }
+      queueStateChange(["rewards", "timer"]);
+      flushOutbox();
+    }
+    render();
+    $c("fin").focus({ preventScroll: true });
+  }
+
+  function onTasksComplete({ done, removedTopLevel }) {
+    const today = todayKst(nowFn());
+    const { totalMinutes, todayDoneDelta, entries } = computeRewardsForCompletion(
+      removedTopLevel,
+      L.rewards,
+      today,
+    );
+    if (!entries.length) return null;
+
+    const eventIds = [];
+    const savedRewards = [];
+    for (const entry of entries) {
+      const tid = entry.task.id;
+      if (L.rewards[tid]) {
+        savedRewards.push([tid, { ...L.rewards[tid] }]);
+        delete L.rewards[tid];
+      }
+      const evId = uuid();
+      eventIds.push({ evId, minutes: entry.reward.m, countsToday: entry.countsToday });
+      if (connected()) {
+        queueOutbox({
+          type: "event",
+          id: evId,
+          day: today,
+          payload: buildDoneEvent({
+            id: evId,
+            taskId: tid,
+            title: entry.task.t,
+            minutes: entry.reward.m,
+            countsToday: entry.countsToday,
+          }),
+        });
+      } else {
+        L.demoBank = (L.demoBank || 0) + entry.reward.m;
+        if (entry.countsToday) L.demoDone = (L.demoDone || 0) + 1;
+      }
+    }
+    if (connected()) {
+      queueStateChange(["rewards"]);
+      flushOutbox();
+    } else {
+      persistLocal();
+    }
+    render();
+
+    return {
+      text: `${hm(totalMinutes)}을 얻었어요`,
+      undo() {
+        for (const [tid, rw] of savedRewards) L.rewards[tid] = rw;
+        if (connected()) {
+          for (const ev of eventIds) {
+            const unsent = L.outbox.find((e) => e.type === "event" && e.id === ev.evId);
+            if (unsent) unsent.undone = true;
+            else queueOutbox({ type: "undo", id: uuid(), eventId: ev.evId });
+          }
+          queueStateChange(["rewards"]);
+          flushOutbox();
+        } else {
+          L.demoBank = Math.max(0, (L.demoBank || 0) - totalMinutes);
+          L.demoDone = Math.max(0, (L.demoDone || 0) - todayDoneDelta);
+          persistLocal();
+        }
+        render();
+      },
+    };
+  }
+
+  function noteReason(a) {
+    const tState = tasks.getState();
+    const x = liveTasks(tState.items).find((item) => item.id === a.id);
+    if (!x) return;
+    const text = [WHY[a.why], a.txt?.trim()].filter(Boolean).join(", ");
+    if (!text || a.noted) return;
+    a.noted = true;
+    if (connected()) {
+      const evId = uuid();
+      queueOutbox({
+        type: "event",
+        id: evId,
+        day: todayKst(nowFn()),
+        payload: buildReasonEvent({ id: evId, taskId: x.id, title: x.t, reason: text }),
+      });
+      flushOutbox();
+    }
+  }
+
+  function renderAfter() {
+    const a = L.timer.aft;
+    $o("aft").hidden = !a || Boolean(a.peek);
+    if (!a || a.peek) {
+      afterKey = "";
+      return;
+    }
+    const tState = tasks.getState();
+    const x = liveTasks(tState.items).find((item) => item.id === a.id);
+    if (!x) {
+      L.timer.aft = null;
+      return;
+    }
+    const view = pickCurrent({
+      items: tState.items,
+      chk: tState.chk,
+      runId: x.id,
+      stepsMap: L.timer.steps,
+      nowHHMM: nowKstHHMM(nowFn()),
+      today: todayKst(nowFn()),
+    });
+    const nm = esc(view.step ? view.step.t : x.t);
+    const hd = (t, b = "처음으로", i = "ah") =>
+      `<div class="nt"><button class="home" data-af="${i}" type="button">${b}</button><span id="at">${t}</span></div>`;
+    const rg = `<div class="rg" role="timer"><svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="106"/><circle id="aarc" cx="116" cy="116" r="106" pathLength="100" stroke-dasharray="100 200"/></svg><b id="al">0:00</b></div>`;
+    const left = getPostponeLeft();
+
+    $o("aft").dataset.s = a.step;
+    if (a.step === "ask") {
+      $o("ab").innerHTML =
+        hd(a.early ? "잠깐 멈춤" : `${a.did}분 끝`, a.early ? "하던 일로" : "처음으로", a.early ? "back" : "ah") +
+        (a.early && !a.run?.dur ? "" : rg) +
+        `<div class="aq"><p>${a.early ? "끝내기 전에 확인해요" : `${a.did}분 지났어요`}</p><h3 tabindex="-1">${nm}<br>다 했어요?</h3></div>` +
+        `<div class="ad"><p>시간이 더 필요하면</p><div>${[10, 20, 30].map((m) => `<button type="button" data-ad="${m}">+${m}분</button>`).join("")}</div></div>` +
+        `<button class="ab big" style="margin-top:20px" type="button" data-af="yes">${TROPHY_SVG}내가 해냄</button>` +
+        `<button class="ab gh" type="button" data-af="${a.early ? "back" : "why"}">${a.early ? "아직이에요, 이어서 하기" : "못했음"}</button>`;
+    } else if (a.step === "why") {
+      $o("ab").innerHTML =
+        (a.stop ? hd("잠깐 멈춤", "하던 일로", "back") : hd("못했음")) +
+        `<h3 tabindex="-1" style="margin:24px 0 8px">${a.stop ? "그만두기 전에,<br>뭐 때문이에요?" : "괜찮아요,<br>뭐 때문이었어요?"}</h3>` +
+        `<div role="radiogroup" aria-label="못한 이유">${WHY.map((w, i) => `<button type="button" class="pk" style="min-height:56px" role="radio" data-why="${i}" aria-checked="${a.why === i}"><i></i><span><b>${w}</b></span></button>`).join("")}</div>` +
+        `<input class="wi" id="ay" maxlength="80" autocomplete="off" placeholder="직접 적기" aria-label="이유 직접 적기" value="${esc(a.txt || "")}">` +
+        `<h4>이제 어떻게 할까요?</h4>` +
+        `<button class="ab pr" style="margin:0" type="button" data-af="how">계속하기</button>` +
+        `<button class="ab sb" type="button" data-af="late" ${left ? "" : "disabled"}>미루기<span>${left ? `내일로 옮겨요. 오늘 ${left}번 남음` : connected() && !serverAvailable ? "횟수를 확인할 수 없어요" : "오늘은 3번 다 썼어요"}</span></button>` +
+        (a.stop ? `<button class="ab qt" type="button" data-af="quit">그만하기</button>` : "");
+    } else if (a.step === "how") {
+      $o("ab").innerHTML =
+        hd("계속하기", "이전으로", "why") +
+        `<h3 tabindex="-1" style="margin-top:24px">어떻게 이어서 할까요?</h3>` +
+        `<h4 style="margin-bottom:0">바로 이어서 하기</h4><p style="margin:2px 0 0;color:var(--mute)">몇 분 더 할까요?</p>` +
+        `<div class="mn">${[10, 20, 30, 50].map((m) => `<button type="button" data-mn="${m}" aria-pressed="${a.min === m}">${m}분</button>`).join("")}</div>` +
+        `<input class="wi" id="am" type="number" inputmode="numeric" min="1" max="180" placeholder="직접 정하기" aria-label="몇 분 할지 직접 정하기" value="${[10, 20, 30, 50].includes(a.min) ? "" : a.min}">` +
+        `<button class="ab pr" style="margin-top:20px" type="button" data-af="go" id="ag">${a.min}분 시작</button>`;
+    }
+    const k = `${a.id}:${a.step}`;
+    if (k !== afterKey) {
+      afterKey = k;
+      $o("aft").scrollTop = 0;
+      $o("ab").querySelector("h3,.home")?.focus({ preventScroll: true });
+    }
+  }
+
+  function tick() {
+    const now = nowFn();
+    const R = L.timer.run;
+    if (R) {
+      const ms = timerRemainingMs(R, now);
+      if (R.end && !R.five && timerFinished(R, now)) {
+        const id = R.id;
+        const peek = L.timer.peek;
+        holdRun();
+        L.timer.peek = false;
+        L.timer.rem = null;
+        L.timer.aft = { id, peek, step: "ask", min: 30, did: Math.round((R.dur || 0) / 60_000) };
+        ringBell();
+        if ($o("tim").open) $o("tim").close();
+        queueStateChange(["timer"]);
+        render();
+        return;
+      }
+      const m = Math.floor((L.timer.ms[R.id] || 0) / 60_000 + Math.max(0, now - R.at) / 60_000);
+      const tLabel = m ? `${m}분째` : "방금 시작";
+      const over = Boolean(R.five && R.end && ms === 0);
+      if (over && !R.rung) {
+        R.rung = true;
+        ringBell();
+      }
+      $o("tmr").hidden = !R.end;
+      if (R.end) {
+        $o("left").textContent = mmss(ms);
+        $o("arc").style.strokeDashoffset = String(100 - (ms / (R.dur || 1)) * 100);
+        $o("arc").style.opacity = ms ? "1" : "0";
+      }
+      $o("pln").hidden = Boolean(R.five);
+      $o("plw").textContent = R.min ? `${R.min}분 하는 중` : L.plan.w ? planLabel(L.plan) : "시간 없이 하는 중";
+      $o("more").hidden = !over;
+      $o("fin2").hidden = !over;
+      $o("fd").hidden = over;
+      $o("jot").hidden = over && !$o("ji").value && ovRoot.activeElement !== $o("ji");
+      $o("f2t").textContent = currentView?.step ? "이 단계 해냄" : "내가 해냄";
+      $o("ft").textContent = `하는 중, ${tLabel}`;
+      $o("five").hidden = !R.five;
+      $o("five").textContent = over ? "5분 해냈어요. 여기서 그만해도 돼요." : "이 5분만 하면 돼요.";
+      if (L.timer.peek && !L.timer.won) {
+        $c("nh").textContent = "하는 중";
+        $c("why").textContent = !R.end ? tLabel : over ? "5분 해냈어요" : `${mmss(ms)} 남음`;
+        $c("fin").textContent = "하던 일로 돌아가기";
+        $c("other").hidden = true;
+        $c("hate").hidden = true;
+      }
+    }
+
+    const a = L.timer.aft;
+    if (a && !a.peek) {
+      const c = $o("aarc");
+      if (c && a.step === "ask" && a.early && a.run?.dur) {
+        c.style.strokeDashoffset = String(100 - (a.run.left / a.run.dur) * 100);
+        c.style.opacity = "1";
+        $o("al").textContent = mmss(a.run.left);
+      } else if (c) {
+        c.style.strokeDashoffset = "100";
+        c.style.opacity = "0";
+        $o("al").textContent = "0:00";
+      }
+    } else if (a?.peek && !L.timer.won) {
+      $c("nh").textContent = a.early ? "멈춤" : "시간 끝";
+      $c("why").textContent = "다 했는지 알려 주세요";
+      $c("fin").textContent = "보던 화면으로 돌아가기";
+      $c("other").hidden = true;
+      $c("hate").hidden = true;
+    }
+
+    const p = L.timer.play;
+    if (p?.end) {
+      const ms = Math.max(0, p.end - now);
+      $c("pt").textContent = mmss(ms);
+      $c("parc").style.strokeDashoffset = String(100 - (ms / (p.dur || 1)) * 100);
+      $c("parc").style.opacity = ms ? "1" : "0";
+      if (!ms) {
+        $c("sub").textContent = "노는 시간이 끝났어요.";
+        if (!p.rung) {
+          p.rung = true;
+          ringBell();
+        }
+      }
+    }
+  }
+
+  function render() {
+    const now = nowFn();
+    const today = todayKst(now);
+    const nowHHMM = nowKstHHMM(now);
+    const tState = tasks.getState();
+
+    $c("nd").textContent = formatHeaderDate(today, weatherText);
+
+    const unavailableTasks = tState.liveMode && (!tState.initialLoaded || tState.blocked);
+    const view = pickCurrent({
+      items: tState.items,
+      chk: tState.chk,
+      pass,
+      last: L.timer.last,
+      runId: L.timer.run?.id || null,
+      stepsMap: L.timer.steps,
+      nowHHMM,
+      today,
+    });
+    pass = view.pass;
+    currentView = view;
+
+    const todayLeft = todayTopTasks(tState.items, today).length;
+    const todayDone = getDoneToday();
+    renderPlant(todayDone, todayLeft);
+
+    const x = view.task;
+    const step = view.step;
+    const later = view.later;
+    const didMin = x && L.timer.ms[x.id] ? Math.floor(L.timer.ms[x.id] / 60_000) : -1;
+
+    if (unavailableTasks) {
+      $c("nh").textContent = "오늘";
+      $c("why").textContent = "";
+      $c("big").textContent = !tState.initialLoaded
+        ? "할 일을 불러오고 있어요"
+        : "할 일 연결을 점검해 주세요";
+      $c("big").className = "long";
+      $c("big").disabled = true;
+      $c("sub").textContent = tState.initialLoaded
+        ? "마지막 목록으로 대기 중이에요. 연결이 돌아오면 다시 불러올게요."
+        : "잠시만 기다려 주세요.";
+      $c("g1").innerHTML = "";
+      $c("fin").textContent = "다시 불러오기";
+      $c("other").hidden = true;
+      $c("hate").hidden = true;
+    } else {
+      $c("nh").textContent = !x ? "오늘" : later ? "다음" : "지금";
+      const big = !x ? "오늘 할 일을 다 했어요" : step ? step.t : x.t;
+      const whyParts = !x
+        ? []
+        : step
+          ? [
+              later ? `${x.time}부터` : "",
+              x.t,
+              `${view.totalSteps}단계 중 ${view.doneSteps + 1}단계`,
+            ].filter(Boolean)
+          : [
+              x.time ? (later ? `${x.time}부터` : x.time) : "",
+              x.rank ? `${x.rank}순위` : "",
+              dueText(x, today),
+            ].filter(Boolean);
+      if (didMin > 0) whyParts.push(`${didMin}분 했어요`);
+      $c("why").textContent = whyParts.join(", ");
+      $c("big").textContent = big;
+      $c("big").className = big.length > 18 ? "long" : "";
+      $c("big").disabled = !x;
+      $c("big").setAttribute("aria-label", x ? `${big}, 열어서 수정` : big);
+      $c("sub").textContent = !x
+        ? todayLeft
+          ? "체크한 할 일은 PUSH를 눌러야 완료돼요."
+          : "쉬어도 되고, 더 하고 싶으면 추가해도 돼요."
+        : step
+          ? ""
+          : view.totalSteps && !view.remainingSteps
+            ? "단계를 모두 끝냈어요. 완료를 누르면 마무리돼요."
+            : stripHttpUrls(x.m || "");
+      const rw = x ? L.rewards[x.id] : null;
+      $c("g1").innerHTML =
+        x && rw
+          ? `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>`
+          : "";
+      if (x && $c("g1").innerHTML) $c("sub").textContent = "";
+      $c("fin").textContent = !x ? "할 일 추가" : didMin >= 0 ? "이어서 하기" : "실행하기";
+      $c("other").hidden = view.queue.length < 2;
+      $c("hate").hidden = !x || Boolean(L.timer.run);
+    }
+
+    const bank = getBank();
+    const showBank = bank > 0 && (!connected() || serverAvailable);
+    $c("bank").hidden = !showBank;
+    $c("bank").textContent = `모은 시간 ${hm(bank)}`;
+
+    const p = L.timer.play;
+    $c("pr").hidden = !p;
+    if (p) {
+      $c("nh").textContent = "노는 시간";
+      $c("why").textContent = `${p.till}까지`;
+      $c("big").textContent = p.t;
+      $c("big").className = p.t.length > 18 ? "long" : "";
+      $c("big").disabled = true;
+      $c("sub").textContent = "마음 편히 놀아요. 해내고 얻은 시간이에요.";
+      $c("g1").innerHTML = "";
+      $c("fin").textContent = "다 놀았어요";
+      $c("other").hidden = true;
+      $c("hate").hidden = true;
+    }
+
+    const key = view.key || "none";
+    if (currentKey && currentKey !== key) {
+      const card = $c("now");
+      card.classList.remove("in");
+      void card.offsetWidth;
+      card.classList.add("in");
+    }
+    currentKey = key;
+
+    // Focus overlay
+    const showFoc = Boolean(L.timer.run && x && !L.timer.peek);
+    $o("foc").hidden = !showFoc;
+    if (showFoc) {
+      $o("fw").textContent = step
+        ? `${x.t}, ${view.totalSteps}단계 중 ${view.doneSteps + 1}단계`
+        : view.totalSteps
+          ? "단계를 모두 끝냈어요"
+          : "";
+      const fb = step ? step.t : x.t;
+      $o("fb").textContent = fb;
+      $o("fb").className = fb.length > 18 ? "long" : "";
+      const rw = L.rewards[x.id] || DEFAULT_REWARD;
+      $o("g2").innerHTML = `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>`;
+      $o("fm").textContent = stripHttpUrls(x.m || "");
+      $o("fl").innerHTML = safeHttpUrls(x.m || "")
+        .map(
+          (u) =>
+            `<a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">${esc(u.host)} 열기</a>`,
+        )
+        .join("");
+      $o("fd").textContent = step && view.remainingSteps > 1 ? "완료하고 다음 단계" : "완료";
+    }
+
+    // Won overlay
+    const w = L.timer.won;
+    $o("won").hidden = !w;
+    if (w) {
+      $o("wa").textContent = w.done;
+      $o("wb").textContent = `${w.t} ${hm(w.m)} 확보!`;
+      const b = getBank();
+      $o("wc").textContent = b > w.m ? `모은 시간은 모두 ${hm(b)}` : "";
+    }
+
+    renderAfter();
+    const anyOverlay =
+      showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek);
+    lockBackground(anyOverlay);
+    tick();
+  }
+
+  // Event wiring
+  $c("fin").onclick = () => {
+    buzz();
+    readyAudio();
+    const tState = tasks.getState();
+    if (tState.liveMode && (!tState.initialLoaded || tState.blocked)) {
+      tasks.load();
+      return;
+    }
+    if (L.timer.aft) {
+      L.timer.aft.peek = false;
+      queueStateChange(["timer"]);
+      render();
+      return;
+    }
+    if (L.timer.play) {
+      L.timer.play = null;
+      queueStateChange(["timer"]);
+      render();
+      return;
+    }
+    if (L.timer.run && L.timer.peek) {
+      L.timer.peek = false;
+      queueStateChange(["timer"]);
+      render();
+      $o("fb").focus({ preventScroll: true });
+      return;
+    }
+    L.timer.peek = false;
+    if (!currentView?.task) {
+      tasks.edit?.(null);
+      return;
+    }
+    beginRun(currentView.task.id);
+  };
+
+  $c("other").onclick = () => {
+    if (!currentView?.task) return;
+    pass.push(currentView.task.id);
+    L.timer.last = null;
+    render();
+  };
+
+  $c("big").onclick = () => {
+    if (currentView?.task) tasks.edit?.(currentView.task.id);
+  };
+
+  $o("h1").onclick = () => {
+    L.timer.peek = true;
+    queueStateChange(["timer"]);
+    render();
+    scrollTo(0, 0);
+    $c("fin").focus({ preventScroll: true });
+  };
+
+  $o("h2").onclick = () => {
+    L.timer.won = null;
+    queueStateChange(["timer"]);
+    render();
+    scrollTo(0, 0);
+    $c("fin").focus({ preventScroll: true });
+  };
+
+  $o("wk").onclick = () => {
+    L.timer.won = null;
+    queueStateChange(["timer"]);
+    render();
+    say("모은 시간에 넣었어요");
+  };
+
+  $o("wy").onclick = () => {
+    const w = L.timer.won;
+    if (!w) return;
+    L.timer.won = null;
+    openPlay(w.t, w.m);
+    if (!connected()) {
+      L.demoBank = Math.max(0, (L.demoBank || 0) - w.m);
+      persistLocal();
+    } else {
+      const spendId = uuid();
+      w.spentEventId = spendId;
+      queueOutbox({
+        type: "event",
+        id: spendId,
+        day: todayKst(nowFn()),
+        afterEventId: w.evId,
+        payload: buildSpendEvent({ id: spendId, title: w.t, minutes: w.m }),
+      });
+      flushOutbox();
+    }
+    render();
+  };
+
+  $o("wu").onclick = undoWon;
+
+  $o("fd").onclick = () => {
+    if (!currentView?.task) return;
+    if (currentView.step) {
+      finishCurrent(true, currentView.task, currentView.step);
+      return;
+    }
+    const R = L.timer.run;
+    const left = R?.end ? Math.max(1000, R.end - nowFn()) : 0;
+    holdRun();
+    L.timer.rem = null;
+    L.timer.aft = {
+      id: R.id,
+      step: "ask",
+      early: true,
+      min: 30,
+      did: 0,
+      run: { left, dur: R.dur, five: R.five, min: R.min },
+    };
+    queueStateChange(["timer"]);
+    render();
+  };
+
+  $o("fin2").onclick = () => {
+    if (!currentView?.task) return;
+    finishCurrent(Boolean(currentView.step), currentView.task, currentView.step);
+  };
+
+  $o("more").onclick = () => {
+    if (!L.timer.run) return;
+    readyAudio();
+    L.timer.run.end = nowFn() + 300_000;
+    L.timer.run.dur = 300_000;
+    L.timer.run.rung = false;
+    queueStateChange(["timer"]);
+    tick();
+    $o("fs").focus({ preventScroll: true });
+  };
+
+  $o("fs").onclick = () => {
+    if (!L.timer.run) return;
+    const R = L.timer.run;
+    const left = R.end ? Math.max(0, R.end - nowFn()) : 0;
+    holdRun();
+    L.timer.rem = null;
+    L.timer.aft = {
+      id: R.id,
+      step: "why",
+      stop: true,
+      min: 30,
+      run: { left, dur: R.dur, five: R.five, min: R.min },
+    };
+    queueStateChange(["timer"]);
+    render();
+  };
+
+  $o("jot").onsubmit = async (e) => {
+    e.preventDefault();
+    const title = $o("ji").value.trim();
+    if (!title) return;
+    $o("ji").value = "";
+    $o("ji").blur();
+    const res = await tasks.addNoDate(title);
+    $o("js").textContent = res.ok
+      ? "날짜 없음에 넣었어요. 하던 일로 돌아가요."
+      : "할 일로 넣지 못했어요.";
+  };
+
+  $o("jw").onclick = async () => {
+    const text = $o("ji").value.trim();
+    if (!text) return $o("ji").focus();
+    $o("ji").value = "";
+    $o("ji").blur();
+    if (!connected()) {
+      $o("js").textContent = "아이디어에 적어 뒀어요. 하던 일로 돌아가요.";
+      return;
+    }
+    const res = await api("/api/memos", {
+      method: "POST",
+      timeoutMs: 15000,
+      headers: { "Idempotency-Key": uuid() },
+      body: JSON.stringify({ kind: "idea", content: text }),
+    });
+    $o("js").textContent = res?.ok
+      ? "아이디어에 적어 뒀어요. 하던 일로 돌아가요."
+      : "아이디어를 저장하지 못했어요.";
+  };
+
+  // Plan picker dialog
+  $o("plb").onclick = () => {
+    const k = PLANS.findIndex((p) => p[0] === L.plan.w && p[1] === L.plan.r);
+    $o("tl").innerHTML =
+      PLANS.map(
+        ([w, r, note], i) =>
+          `<button type="button" class="pk" role="radio" data-pl="${i}" aria-checked="${i === k}"><i></i><span><b>${planLabel({ w, r })}</b>${note ? `<span>${note}</span>` : ""}</span></button>`,
+      ).join("") +
+      `<button type="button" class="pk" role="radio" data-pl="own" aria-checked="${k < 0}"><i></i><span><b>직접 정하기</b>${k < 0 ? `<span>${planLabel(L.plan)}</span>` : ""}</span></button>`;
+    $o("own").hidden = true;
+    $o("tim").showModal();
+  };
+  $o("timx").onclick = () => $o("tim").close();
+  const applyPlan = (w, r) => {
+    L.plan = { w, r };
+    L.timer.rem = null;
+    const now = nowFn();
+    if (L.timer.run) {
+      L.timer.ms[L.timer.run.id] = (L.timer.ms[L.timer.run.id] || 0) + Math.max(0, now - L.timer.run.at);
+      L.timer.run = {
+        id: L.timer.run.id,
+        at: now,
+        ...(w ? { end: now + w * 60_000, dur: w * 60_000 } : {}),
+      };
+    }
+    $o("tim").close();
+    queueStateChange(["plan", "timer"]);
+    render();
+  };
+  $o("tl").onclick = (e) => {
+    const b = e.target.closest("[data-pl]");
+    if (!b) return;
+    if (b.dataset.pl !== "own") {
+      const p = PLANS[Number(b.dataset.pl)];
+      return applyPlan(p[0], p[1]);
+    }
+    $o("tl").querySelectorAll(".pk").forEach((q) => q.setAttribute("aria-checked", String(q === b)));
+    $o("own").hidden = false;
+    $o("ow").value = String(L.plan.w || 25);
+    $o("or").value = String(L.plan.r || 5);
+    $o("ow").focus();
+  };
+  $o("own").onsubmit = (e) => {
+    e.preventDefault();
+    applyPlan(
+      Math.min(180, Math.max(1, Math.round(Number($o("ow").value) || 25))),
+      Math.min(60, Math.max(1, Math.round(Number($o("or").value) || 5))),
+    );
+  };
+
+  // After timer clicks
+  $o("ab").oninput = (e) => {
+    const a = L.timer.aft;
+    if (!a) return;
+    if (e.target.id === "ay") a.txt = e.target.value;
+    if (e.target.id === "am") {
+      const v = Math.round(Number(e.target.value));
+      if (v > 0) {
+        a.min = Math.min(180, v);
+        $o("ag").textContent = `${a.min}분 시작`;
+        $o("ab").querySelectorAll("[data-mn]").forEach((b) =>
+          b.setAttribute("aria-pressed", String(Number(b.dataset.mn) === a.min)),
+        );
+      }
+    }
+  };
+
+  $o("ab").onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b || !L.timer.aft) return;
+    const a = L.timer.aft;
+    const d = b.dataset;
+    if (d.why !== undefined) {
+      a.why = a.why === Number(d.why) ? null : Number(d.why);
+      renderAfter();
+      $o("ab").querySelector(`[data-why="${d.why}"]`)?.focus();
+      return;
+    }
+    if (d.mn !== undefined) {
+      a.min = Number(d.mn);
+      renderAfter();
+      $o("ab").querySelector(`[data-mn="${d.mn}"]`)?.focus();
+      return;
+    }
+    const resume = (addMin = 0) => {
+      const R = a.run || {};
+      const now = nowFn();
+      const addMs = addMin * 60_000;
+      const left = (R.left || 0) + addMs;
+      L.timer.aft = null;
+      L.timer.rem = null;
+      beginRun(a.id);
+      L.timer.run = {
+        id: a.id,
+        at: now,
+        ...(R.five && !addMin ? { five: true } : {}),
+        ...(R.min ? { min: R.min } : {}),
+        ...(left ? { end: now + left, dur: (R.dur || 0) + addMs } : {}),
+      };
+      if (addMin && !R.dur) L.timer.run.min = addMin;
+      queueStateChange(["timer"]);
+      render();
+    };
+    if (d.ad !== undefined) {
+      readyAudio();
+      if (a.early) return resume(Number(d.ad));
+      L.timer.aft = null;
+      L.timer.rem = null;
+      return beginRun(a.id, Number(d.ad));
+    }
+    if (d.af === "back") return resume();
+    if (d.af === "quit") {
+      noteReason(a);
+      const R = a.run || {};
+      L.timer.aft = null;
+      L.timer.last = a.id;
+      L.timer.rem = !R.five && R.left > 0 ? { id: a.id, ms: R.left, dur: R.dur, min: R.min } : null;
+      queueStateChange(["timer"]);
+      render();
+      scrollTo(0, 0);
+      $c("fin").focus({ preventScroll: true });
+      return;
+    }
+    if (d.af === "ah") {
+      a.peek = true;
+      queueStateChange(["timer"]);
+      render();
+      scrollTo(0, 0);
+      $c("fin").focus({ preventScroll: true });
+      return;
+    }
+    if (d.af === "yes") {
+      const target = liveTasks(tasks.getState().items).find((item) => item.id === a.id);
+      L.timer.aft = null;
+      L.timer.peek = false;
+      finishCurrent(false, target, null);
+      return;
+    }
+    if (d.af === "why") {
+      a.step = "why";
+      renderAfter();
+      return;
+    }
+    if (d.af === "how") {
+      noteReason(a);
+      a.step = "how";
+      renderAfter();
+      return;
+    }
+    if (d.af === "late") {
+      noteReason(a);
+      const target = liveTasks(tasks.getState().items).find((item) => item.id === a.id);
+      postponeTask(target);
+      return;
+    }
+    if (d.af === "go") {
+      readyAudio();
+      L.timer.aft = null;
+      L.timer.rem = null;
+      beginRun(a.id, a.min);
+    }
+  };
+
+  // Hate dialog
+  const optBtn = (k, v, label, on) =>
+    `<button type="button" data-${k}="${esc(v)}" aria-pressed="${on}">${esc(label)}</button>`;
+
+  function renderNoForm() {
+    const t = tidy($o("wt").value);
+    $o("wch").innerHTML = L.wants.map((w) => optBtn("pick", w, w, w === t)).join("");
+    $o("wmh").innerHTML = [15, 30, 60].map((m) => optBtn("len", m, hm(m), m === wantMin)).join("");
+    $o("nog").textContent = t ? `${t} ${hm(wantMin)} 걸고 실행하기` : "실행하기";
+    $o("nog").disabled = !t;
+  }
+  function renderUseForm() {
+    const bank = getBank();
+    const t = tidy($o("ut").value);
+    $o("uch").innerHTML = L.wants.map((w) => optBtn("pick", w, w, w === t)).join("");
+    const choices = [...new Set([15, 30, 60, bank])].filter((m) => m > 0 && m <= bank).sort((a, b) => a - b);
+    if (choices.length && !choices.includes(useMin)) useMin = choices[0];
+    $o("umh").innerHTML = choices.map((m) => optBtn("len", m, hm(m), m === useMin)).join("");
+    $o("usg").textContent = t && bank > 0 ? `${t} ${hm(useMin)} 쓰기` : "쓰기";
+    $o("usg").disabled = !t || bank <= 0;
+  }
+
+  $c("hate").onclick = () => {
+    const x = currentView?.task;
+    if (!x) return;
+    const left = getPostponeLeft();
+    $o("skip").disabled = !left;
+    $o("skn").textContent = left
+      ? `내일로 옮겨요. 오늘 ${left}번 남음`
+      : connected() && !serverAvailable
+        ? "횟수를 확인할 수 없어요"
+        : "오늘은 3번 다 썼어요";
+    const rw = L.rewards[x.id];
+    $o("wt").value = rw?.t || "";
+    wantMin = rw?.m || 30;
+    renderNoForm();
+    $o("pick").hidden = false;
+    $o("nof").hidden = true;
+    $o("no").showModal();
+    $o("lazy").focus();
+  };
+  $o("nox").onclick = () => $o("no").close();
+  $o("want").onclick = () => {
+    $o("pick").hidden = true;
+    $o("nof").hidden = false;
+    $o("wt").focus();
+  };
+  $o("prev").onclick = () => {
+    $o("nof").hidden = true;
+    $o("pick").hidden = false;
+    $o("want").focus();
+  };
+  $o("lazy").onclick = () => {
+    $o("no").close();
+    startFiveMin();
+  };
+  $o("skip").onclick = () => {
+    $o("no").close();
+    postponeTask(currentView?.task);
+  };
+  $o("wt").oninput = renderNoForm;
+  $o("no").onclick = (e) => {
+    const b = e.target.closest("[data-pick],[data-len]");
+    if (!b) return;
+    if (b.dataset.pick) $o("wt").value = b.dataset.pick;
+    else wantMin = Number(b.dataset.len);
+    renderNoForm();
+  };
+  $o("nof").onsubmit = (e) => {
+    e.preventDefault();
+    const x = currentView?.task;
+    if (!x) return;
+    const t = tidy($o("wt").value);
+    if (t) {
+      L.rewards[x.id] = { t: t.slice(0, 40), m: wantMin };
+      L.wants = learnWant(L.wants, t.slice(0, 40));
+      queueStateChange(["rewards", "wants"]);
+    }
+    $o("no").close();
+    beginRun(x.id);
+  };
+
+  // Use bank dialog
+  $c("bank").onclick = () => {
+    const bank = getBank();
+    if (bank <= 0) return;
+    $o("ut").value = L.wants[0] || "";
+    useMin = Math.min(30, bank);
+    renderUseForm();
+    $o("use").showModal();
+  };
+  $o("usx").onclick = () => $o("use").close();
+  $o("ut").oninput = renderUseForm;
+  $o("use").onclick = (e) => {
+    const b = e.target.closest("[data-pick],[data-len]");
+    if (!b) return;
+    if (b.dataset.pick) $o("ut").value = b.dataset.pick;
+    else useMin = Number(b.dataset.len);
+    renderUseForm();
+  };
+  $o("usf").onsubmit = async (e) => {
+    e.preventDefault();
+    const t = tidy($o("ut").value);
+    if (!t || useMin > getBank()) return;
+    L.wants = learnWant(L.wants, t.slice(0, 40));
+    openPlay(t.slice(0, 40), useMin);
+    await recordSpend(t.slice(0, 40), useMin);
+    queueStateChange(["wants", "timer"]);
+    $o("use").close();
+    render();
+  };
+
+  $o("cx").onclick = () => $o("cnt").close();
+  $o("cnt").onclose = () => clearTimeout(countdownTimer);
+
+  // Timers & lifecycle
+  const interval = setInterval(() => {
+    tick();
+  }, 500);
+  const minuteInterval = setInterval(() => {
+    render();
+  }, 60_000);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      awayAt = nowFn();
+      return;
+    }
+    if (awayAt && nowFn() - awayAt > 5000 && L.timer.run) {
+      $o("back").hidden = false;
+    }
+    refreshFromServer();
+  });
+
+  window.addEventListener?.("online", () => {
+    refreshFromServer();
+  });
+
+  tasks.subscribe(() => {
+    checkMissingRunningTask();
+    render();
+  });
+
+  render();
+  if (connected()) refreshFromServer();
+
+  return {
+    refresh: refreshFromServer,
+    startFiveMin,
+    onTasksComplete,
+    setWeather(w) {
+      weatherText = w || "";
+      render();
+    },
+    destroy() {
+      clearInterval(interval);
+      clearInterval(minuteInterval);
+      clearTimeout(countdownTimer);
+      clearTimeout(toastTimer);
+      clearTimeout(flushTimer);
+    },
+  };
+}

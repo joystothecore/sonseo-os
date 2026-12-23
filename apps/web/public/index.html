@@ -41,7 +41,7 @@
           </button>
           <button class="side-nav-btn" data-tab="recovery" type="button">
             <img src="/assets/icons/px-restart.svg" width="18" height="18" alt="" class="px-icon" />
-            <span>재시작 · 5분 회복</span>
+            <span>재시작</span>
           </button>
           <button class="side-nav-btn" data-tab="memory" type="button">
             <img src="/assets/icons/px-memory.svg" width="18" height="18" alt="" class="px-icon" />
@@ -90,6 +90,7 @@
       <main class="main-view" id="mainView">
         <!-- TAB 1: 오늘 -->
         <section id="tab-today" class="tab-panel active" aria-label="오늘">
+          <section id="nowFocusCard" data-no-swipe="true" aria-label="지금 할 일"></section>
           <article id="heroBanner" class="hero-card weather-clear">
             <div class="hero-top">
               <div class="hero-title-wrap">
@@ -583,21 +584,9 @@
             <p id="recoveryReward" class="body-muted"></p>
           </article>
 
-          <details class="card optional-timer-details">
-            <summary>⏱ 선택형 보조 도구: 5분 타이머 (필요할 때만 열기 · 건너뛰기 가능)</summary>
-            <div class="timer-card" style="padding:10px 0 0;border:none;background:transparent;">
-              <div class="timer-display" id="timerDisplay">05:00</div>
-              <button id="btnStartTimer" class="btn primary full-width" type="button">▶ 05:00 가볍게 시작하기</button>
-              <button id="btnQuickTestTimer" class="btn ghost full-width" type="button">3초 빠른 테스트</button>
-            </div>
-            <div class="checkin-card" style="padding:10px 0 0;border:none;background:transparent;">
-              <p class="checkin-q">방금 정한 첫 단계, 해보셨나요?</p>
-              <div class="btn-row">
-                <button id="btnInlineDone" class="btn secondary" type="button">했어요! ✓</button>
-                <button id="btnInlineSkip" class="btn outline" type="button">안 했어요 (이유 기록)</button>
-              </div>
-            </div>
-          </details>
+          <article class="card">
+            <button id="btnStartNowFive" class="btn primary full-width" type="button">지금 할 일 5분만 하기</button>
+          </article>
 
           <article class="card">
             <div class="card-head">
@@ -919,8 +908,7 @@
         <div class="micro-label accent-rose-text">RECOVERY · REWARD MOTIVATION</div>
         <p id="dockRecoveryHint" class="dock-reward-text">5분 첫 행동만 시작하면 가벼운 보상!</p>
         <div class="dock-timer-row">
-          <span id="dockTimerDisplay" class="dock-timer-num">05:00</span>
-          <button id="dockBtnStartTimer" class="btn primary sm" type="button">▶ 05:00 시작하기</button>
+          <button id="dockBtnStartNowFive" class="btn primary sm full-width" type="button">지금 할 일 5분만 하기</button>
         </div>
       </div>
     </aside>
@@ -1123,6 +1111,7 @@
     </div>
   </dialog>
 
+  <div id="nowOverlays"></div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script type="module" src="/app.js"></script>
 </body>
