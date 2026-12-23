@@ -24,7 +24,7 @@ function fixture() {
         return Response.json(q.has("pageToken") ? { items: items.slice(100), nextPageToken: failures.loop } :
           { items: items.slice(0, 100), nextPageToken: failures.loop || (items.length > 100 ? "more" : undefined) });
       }
-      writes.push({ id, body, move, headers: init.headers });
+      writes.push({ id, body, method: init.method, move, headers: init.headers });
       if (!list) {
         const created = { id: "l" + lists.length, title: body.title };
         lists.push(created);
@@ -42,7 +42,18 @@ function fixture() {
       if (id) {
         if (init.headers["If-Match"] && init.headers["If-Match"] !== item.etag) return new Response(null, { status: 412 });
         if (item.parent && body.status === "completed") task.etag = "v2";
-        return Response.json(Object.assign(item, body));
+        const next = { ...body };
+        if (init.method === "PUT") {
+          for (const key of ["notes", "due", "title", "status"]) if (!(key in next)) delete item[key];
+          if (failures.ignoreDeadline) delete next.deadline;
+          if (next.deadline && !Object.keys(next.deadline).length) {
+            delete item.deadline;
+            delete next.deadline;
+          }
+        } else if (next.deadline && !Object.keys(next.deadline).length) {
+          delete next.deadline;
+        }
+        return Response.json(Object.assign(item, next));
       }
       const created = { ...body, id: "created", etag: "v1", parent: q.get("parent") };
       if (failures.omitDeadline) delete created.deadline;
@@ -78,7 +89,7 @@ test("independent edits preserve notes, If-Match, date and length validation", a
     assert.equal((await edit(patch)).ok, true);
     assert.equal(task.notes, raw);
   }
-  assert.deepEqual(task.deadline, {});
+  assert.equal(task.deadline, undefined);
   assert.equal(task.title, "★ new");
   assert.equal(writes[0].headers["If-Match"], "v1");
   assert.equal(writes.filter(w => w.body?.title === "1순위").length, 1);
@@ -244,4 +255,70 @@ test("unchanged long title is omitted from date patch", async () => {
   assert.deepEqual(writes[0].body, { due: "2027-01-01T00:00:00.000Z" });
   assert.equal(task.title, "★  " + title);
   assert.equal((await edit({ title: title + "x" })).code, "TASK_TITLE_TOO_LONG");
+});
+
+const originalDeadline = { date: { year: 2027, month: 1, day: 2 } };
+
+test("deadline PUT preserves the whole task and clears only requested fields", async () => {
+  const { edit, task, writes } = fixture();
+  Object.assign(task, { title: "★ sample", notes: "SONSEO_TIME_KST=12:00\r\n" + raw,
+    status: "needsAction", due: "2027-01-01T00:00:00.000Z", deadline: originalDeadline });
+  const { deadline: old, ...original } = task;
+  for (const deadline of ["2028-02-29", null]) {
+    const result = await edit({ deadline });
+    assert.equal(result.ok, true);
+    assert.equal(result.task.deadline, deadline);
+    assert.equal(result.task.starred, true);
+    const { deadline: stored, ...remaining } = task;
+    assert.deepEqual(remaining, original);
+    assert.equal(writes.at(-1).method, "PUT");
+    assert.equal(writes.at(-1).headers["If-Match"], "v1");
+  }
+  assert.deepEqual(writes.at(-1).body.deadline, {});
+  task.deadline = old;
+  assert.equal((await edit({ deadline: null, dueDate: null })).ok, true);
+  assert.ok(!("due" in writes.at(-1).body));
+  assert.equal(task.due, undefined);
+  assert.equal(task.deadline, undefined);
+});
+
+test("absent deadline clear is a no-op; unrelated changes stay PATCH", async () => {
+  const { edit, writes } = fixture();
+  assert.equal((await edit({ deadline: null })).ok, true);
+  assert.equal(writes.length, 0);
+  await edit({ deadline: null, title: "new" });
+  await edit({ starred: true });
+  assert.deepEqual(writes.map(w => w.method), ["PATCH", "PATCH"]);
+  assert.deepEqual(writes[0].body, { title: "new" });
+});
+
+test("deadline save precedes rank move; conflict never moves or retries", async () => {
+  const { edit, task, writes, failures } = fixture();
+  const input = { deadline: "2027-01-02", rank: 1 };
+  delete task.etag;
+  assert.equal((await edit(input)).code, "TASK_CONFLICT");
+  assert.equal(writes.length, 0);
+  task.etag = "v1";
+  const before = structuredClone(task);
+  failures.a = 412;
+  assert.equal((await edit(input)).code, "TASK_CONFLICT");
+  assert.deepEqual(task, before);
+  assert.equal(writes.length, 1);
+  delete failures.a;
+  assert.equal((await edit(input)).task.rank, 1);
+  assert.equal(writes[1].method, "PUT");
+  assert.equal(writes.at(-1).move, "/move");
+  assert.deepEqual(task.deadline, originalDeadline);
+});
+
+test("unconfirmed deadline change and clear never report success or move", async () => {
+  const { edit, task, writes, failures } = fixture();
+  task.deadline = originalDeadline;
+  failures.ignoreDeadline = true;
+  for (const deadline of ["2027-02-03", null]) {
+    const result = await edit({ deadline, rank: 1 });
+    assert.equal(result.code, "PROVIDER_WRITE_UNCERTAIN_NO_RETRY");
+    assert.equal(result.ok, false);
+  }
+  assert.equal(writes.length, 2);
 });

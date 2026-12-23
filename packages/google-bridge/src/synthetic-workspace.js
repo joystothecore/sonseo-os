@@ -183,6 +183,13 @@ function syntheticTaskMethods(seed) {
         rows.forEach((r, i) => { r.position = String(i).padStart(10, "0"); });
       }
     }
+    if (item && init.method === "PUT") {
+      for (const key of ["notes", "due", "title", "status"]) if (!(key in body)) delete item[key];
+      if (body.deadline && !Object.keys(body.deadline).length) {
+        delete item.deadline;
+        delete body.deadline;
+      }
+    }
     if (item) return Response.json(Object.assign(item, body, { updated, etag: String(Number(item.etag) + 1) }));
     const created = { ...body, list, id: generateId("tsk"), parent: params.get("parent"),
       updated, etag: "1", position: String(rows.length).padStart(10, "0") };

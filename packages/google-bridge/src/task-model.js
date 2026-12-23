@@ -234,10 +234,6 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
     const { row, list, slot } = found;
     const url = item => path(list) + "/" + encode(item.id);
     const children = entries.filter(e => e.list === list && e.row.parent === row.id).map(e => e.row);
-    const patch = (item, body) => {
-      if (!item.etag) stop("TASK_CONFLICT");
-      return send(url(item), "PATCH", body, item.etag);
-    };
     if (verb === "complete") {
       const completed_ids = [];
       try {
@@ -282,13 +278,25 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       else target = input.rank;
     }
 
+    // An empty deadline clears it only via tasks.update. Avoid replacing a task
+    // just to clear an already absent deadline.
+    if (input.deadline === null && !row.deadline?.date) delete body.deadline;
     const changed = Object.keys(body).length > 0;
 
     let saved = row;
     if (changed) {
-      const result = await patch(row, body);
-      saved = { ...row, ...body, ...result };
-      if (body.deadline && dateString(result.deadline?.date) !== input.deadline) stop(uncertain);
+      if (!row.etag) stop("TASK_CONFLICT");
+      if (body.deadline) {
+        const replacement = Object.fromEntries(
+          Object.entries({ ...row, ...body }).filter(([, value]) => value !== null)
+        );
+        saved = await send(url(row), "PUT", replacement, row.etag);
+        const returned = saved.deadline?.date;
+        if (input.deadline === null ? returned != null : dateString(returned) !== input.deadline) stop(uncertain);
+      } else {
+        const result = await send(url(row), "PATCH", body, row.etag);
+        saved = { ...row, ...body, ...result };
+      }
     }
     if (target !== slot) {
       let dest;
