@@ -1,3 +1,4 @@
+import { mountTasks } from "./tasks-board.js";
 /**
  * SONSEO OS — Dust Mist Mobile & PC PWA Client (Figma Design System + M0-05 v2)
  * Same-origin `/api/*` via Cloudflare Pages Functions Service Binding on *.pages.dev,
@@ -96,9 +97,6 @@ const state = {
   scheduleError: null,
   scheduleLoading: false,
   googleTasks: [],
-  googleTasksError: null,
-  googleTasksFilter: "all",
-  editingTask: null,
   selectedEvent: null,
   nowActiveEventId: null,
   memosByEvent: {},
@@ -727,7 +725,7 @@ function layoutOverlappingEvents(events) {
     if (evt.isTask) {
       btn.querySelector(".tl-task-done-btn")?.addEventListener("click", (e) => {
         e.stopPropagation();
-        completeGoogleTask(evt.rawTask, { skipConfirm: true });
+        tasks.complete([evt.rawTask.id]);
       });
       btn.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -1841,145 +1839,14 @@ async function reviewCandidate(candidateId, decision, { editedValue = null, edit
   }
 }
 
-function openTaskEditModal(task) {
-  if (!task) return;
-  state.editingTask = task;
-  if ($("taskEditTitleInput")) $("taskEditTitleInput").value = task.title || "";
-  if ($("taskEditDateInput")) {
-    const d = task.dueDate;
-    $("taskEditDateInput").value =
-      d && d !== "unscheduled" ? (d === "today" ? getTodayKstString() : String(d).slice(0, 10)) : "";
-  }
-  if ($("taskEditTimeInput")) {
-    $("taskEditTimeInput").value = task.dueTime || "";
-  }
-  $("taskEditModal")?.showModal();
-  $("taskEditTitleInput")?.focus();
-}
-
 function handleTimetableItemClick(evt) {
   if (evt?.isTask && evt.rawTask) {
-    openTaskEditModal(evt.rawTask);
+    tasks.edit(evt.rawTask.id);
     return;
   }
   openEventModal(evt);
 }
 
-async function loadGoogleTasks() {
-  if (!state.liveConnected) {
-    if (state.googleTasks.length === 0) {
-      state.googleTasks = [
-        { id: "tsk_demo_1", title: "[합성] 16:00 물 1잔 마시고 스트레칭", dueDate: getTodayKstString(), dueTime: "16:00", status: "needsAction" },
-        { id: "tsk_demo_2", title: "[합성] 이번 주 장보기 메모 정리", dueDate: "unscheduled", dueTime: null, status: "needsAction" }
-      ];
-    }
-    state.googleTasksError = null;
-    renderGoogleTasksBoard();
-    renderCalendarViews();
-    return;
-  }
-  try {
-    const res = await apiFetch("/api/tasks");
-    if (res.ok) {
-      state.googleTasks = Array.isArray(res.data?.tasks) ? res.data.tasks : [];
-      state.googleTasksError = res.data?.degraded ? res.data?.error_code || "GOOGLE_TASKS_READ_FAILED" : null;
-    } else {
-      state.googleTasksError = res.data?.code || `HTTP_${res.status}`;
-    }
-  } catch (err) {
-    state.googleTasksError = err?.message || "GOOGLE_TASKS_FETCH_FAILED";
-  }
-  renderGoogleTasksBoard();
-  renderCalendarViews();
-}
-
-async function completeGoogleTask(task, { skipConfirm = false } = {}) {
-  if (!task) return;
-  if (!skipConfirm && !window.confirm(`"${task.title}" 태스크를 완료 처리할까요?`)) return;
-  if (!state.liveConnected) {
-    state.googleTasks = state.googleTasks.filter((t) => t.id !== task.id);
-    renderGoogleTasksBoard();
-    renderCalendarViews();
-    showToast("합성 데모: 태스크 완료 처리했습니다.");
-    return;
-  }
-  const res = await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/complete`, {
-    method: "POST",
-    body: JSON.stringify({ approval_confirmed: true })
-  });
-  if (res.ok) {
-    showToast(`✅ "${task.title}" 완료 처리했습니다!`);
-    await loadGoogleTasks();
-  } else {
-    showToast(`태스크 완료 실패 (${res.data?.code || res.status})`);
-  }
-}
-
-function renderGoogleTasksBoard() {
-  const listEl = $("googleTasksList");
-  const countEl = $("googleTasksCount");
-  const noticeEl = $("googleTasksNotice");
-  if (!listEl) return;
-
-  const today = getTodayKstString();
-  const all = (state.googleTasks || []).filter((t) => t.status !== "completed");
-  if (countEl) countEl.textContent = `${all.length}건`;
-
-  if (noticeEl) {
-    if (state.googleTasksError) {
-      noticeEl.textContent = `구글 태스크 연결 점검 필요 (${state.googleTasksError}). Google Cloud에서 Google Tasks API 사용 설정과 OAuth 권한을 확인해 주세요.`;
-      noticeEl.className = "cal-status-note warn";
-    } else {
-      noticeEl.className = "cal-status-note hidden";
-    }
-  }
-
-  document.querySelectorAll("#googleTasksFilterRow [data-task-filter]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.taskFilter === state.googleTasksFilter);
-  });
-
-  const filtered = all.filter((t) => {
-    if (state.googleTasksFilter === "timed") return Boolean(t.dueTime);
-    if (state.googleTasksFilter === "today") return t.dueDate === today || t.dueDate === "today";
-    if (state.googleTasksFilter === "unscheduled") return !t.dueDate || t.dueDate === "unscheduled";
-    return true;
-  });
-
-  listEl.innerHTML = "";
-  if (filtered.length === 0) {
-    listEl.innerHTML = `<div class="item-row">${state.googleTasksError ? "태스크를 불러오지 못했습니다." : "표시할 열린 구글 태스크가 없습니다. [+ 태스크 추가]로 바로 등록해 보세요."}</div>`;
-    return;
-  }
-
-  for (const t of filtered) {
-    const row = document.createElement("div");
-    row.className = "task-item-row";
-    const dueLabel =
-      !t.dueDate || t.dueDate === "unscheduled"
-        ? "기한 없음"
-        : t.dueDate === today || t.dueDate === "today"
-          ? "오늘"
-          : t.dueDate;
-    row.innerHTML = `
-      <div class="task-item-left">
-        <button class="task-check-btn" type="button" title="완료 처리" aria-label="태스크 완료">✓</button>
-        <div class="task-item-body">
-          <div class="task-item-title">${escapeHtml(t.title)}</div>
-          <div class="task-item-badges">
-            <span class="pill">${escapeHtml(dueLabel)}</span>
-            ${t.dueTime ? `<span class="task-time-pill">⏰ ${escapeHtml(t.dueTime)} · 타임테이블 표시</span>` : ""}
-          </div>
-        </div>
-      </div>
-      <div class="mem-card-actions">
-        <button class="btn outline sm" data-task-edit="true" type="button">수정</button>
-      </div>
-    `;
-    row.querySelector(".task-check-btn").addEventListener("click", () => completeGoogleTask(t));
-    row.querySelector('[data-task-edit="true"]').addEventListener("click", () => openTaskEditModal(t));
-    listEl.appendChild(row);
-  }
-}
 
 function renderStatus(healthData = null) {
   const g = healthData?.guardrails || {
@@ -2134,7 +2001,7 @@ async function syncWithBackend() {
     $("networkBanner")?.classList.add("hidden");
     renderStatus(health.data);
     await loadScheduleForCurrentView();
-    await loadGoogleTasks();
+    await tasks.load();
     renderApprovals();
     renderRecovery();
     renderTimerHistory();
@@ -2450,190 +2317,11 @@ function wireEvents() {
     }
   });
 
-  for (const modalId of ["taskEditModal", "memoArchiveModal", "memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
+  for (const modalId of ["memoArchiveModal", "memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
     $(modalId)?.addEventListener("click", (e) => {
       if (e.target === $(modalId)) $(modalId).close();
     });
   }
-
-  document.querySelectorAll("[data-dt-target]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetId = btn.dataset.dtTarget;
-      const val = btn.dataset.dtVal ?? "";
-      const input = $(targetId);
-      if (!input) return;
-      if (val === "today") {
-        input.value = getTodayKstString();
-      } else if (val === "tomorrow") {
-        input.value = addDaysKst(getTodayKstString(), 1);
-      } else {
-        input.value = val;
-      }
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-  });
-
-  $("taskEditForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const task = state.editingTask;
-    if (!task) return;
-    const title = $("taskEditTitleInput")?.value.trim() || "";
-    const dueDate = $("taskEditDateInput")?.value || "";
-    const dueTime = $("taskEditTimeInput")?.value || "";
-    if (!title) return;
-
-    if (!state.liveConnected) {
-      task.title = title;
-      task.dueDate = dueDate || (dueTime ? getTodayKstString() : "unscheduled");
-      task.dueTime = dueTime || null;
-      $("taskEditModal")?.close();
-      state.editingTask = null;
-      renderGoogleTasksBoard();
-      renderCalendarViews();
-      showToast("합성 데모: 구글 태스크를 수정했습니다.");
-      return;
-    }
-
-    const changes = {};
-    const originalDate = task.dueDate === "today" ? getTodayKstString() : task.dueDate;
-    if (title !== task.title) changes.title = title;
-    if ((dueDate || "unscheduled") !== (originalDate || "unscheduled")) {
-      changes.due_date = dueDate || "unscheduled";
-    }
-    if (dueTime !== (task.dueTime || "")) {
-      changes.due_time = dueTime || null;
-      if (dueTime && !dueDate) changes.due_date = getTodayKstString();
-    }
-    if (!Object.keys(changes).length) {
-      $("taskEditModal")?.close();
-      state.editingTask = null;
-      return;
-    }
-
-    const submitBtn = $("btnSubmitTaskEdit");
-    if (submitBtn) submitBtn.disabled = true;
-    try {
-      const res = await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}/update`, {
-        method: "POST",
-        body: JSON.stringify({
-          ...changes,
-          approval_confirmed: true
-        })
-      });
-      if (res.ok) {
-        $("taskEditModal")?.close();
-        state.editingTask = null;
-        await loadGoogleTasks();
-        showToast("✅ 구글 태스크를 수정했습니다.");
-      } else {
-        showToast(`태스크 수정 실패 (${res.data?.code || res.status})`);
-      }
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
-    }
-  });
-
-  $("btnTaskEditComplete")?.addEventListener("click", async () => {
-    const task = state.editingTask;
-    if (!task) return;
-    $("taskEditModal")?.close();
-    state.editingTask = null;
-    await completeGoogleTask(task);
-  });
-
-  $("btnToggleTaskAddForm")?.addEventListener("click", () => {
-    const form = $("googleTaskAddForm");
-    if (!form) return;
-    const isHidden = form.classList.toggle("hidden");
-    if (!isHidden) {
-      if ($("googleTaskDateInput") && !$("googleTaskDateInput").value) {
-        $("googleTaskDateInput").value = state.selectedDateKst || getTodayKstString();
-      }
-      $("googleTaskTitleInput")?.focus();
-    }
-  });
-
-  $("btnCancelGoogleTask")?.addEventListener("click", () => {
-    $("googleTaskAddForm")?.classList.add("hidden");
-  });
-
-  document.querySelectorAll("#googleTasksFilterRow [data-task-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.googleTasksFilter = btn.dataset.taskFilter || "all";
-      renderGoogleTasksBoard();
-    });
-  });
-
-  const taskAttempts = new WeakMap();
-  $("googleTaskAddForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const title = $("googleTaskTitleInput")?.value.trim() || "";
-    const dueDate = $("googleTaskDateInput")?.value || "";
-    const dueTime = $("googleTaskTimeInput")?.value || "";
-    if (!title) return;
-
-    if (!state.liveConnected) {
-      state.googleTasks.unshift({
-        id: `tsk_demo_${Date.now()}`,
-        title,
-        dueDate: dueDate || (dueTime ? getTodayKstString() : "unscheduled"),
-        dueTime: dueTime || null,
-        status: "needsAction"
-      });
-      $("googleTaskTitleInput").value = "";
-      $("googleTaskTimeInput").value = "";
-      $("googleTaskAddForm")?.classList.add("hidden");
-      renderGoogleTasksBoard();
-      renderCalendarViews();
-      showToast("합성 데모: 구글 태스크가 추가되었습니다.");
-      return;
-    }
-
-    const form = e.currentTarget;
-    const previous = taskAttempts.get(form);
-    if (previous?.pending) return;
-    const signature = JSON.stringify([title, dueDate, dueTime]);
-    const attempt = previous?.signature === signature ? previous : {
-      signature, key: crypto.randomUUID(),
-      date: dueDate || (dueTime ? state.selectedDateKst || getTodayKstString() : "")
-    };
-    taskAttempts.set(form, attempt);
-    attempt.pending = true;
-    const submitBtn = $("btnSubmitGoogleTask");
-    if (submitBtn) submitBtn.disabled = true;
-    try {
-      const res = await apiFetch("/api/tasks", {
-        method: "POST",
-        headers: { "Idempotency-Key": attempt.key },
-        timeoutMs: 30000,
-        body: JSON.stringify({
-          title, due_date: attempt.date, due_time: dueTime || null, approval_confirmed: true
-        })
-      });
-      if (res.ok && res.data?.ok === true) {
-        taskAttempts.delete(form);
-        $("googleTaskTitleInput").value = "";
-        $("googleTaskTimeInput").value = "";
-        $("googleTaskAddForm")?.classList.add("hidden");
-        try {
-          await loadGoogleTasks();
-        } catch {
-          showToast("저장했지만 목록을 새로 불러오지 못했습니다.");
-          return;
-        }
-        showToast(dueTime ? `✅ 태스크 등록 완료! (${dueTime} 타임테이블에 표시됨)` : "✅ 구글 태스크가 등록되었습니다.");
-      } else if (!res.data?.code || res.status >= 500 || res.data.code === "PROVIDER_WRITE_UNCERTAIN_NO_RETRY") {
-        throw Error();
-      } else {
-        showToast(`태스크 등록 실패 (${res.data?.code || res.status})`);
-      }
-    } catch {
-      showToast("저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.");
-    } finally {
-      attempt.pending = false;
-      if (submitBtn) submitBtn.disabled = false;
-    }
-  });
 
   $("btnOpenMemoArchive")?.addEventListener("click", () => openMemoArchiveModal());
   $("btnOpenMemoArchiveInline")?.addEventListener("click", () => openMemoArchiveModal());
@@ -4473,12 +4161,16 @@ function wireS2DailyLifecycle() {
   $("btnS2DismissEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "dismiss"));
 }
 
+const tasks = mountTasks($("googleTasksCard"), apiFetch, () => state.liveConnected, rows => {
+  state.googleTasks = rows;
+  renderCalendarViews();
+});
 applyTheme("light");
 wireEvents();
 wireM3PurposeAndRecovery();
 wireS2DailyLifecycle();
 renderCalendarViews();
-renderGoogleTasksBoard();
+
 scrollTimetableToNow(false);
 renderApprovals();
 renderChat();

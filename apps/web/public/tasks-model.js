@@ -1,0 +1,150 @@
+export function iso(n = 0, now = new Date()) {
+  return new Date(now.getTime() + 9 * 3600000 + n * 86400000)
+    .toISOString()
+    .slice(0, 10);
+}
+export const at = (s) => {
+    const [y, m, d] = s.split("-");
+    return new Date(y, m - 1, d);
+  },
+  off = (s) => Math.round((at(s) - at(iso(0))) / 864e5),
+  md = (s) => {
+    const d = at(s);
+    return `${d.getMonth() + 1}/${d.getDate()} ${"일월화수목금토"[d.getDay()]}`;
+  };
+export const day = (x) => x.d || x.dl;
+export function group(x, today = iso()) {
+  const d = day(x);
+  return !d ? 2 : d < today ? 3 : d === today || x.dl === today ? 0 : 1;
+}
+export const rk = (x) => x.rank || 9,
+  chain =
+    (...f) =>
+    (a, b) => {
+      for (const g of f) {
+        const p = g(a),
+          q = g(b);
+        if (p < q) return -1;
+        if (p > q) return 1;
+      }
+      return 0;
+    };
+export const byRank = chain(
+    rk,
+    (x) => !x.star,
+    (x) => day(x) || "9",
+    (x) => x.time || "99",
+  ),
+  sorts = [
+    byRank,
+    chain(
+      (x) => day(x) || "9",
+      (x) => x.time || "99",
+      rk,
+      (x) => !x.star,
+    ),
+    (a, b) =>
+      Number(!a.createdAt) - Number(!b.createdAt) ||
+      String(b.createdAt || b.updatedAt || "").localeCompare(
+        a.createdAt || a.updatedAt || "",
+      ),
+  ];
+export const split = (a, f) => {
+  const m = new Map();
+  a.forEach((x) => {
+    const k = f(x);
+    m.has(k) ? m.get(k).push(x) : m.set(k, [x]);
+  });
+  return [...m];
+};
+export function tree(rows) {
+  const items = rows.map((x) => ({
+    id: x.id,
+    parentId: x.parentId,
+    t: x.title,
+    d: x.dueDate === "unscheduled" ? "" : x.dueDate || "",
+    time: x.dueTime || "",
+    m: x.notes || "",
+    dl: x.deadline || "",
+    rank: x.rank || 0,
+    star: !!x.starred,
+    arc: x.archived,
+    position: x.position,
+    createdAt: x.createdAt,
+    updatedAt: x.updatedAt,
+    sub: [],
+  }));
+  const roots = new Map(items.filter((x) => !x.parentId).map((x) => [x.id, x]));
+  const result = items.filter((x) => {
+    const p = roots.get(x.parentId);
+    if (!p) return true;
+    p.sub.push(x);
+    return false;
+  });
+  for (const x of result) x.sub.sort(chain((s) => s.position));
+  return result;
+}
+export function selected(items, tab, checked, today = iso()) {
+  return items
+    .filter((x) => !x.arc && (tab === 4 || group(x, today) === tab))
+    .flatMap((x) =>
+      checked.includes(x.id)
+        ? [x.id]
+        : x.sub.map((s) => s.id).filter((id) => checked.includes(id)),
+    );
+}
+export function patch(old, x, today = iso()) {
+  const out = {};
+  for (const [key, name, empty] of [
+    ["t", "title", ""],
+    ["time", "due_time", null],
+    ["d", "due_date", "unscheduled"],
+    ["dl", "deadline", null],
+    ["star", "starred", false],
+    ["rank", "rank", 0],
+    ["m", "notes", ""],
+  ]) {
+    if (old?.[key] !== x[key]) out[name] = x[key] || empty;
+  }
+  if (x.time && !x.d && (out.due_time || out.due_date)) out.due_date = today;
+  if ("notes" in out) out.notes_changed = true;
+  return out;
+}
+export function slots(events, tasks, date, now = new Date()) {
+  if (!Array.isArray(events)) return [];
+  const mins = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const busy = events
+    .filter((e) => !e.isAllDay && (!e.dateKst || e.dateKst === date))
+    .map((e) => [mins(e.start), mins(e.end)]);
+  for (const x of tasks)
+    if (x.time && !x.arc && (x.d || iso(0, now)) === date)
+      busy.push([mins(x.time), mins(x.time) + 60]);
+  const free = [];
+  for (let h = 14; h < 23; h++) {
+    if (Date.parse(date + "T" + h + ":00:00+09:00") < now.getTime()) continue;
+    if (!busy.some(([a, b]) => a < (h + 1) * 60 && b > h * 60)) free.push(h);
+  }
+  const pick = [];
+  for (const h of free) if (!pick.length || h - pick.at(-1) >= 2) pick.push(h);
+  return [...new Set([...pick, ...free])]
+    .slice(0, 3)
+    .sort()
+    .map((h) => h + ":00");
+}
+export const dead = (x) => {
+  if (!x.dl) return "";
+  const k = off(x.dl);
+  return k < 0
+    ? `<span class="dl over">마감 ${-k == 1 ? "하루" : -k + "일"} 지남</span>`
+    : k < 2
+      ? `<span class="dl hot">${k ? "내일" : "오늘"} 마감</span>`
+      : `<span class="dl">마감 ${md(x.dl)}, ${k}일 남음</span>`;
+};
+export function dates(deadline) {
+  const sat = (6 - at(iso()).getDay() + 7) % 7;
+  return [
+    [0, "오늘"],
+    [1, "내일"],
+    [sat < 2 ? sat + 7 : sat, ""],
+  ].filter(([k]) => !deadline || iso(k) <= deadline);
+}

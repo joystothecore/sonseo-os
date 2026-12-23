@@ -1,102 +1,188 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import vm from "node:vm";
-
-const src = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-const start = src.indexOf('  $("taskEditForm")?.addEventListener("submit"');
-const end = src.indexOf('  $("btnTaskEditComplete")?.addEventListener', start);
-assert.ok(start >= 0 && end > start);
-
-async function submitEdit({ originalDate = "unscheduled", originalTime = null, date = "", time = "", title = "Task" } = {}) {
-  const requests = [];
-  let submit;
-  const elements = {
-    taskEditForm: { addEventListener: (_, fn) => { submit = fn; } },
-    taskEditTitleInput: { value: title },
-    taskEditDateInput: { value: date },
-    taskEditTimeInput: { value: time }
-  };
-  vm.runInNewContext(src.slice(start, end), {
-    $: id => elements[id],
-    state: { liveConnected: true, editingTask: { id: "t1", title: "Task", dueDate: originalDate, dueTime: originalTime } },
-    getTodayKstString: () => "2026-12-23",
-    apiFetch: async (url, opts) => {
-      requests.push(JSON.parse(opts.body));
-      return { ok: true };
+import {
+  group,
+  sorts,
+  tree,
+  patch,
+  slots,
+  selected,
+  iso,
+  split,
+  day,
+} from "../public/tasks-model.js";
+import {
+  queue,
+  push,
+  save,
+  message,
+  esc,
+  attempt,
+  valid,
+} from "../public/tasks-board.js";
+const today = "2026-12-23";
+const parent = {
+  id: "p",
+  d: today,
+  t: "x".repeat(170),
+  time: "",
+  m: "",
+  dl: "",
+  rank: 0,
+  star: false,
+  sub: [],
+};
+test("views, midnight KST, due and deadline", () => {
+  const a = [
+    parent,
+    { d: "2026-12-24" },
+    {},
+    { d: "2026-12-22" },
+    { dl: today },
+  ];
+  assert.deepEqual(
+    a.map((x) => group(x, today)),
+    [0, 1, 2, 3, 0],
+  );
+  assert.equal(group(parent, iso(0, new Date(today + "T15:00Z"))), 3);
+  assert.equal(
+    selected(
+      a.map((x, i) => ({ ...x, id: i, sub: [] })),
+      4,
+      [0, 1, 2, 3, 4],
+      today,
+    ).length,
+    5,
+  );
+  assert.equal(split(a, day).length, 4);
+});
+test("sort, star, creation fallback", () => {
+  const a = [
+    { rank: 1, time: "15", updatedAt: "2024" },
+    { rank: 1, time: "15", star: true, createdAt: "2022" },
+    { rank: 2, time: "14", createdAt: "2023" },
+  ];
+  assert.deepEqual(
+    sorts.map((f) => [...a].sort(f)[0]),
+    [a[1], a[2], a[2]],
+  );
+  assert.equal([...a].sort(sorts[2])[2], a[0]);
+});
+test("orphans and positions", () => {
+  const a = tree([
+    { id: "p" },
+    { id: "o", parentId: "gone" },
+    { id: "z", parentId: "p", position: "20" },
+    { id: "a", parentId: "p", position: "11" },
+  ]);
+  assert.equal(a.length, 2);
+  assert.equal(a[0].sub[0].id, "a");
+});
+test("minimal patch and KST implicit date", () => {
+  assert.deepEqual(
+    patch({ ...parent, dl: today, time: "12:00" }, { ...parent, m: "n" }),
+    { deadline: null, due_time: null, notes: "n", notes_changed: true },
+  );
+  assert.deepEqual(
+    patch({ ...parent, d: "" }, { ...parent, d: "", time: "13:00" }, today),
+    { due_date: today, due_time: "13:00" },
+  );
+  assert.deepEqual(patch(parent, { ...parent }), {});
+});
+test("schedule", () => {
+  assert.deepEqual(slots(null, [], today), []);
+  assert.deepEqual(
+    slots(
+      [
+        { start: "15:30", end: "17:00" },
+        { isAllDay: true, start: "00:00", end: "23:59" },
+      ],
+      [{ d: today, time: "18:00" }],
+      today,
+      new Date(today + "T05:01Z"),
+    ),
+    ["17:00", "19:00", "21:00"],
+  );
+});
+test("escape and retry", () => {
+  assert.ok(!esc("<img onerror>").includes("<"));
+  const x = attempt(null, parent);
+  assert.equal(attempt(x, parent).key, x.key);
+  assert.notEqual(attempt(x, { ...parent, t: "y" }).key, x.key);
+});
+test("current selection, partial completion and undo during flight", async () => {
+  const items = [
+    { ...parent, sub: [{ id: "c" }] },
+    { id: "q", sub: [] },
+  ];
+  assert.deepEqual(selected(items, 0, ["c", "p", "q"], today), ["p"]);
+  const calls = [],
+    state = {};
+  await push(["p", "q"], state, async (id, v) => {
+    calls.push([id, v]);
+    state.undo = true;
+    return { ok: true, completed_ids: ["c", "p"] };
+  });
+  assert.deepEqual(calls, [
+    ["p", "complete"],
+    ["p", "reopen"],
+    ["c", "reopen"],
+  ]);
+  const s = {};
+  await push(["p", "q"], s, async (id) => ({
+    ok: id === "p",
+    completed_ids: id === "p" ? ["p"] : [],
+  }));
+  assert.deepEqual(s.done, ["p"]);
+  assert.equal(s.failed.length, 1);
+});
+test("serial and stale read", async () => {
+  const q = queue(),
+    log = [],
+    stamp = q.stamp();
+  await Promise.all([
+    q.run(async () => {
+      log.push(1);
+      await Promise.resolve();
+      log.push(2);
+    }),
+    q.run(() => log.push(3)),
+  ]);
+  assert.deepEqual(log, [1, 2, 3]);
+  assert.ok(!q.current(stamp));
+});
+test("failure notices and read guard", () => {
+  for (const code of [
+    "TASK_CONFLICT",
+    "TASK_SAVED_NOT_MOVED",
+    "PROVIDER_WRITE_UNCERTAIN_NO_RETRY",
+    "TASK_SUBTASKS_DETACHED",
+  ])
+    assert.match(message(code), /[가-힣]/);
+  assert.ok(!valid({ ok: true, tasks: [] }));
+  assert.ok(!valid({ ok: true, tasks: [], archived: [], degraded: true }));
+});
+test("parent, delete, rank, create and move in order", async () => {
+  const calls = [],
+    a = { id: "a", rank: 0, t: "a" };
+  await save(
+    { ...parent, sub: [a, { id: "b" }] },
+    {
+      ...parent,
+      t: "y",
+      sub: [
+        { t: "new", rank: 0 },
+        { ...a, rank: 1 },
+      ],
     },
-    loadGoogleTasks: async () => {},
-    showToast: () => {}
-  });
-  await submit({ preventDefault() {} });
-  return requests;
-}
-
-test("adding or changing time without a date sends today KST", async () => {
-  for (const originalTime of [null, "09:00"]) {
-    assert.deepEqual(await submitEdit({ originalTime, time: "10:00" }), [
-      { due_date: "2026-12-23", due_time: "10:00", approval_confirmed: true }
-    ]);
-  }
-});
-
-test("unchanged or cleared time does not implicitly change the date", async () => {
-  assert.deepEqual(await submitEdit({ originalTime: "09:00", time: "09:00", title: "Renamed" }), [
-    { title: "Renamed", approval_confirmed: true }
-  ]);
-  assert.deepEqual(await submitEdit({ originalTime: "09:00" }), [
-    { due_time: null, approval_confirmed: true }
-  ]);
-  assert.deepEqual(await submitEdit({ originalDate: "2026-12-25", date: "2026-12-25", originalTime: "09:00" }), [
-    { due_time: null, approval_confirmed: true }
-  ]);
-  assert.deepEqual(await submitEdit(), []);
-});
-
-test("time change with an existing date preserves it; explicit date edits still work", async () => {
-  assert.deepEqual(await submitEdit({ originalDate: "2026-12-25", date: "2026-12-25", time: "10:00" }), [
-    { due_time: "10:00", approval_confirmed: true }
-  ]);
-  assert.deepEqual(await submitEdit({ originalDate: "2026-12-25", date: "2026-12-26" }), [
-    { due_date: "2026-12-26", approval_confirmed: true }
-  ]);
-});
-
-test("task form retains draft and key after timeout, resets on edits or success", async () => {
-  const start = src.indexOf('  $("googleTaskAddForm")?.addEventListener("submit"');
-  const end = src.indexOf('  $("btnOpenMemoArchive")', start);
-  const sent = [], alerts = [];
-  let submit;
-  const input = { value: "title" };
-  const date = { value: "" };
-  const time = { value: "" };
-  const form = { addEventListener: (_, fn) => { submit = fn; }, classList: { add() {} } };
-  const elements = { googleTaskAddForm: form, googleTaskTitleInput: input, googleTaskDateInput: date, googleTaskTimeInput: time };
-  vm.runInNewContext(src.slice(src.lastIndexOf("  const taskAttempts", start), end), {
-    $: id => elements[id], state: { liveConnected: true }, crypto,
-    loadGoogleTasks: async () => {}, showToast: msg => alerts.push(msg),
-    apiFetch: async (_, opts) => {
-      sent.push(opts);
-      if (sent.length < 5) throw Error("timeout");
-      return { ok: true, data: { ok: true } };
-    }
-  });
-  const save = () => submit({ preventDefault() {}, currentTarget: form });
-  await save();
-  assert.equal(input.value, "title");
-  assert.equal(alerts[0], "저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.");
-  await save();
-  date.value = "2026-12-23";
-  await save();
-  time.value = "12:00";
-  await save();
-  input.value = "edited";
-  await save();
-  input.value = "edited";
-  time.value = "12:00";
-  await save();
-  const keys = sent.map(o => o.headers["Idempotency-Key"]);
-  assert.ok(sent.every(o => o.timeoutMs === 30000));
-  assert.equal(keys[0], keys[1]);
-  assert.equal(new Set(keys).size, 5);
+    async (id, v, data) => {
+      calls.push([id, v, data]);
+      return { ok: true, task: { id: id || "n" } };
+    },
+  );
+  assert.deepEqual(
+    calls.map((x) => x[1]),
+    ["update", "delete", "update", "create", "reorder"],
+  );
+  assert.equal(calls.at(-1)[0], "n");
 });
