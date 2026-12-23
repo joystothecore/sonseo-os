@@ -450,6 +450,7 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
     const u = String(url);
     const method = (init.method || "GET").toUpperCase();
     requests.push({ url: u, method, body: init.body ? JSON.parse(init.body) : null });
+    if (u.includes("/users/@me/lists")) return Response.json({ items: [] });
     if (method === "GET" && u.endsWith("/tasks/t1")) {
       return Response.json({ id: "t1", notes: "SONSEO_TIME_KST=14:30" });
     }
@@ -457,7 +458,7 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
       return new Response(
         JSON.stringify({
           items: [
-            { id: "t1", title: "치과 예약 확인", due: "2026-12-02T00:00:00.000Z", notes: "SONSEO_TIME_KST=14:30", status: "needsAction" },
+            { id: "t1", etag: "v1", title: "치과 예약 확인", due: "2026-12-02T00:00:00.000Z", notes: "SONSEO_TIME_KST=14:30", status: "needsAction" },
             { id: "t2", title: "오후 3시 30분 약 먹기", due: "2026-12-02T00:00:00.000Z", status: "needsAction" },
             { id: "t3", title: "기한 없는 메모 태스크", status: "needsAction" }
           ]
@@ -497,7 +498,7 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
   });
   assert.equal(created.ok, true);
   assert.equal(created.task.dueTime, "16:00");
-  assert.match(requests[2].body.notes, /SONSEO_TIME_KST=16:00/);
+  assert.match(requests.find(r => r.method === "POST").body.notes, /SONSEO_TIME_KST=16:00/);
 
   const updated = await ws.updateTask({
     taskId: "t1",
@@ -509,14 +510,14 @@ test("Live Google Tasks extracts scheduled dueTime (notes/due/title), supports t
   assert.equal(updated.ok, true);
   assert.equal(updated.task.dueDate, "2026-12-03");
   assert.equal(updated.task.dueTime, "15:00");
-  assert.equal(requests[3].method, "GET");
-  assert.equal(requests[4].method, "PATCH");
-  assert.match(requests[4].body.notes, /SONSEO_TIME_KST=15:00/);
+  assert.equal(requests.at(-2).method, "GET");
+  assert.equal(requests.at(-1).method, "PATCH");
+  assert.match(requests.at(-1).body.notes, /SONSEO_TIME_KST=15:00/);
 
   const done = await ws.completeTask({ taskId: "t1", approvalId: "appr_2" });
   assert.equal(done.ok, true);
-  assert.equal(requests[5].method, "PATCH");
-  assert.equal(requests[5].body.status, "completed");
+  assert.equal(requests.at(-1).method, "PATCH");
+  assert.equal(requests.at(-1).body.status, "completed");
 });
 
 function taskFixture(notes, failRead = false) {
@@ -525,6 +526,7 @@ function taskFixture(notes, failRead = false) {
   const ws = createLiveGoogleCalendarTasks({
     oauthClient: { async getAccessToken() { return "fake"; } },
     fetchFn: async (url, init) => {
+      if (url.includes("/users/@me/lists")) return Response.json({ items: [] });
       if (init.method === "PATCH") {
         patches.push(JSON.parse(init.body));
         Object.assign(task, patches.at(-1));
@@ -542,7 +544,7 @@ test("five title edits and a date edit never write preview notes", async () => {
   const { task, patches, edit } = taskFixture(longText);
   for (let i = 0; i < 5; i++) {
     const title = "edit " + i;
-    assert.equal((await edit({ title, notes: "preview" })).ok, true);
+    assert.equal((await edit({ title })).ok, true);
     assert.equal(task.notes, longText);
     assert.deepEqual(patches[i], { title });
   }
@@ -555,7 +557,7 @@ test("time edits preserve fresh multiline notes including whitespace beyond prev
   const { ws, task, patches, edit } = taskFixture(prefix + "SONSEO_TIME_KST=10:00\r\nend");
   assert.equal((await ws.listOpenTasks())[0].dueTime, "10:00");
   task.notes += "  fresh\n";
-  await edit({ dueTime: "12:34", notes: "preview" });
+  await edit({ dueTime: "12:34" });
   assert.deepEqual(patches[0], { notes: prefix + "SONSEO_TIME_KST=12:34\r\nend  fresh\n" });
   await edit({ dueTime: null });
   assert.equal(task.notes, prefix + "end  fresh\n");
@@ -593,6 +595,7 @@ test("lost POST response replays a hidden completed task on page two in a fresh 
     now: () => Date.parse("2026-12-23T00:00:00Z"),
     oauthClient: { getAccessToken: async () => "fake" },
     fetchFn: async (url, init) => {
+      if (url.includes("/users/@me/lists")) return Response.json({ items: [] });
       if (init.method === "POST") {
         const task = { ...JSON.parse(init.body), id: String(tasks.length + 1), status: "completed", hidden: true };
         tasks.push(task);

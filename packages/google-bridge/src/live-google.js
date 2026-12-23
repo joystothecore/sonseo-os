@@ -1,3 +1,4 @@
+import { taskModel } from "./task-model.js";
 /**
  * SONSEO OS — Live Google Bridge Adapters (M4-01 ~ M4-03 / M4-08 P0)
  *
@@ -279,10 +280,7 @@ export function createLiveGoogleCalendarTasks({
   now = () => Date.now()
 } = {}) {
   const safeCalId = encodeURIComponent(String(calendarId || "primary").trim());
-  const safeTaskListId = encodeURIComponent(String(taskListId || "@default").trim());
   const eventIdemMap = new Map();
-  const taskIdemMap = new Map();
-
   async function listEventsInRange(startDateKst = "today", endDateKst = startDateKst) {
     const startDate = resolveDateKst(startDateKst, now());
     const rawEnd = resolveDateKst(endDateKst, now());
@@ -367,80 +365,39 @@ export function createLiveGoogleCalendarTasks({
 
   const timeLine = /^SONSEO_TIME_KST=((?:[01]\d|2[0-3]):[0-5]\d)(\r\n|\n|\r|$)/m;
 
-  function withTaskTime(notes, time) {
-    const marker = time ? `SONSEO_TIME_KST=${time}` : "";
-    if (!timeLine.test(notes)) return time ? marker + (notes ? "\n" + notes : "") : notes;
-    return notes.replace(new RegExp(timeLine, "gm"), (_, oldTime, newline) =>
-      time ? marker + newline : ""
-    );
-  }
-
   function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
-  let m = String(notes ?? "").match(timeLine);
-  if (m) return m[1];
+    let m = String(notes ?? "").match(timeLine);
+    if (m) return m[1];
 
-  const dueStr = String(due ?? "").trim();
-  if (dueStr && !/T00:00:00(?:\.000)?(?:Z|\+00:00|\+09:00)$/i.test(dueStr)) {
-    const ms = Date.parse(dueStr);
-    if (Number.isFinite(ms)) {
-      const kstIso = new Date(ms + KST_OFFSET_MS).toISOString();
-      const hhmm = kstIso.slice(11, 16);
-      if (hhmm !== "00:00") return hhmm;
-    }
-  }
-
-  const titleStr = String(title ?? "");
-  m = titleStr.match(/\[([01]?\d|2[0-3]):([0-5]\d)\]/);
-  if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
-
-  m = titleStr.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?:\s|$|~|-)/);
-  if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
-
-  m = titleStr.match(/(오전|오후)\s*(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분)?/);
-  if (m) {
-    let hour = Number(m[2]);
-    const min = m[3] ? Number(m[3]) : 0;
-    if (hour >= 1 && hour <= 12 && min >= 0 && min <= 59) {
-      if (m[1] === "오후" && hour < 12) hour += 12;
-      if (m[1] === "오전" && hour === 12) hour = 0;
-      return `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-    }
-  }
-
-  return null;
-}
-
-  async function listOpenTasks() {
-    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks?showCompleted=false&showHidden=false&maxResults=100`;
-    const res = await googleApiFetch(oauthClient, fetchFn, url, {
-      method: "GET",
-      allowSingleAuthRetry: true
-    });
-    if (!res.ok) {
-      const err = new Error(`Google Tasks read failed (${res.status}).`);
-      err.code = res.status === 403 ? "GOOGLE_TASKS_FORBIDDEN" : "GOOGLE_TASKS_READ_FAILED";
-      throw err;
+    const dueStr = String(due ?? "").trim();
+    if (dueStr && !/T00:00:00(?:\.000)?(?:Z|\+00:00|\+09:00)$/i.test(dueStr)) {
+      const ms = Date.parse(dueStr);
+      if (Number.isFinite(ms)) {
+        const kstIso = new Date(ms + KST_OFFSET_MS).toISOString();
+        const hhmm = kstIso.slice(11, 16);
+        if (hhmm !== "00:00") return hhmm;
+      }
     }
 
-    const data = await res.json().catch(() => ({}));
-    const items = Array.isArray(data?.items) ? data.items : [];
-    return items
-      .filter((t) => String(t?.status || "needsAction") !== "completed")
-      .map((t) => {
-        const title = cleanUntrusted(t?.title || "(할 일)").slice(0, 160);
-        const notes = String(t?.notes ?? "");
-        const dueDate = t?.due ? String(t.due).slice(0, 10) : null;
-        const dueTime = extractTaskTimeKst({ due: t?.due, title, notes });
-        return {
-          id: String(t.id || generateId("tsk")),
-          title,
-          notes: cleanUntrusted(withTaskTime(notes, null)).slice(0, 300), // Display only.
-          priority: "normal",
-          status: String(t?.status || "needsAction"),
-          dueDate: dueDate || "unscheduled",
-          dueTime
-        };
-      });
+    const titleStr = String(title ?? "");
+    m = titleStr.match(/\[([01]?\d|2[0-3]):([0-5]\d)\]/);
+    if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
+
+    m = titleStr.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?:\s|$|~|-)/);
+    if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
+
+    m = titleStr.match(/(오전|오후)\s*(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분)?/);
+    if (m) {
+      let hour = Number(m[2]);
+      const min = m[3] ? Number(m[3]) : 0;
+      if (hour >= 1 && hour <= 12 && min >= 0 && min <= 59) {
+        if (m[1] === "오후" && hour < 12) hour += 12;
+        if (m[1] === "오전" && hour === 12) hour = 0;
+        return `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+      }
+    }
+
+    return null;
   }
 
   async function addApprovedEvent({
@@ -534,231 +491,12 @@ export function createLiveGoogleCalendarTasks({
     }
   }
 
-  async function addApprovedTask({
-    title,
-    priority = "normal",
-    dueDate = "today",
-    dueTime = null,
-    notes = "",
-    approvalId,
-    idempotencyKey
-  }) {
-    if (!approvalId || !String(approvalId).trim()) {
-      return { ok: false, code: "APPROVAL_REQUIRED", task: null };
-    }
-    if (!idempotencyKey || !String(idempotencyKey).trim()) {
-      return { ok: false, code: "IDEMPOTENCY_KEY_REQUIRED", task: null };
-    }
-    const key = String(idempotencyKey).trim();
-    if (taskIdemMap.has(key)) {
-      return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", task: structuredClone(taskIdemMap.get(key)) };
-    }
-
-    const cleanTitle = String(title ?? "").trim().slice(0, 160);
-    if (!cleanTitle) {
-      return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
-    }
-
-    const rawDue = String(dueDate ?? "").trim();
-    const targetDate = rawDue && rawDue !== "unscheduled" ? resolveDateKst(rawDue, now()) : null;
-    const cleanTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime ?? "").trim())
-      ? String(dueTime).trim()
-      : extractTaskTimeKst({ title: cleanTitle, notes });
-    const marker = `SONSEO_CREATE_KEY=${await sha256Hex(key)}`;
-    const noteParts = [`SONSEO OS approved write (${String(approvalId)})`, marker];
-    if (cleanTime) noteParts.push(`SONSEO_TIME_KST=${cleanTime}`);
-    if (String(notes ?? "").trim()) noteParts.push(String(notes).trim().slice(0, 200));
-
-    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks`;
-    const body = {
-      title: cleanTitle,
-      notes: noteParts.join("\n")
-    };
-    if (targetDate) {
-      body.due = `${targetDate}T00:00:00.000Z`;
-    }
-
-    const query = new URLSearchParams({
-      updatedMin: new Date(now() - 86400000).toISOString(),
-      showCompleted: "true", showHidden: "true", maxResults: "100"
-    });
-    const seen = new Set();
-    try {
-      while (true) {
-        const page = await googleApiFetch(oauthClient, fetchFn, url + "?" + query, {
-          method: "GET", allowSingleAuthRetry: true
-        });
-        if (!page.ok) throw Error();
-        const list = await page.json();
-        if (!list || typeof list !== "object" || Array.isArray(list) ||
-            (list.items !== undefined && !Array.isArray(list.items))) throw Error();
-        for (const item of list.items ?? []) {
-          if (!item.id) throw Error();
-          if (!String(item.notes ?? "").split(/\r\n?|\n/).includes(marker)) continue;
-          const task = {
-            id: item.id, title: cleanUntrusted(item.title || ""), status: item.status || "needsAction",
-            dueDate: item.due?.slice(0, 10) || "unscheduled", dueTime: extractTaskTimeKst(item)
-          };
-          taskIdemMap.set(key, task);
-          return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", task: structuredClone(task) };
-        }
-        const next = list.nextPageToken;
-        if (next === undefined || next === "") break;
-        if (typeof next !== "string" || seen.has(next)) throw Error();
-        seen.add(next);
-        query.set("pageToken", next);
-      }
-    } catch {
-      return { ok: false, code: "GOOGLE_TASKS_READ_FAILED", task: null };
-    }
-
-    try {
-      const res = await googleApiFetch(oauthClient, fetchFn, url, {
-        method: "POST",
-        allowSingleAuthRetry: false,
-        body
-      });
-
-      if (res.status === 401 || res.status === 403) {
-        return { ok: false, code: "GOOGLE_TASKS_WRITE_FORBIDDEN", task: null };
-      }
-      if (!res.ok) {
-        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
-      }
-
-      const data = await res.json().catch(() => ({}));
-      if (!data?.id) return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
-      const created = {
-        id: String(data.id),
-        title: cleanTitle,
-        priority: priority === "high" ? "high" : "normal",
-        status: String(data?.status || "needsAction"),
-        dueDate: targetDate || "unscheduled",
-        dueTime: cleanTime || null,
-        approval_id: String(approvalId)
-      };
-      taskIdemMap.set(key, created);
-      return { ok: true, deduplicated: false, code: "TASK_CREATED", task: structuredClone(created) };
-    } catch {
-      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
-    }
-  }
-
-  async function updateTask({ taskId, title, dueDate, dueTime, approvalId }) {
-    if (!approvalId || !String(approvalId).trim()) {
-      return { ok: false, code: "APPROVAL_REQUIRED", task: null };
-    }
-    const safeId = String(taskId ?? "").trim();
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(safeId)) {
-      return { ok: false, code: "INVALID_TASK_ID", task: null };
-    }
-    const body = {};
-    if (title !== undefined) {
-      body.title = String(title ?? "").trim().slice(0, 160);
-      if (!body.title) return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
-    }
-    if (dueDate !== undefined) {
-      const rawDue = String(dueDate ?? "").trim();
-      const date = rawDue && rawDue !== "unscheduled" ? resolveDateKst(rawDue, now()) : null;
-      body.due = date ? date + "T00:00:00.000Z" : null;
-    }
-    const url = GOOGLE_TASKS_API_BASE + "/lists/" + safeTaskListId + "/tasks/" + encodeURIComponent(safeId);
-    const headers = {};
-    if (dueTime !== undefined) {
-      if (dueTime !== null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) {
-        return { ok: false, code: "INVALID_TIME_FORMAT", task: null };
-      }
-      let original;
-      try {
-        const read = await googleApiFetch(oauthClient, fetchFn, url, { method: "GET", allowSingleAuthRetry: true });
-        if (read.ok) original = await read.json();
-      } catch {
-        // No write is safe without the current task.
-      }
-      if (original?.id !== safeId || (original.notes != null && typeof original.notes !== "string")) {
-        return { ok: false, code: "GOOGLE_TASKS_READ_FAILED", task: null };
-      }
-      const notes = original.notes ?? "";
-      const next = withTaskTime(notes, dueTime);
-      if (next !== notes) {
-        body.notes = next;
-        if (original.etag) headers["If-Match"] = original.etag;
-      }
-    }
-    if (!Object.keys(body).length) return { ok: true, code: "TASK_UNCHANGED", task: null };
-    try {
-      const res = await googleApiFetch(oauthClient, fetchFn, url, {
-        method: "PATCH",
-        headers,
-        allowSingleAuthRetry: false,
-        body
-      });
-      if (res.status === 412) return { ok: false, code: "TASK_CONFLICT", task: null };
-      if (res.status === 401 || res.status === 403) {
-        return { ok: false, code: "GOOGLE_TASKS_WRITE_FORBIDDEN", task: null };
-      }
-      if (res.status === 404) {
-        return { ok: false, code: "TASK_NOT_FOUND", task: null };
-      }
-      if (!res.ok) {
-        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
-      }
-      const data = await res.json().catch(() => ({}));
-      return {
-        ok: true,
-        code: "TASK_UPDATED",
-        task: {
-          id: String(data?.id || safeId),
-          title: cleanUntrusted(data?.title ?? body.title ?? "").slice(0, 160),
-          status: String(data?.status || "needsAction"),
-          dueDate: String(data?.due ?? body.due ?? "").slice(0, 10) || "unscheduled",
-          dueTime: dueTime === undefined ? extractTaskTimeKst(data ?? {}) : dueTime
-        }
-      };
-    } catch {
-      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", task: null };
-    }
-  }
-
-  async function completeTask({ taskId, approvalId }) {
-    if (!approvalId || !String(approvalId).trim()) {
-      return { ok: false, code: "APPROVAL_REQUIRED" };
-    }
-    const safeId = String(taskId ?? "").trim();
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(safeId)) {
-      return { ok: false, code: "INVALID_TASK_ID" };
-    }
-    const url = `${GOOGLE_TASKS_API_BASE}/lists/${safeTaskListId}/tasks/${encodeURIComponent(safeId)}`;
-    try {
-      const res = await googleApiFetch(oauthClient, fetchFn, url, {
-        method: "PATCH",
-        allowSingleAuthRetry: false,
-        body: {
-          status: "completed",
-          completed: new Date(now()).toISOString()
-        }
-      });
-      if (res.status === 401 || res.status === 403) {
-        return { ok: false, code: "GOOGLE_TASKS_WRITE_FORBIDDEN" };
-      }
-      if (res.status === 404) {
-        return { ok: false, code: "TASK_NOT_FOUND" };
-      }
-      if (!res.ok) {
-        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
-      }
-      return { ok: true, code: "TASK_COMPLETED", task_id: safeId };
-    } catch {
-      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
-    }
-  }
-
   return {
     backend: "google_live_workspace",
     listTodayEvents,
     listEventsByDate,
     listEventsInRange,
-    listOpenTasks,
+
     async listActiveGoals() {
       return [];
     },
@@ -766,9 +504,13 @@ export function createLiveGoogleCalendarTasks({
       return null;
     },
     addApprovedEvent,
-    addApprovedTask,
-    updateTask,
-    completeTask
+    ...taskModel({
+      defaultList: String(taskListId || "@default").trim(), now,
+      today: () => resolveDateKst("today", now()), extractTime: extractTaskTimeKst,
+      request: (endpoint, opts) => googleApiFetch(oauthClient, fetchFn, GOOGLE_TASKS_API_BASE + endpoint, {
+        ...opts, allowSingleAuthRetry: opts.method === "GET"
+      })
+    })
   };
 }
 

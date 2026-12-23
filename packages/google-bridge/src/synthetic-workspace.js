@@ -1,3 +1,4 @@
+import { createLiveGoogleCalendarTasks } from "./live-google.js";
 /**
  * SONSEO OS — Synthetic Calendar & Tasks Workspace Adapter (M1-M3)
  *
@@ -74,7 +75,7 @@ export function createSyntheticCalendarTasks() {
   };
 
   const eventIdemMap = new Map();
-  const taskIdemMap = new Map();
+  const tasks = syntheticTaskMethods(syntheticTasks);
 
   return {
     async listTodayEvents() {
@@ -101,9 +102,7 @@ export function createSyntheticCalendarTasks() {
       }
       return out;
     },
-    async listOpenTasks() {
-      return structuredClone(syntheticTasks.filter((t) => t.status !== "completed"));
-    },
+    ...tasks,
     async listActiveGoals() {
       return structuredClone(syntheticGoals);
     },
@@ -145,69 +144,53 @@ export function createSyntheticCalendarTasks() {
       syntheticEvents.push(created);
       eventIdemMap.set(key, created);
       return { ok: true, deduplicated: false, code: "EVENT_CREATED", event: structuredClone(created) };
-    },
-
-    /**
-     * Approval-gated synthetic Tasks registration (M2-02).
-     */
-    async addApprovedTask({ title, priority = "normal", dueDate = "today", dueTime = null, notes = "", approvalId, idempotencyKey }) {
-      if (!approvalId || !String(approvalId).trim()) {
-        return { ok: false, code: "APPROVAL_REQUIRED", task: null };
-      }
-      if (!idempotencyKey || !String(idempotencyKey).trim()) {
-        return { ok: false, code: "IDEMPOTENCY_KEY_REQUIRED", task: null };
-      }
-      const key = String(idempotencyKey).trim();
-      if (taskIdemMap.has(key)) {
-        return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", task: structuredClone(taskIdemMap.get(key)) };
-      }
-      const cleanTitle = String(title ?? "").trim().slice(0, 160);
-      if (!cleanTitle) {
-        return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
-      }
-      const created = {
-        id: generateId("tsk"),
-        title: cleanTitle,
-        notes: String(notes ?? "").trim().slice(0, 200),
-        priority: priority === "high" ? "high" : "normal",
-        status: "needsAction",
-        dueDate: String(dueDate || "unscheduled"),
-        dueTime: dueTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime)) ? String(dueTime) : null,
-        approval_id: String(approvalId)
-      };
-      syntheticTasks.push(created);
-      taskIdemMap.set(key, created);
-      return { ok: true, deduplicated: false, code: "TASK_CREATED", task: structuredClone(created) };
-    },
-
-    async updateTask({ taskId, title, dueDate, dueTime, approvalId }) {
-      if (!approvalId || !String(approvalId).trim()) {
-        return { ok: false, code: "APPROVAL_REQUIRED", task: null };
-      }
-      const found = syntheticTasks.find((t) => t.id === taskId);
-      if (!found) {
-        return { ok: false, code: "TASK_NOT_FOUND", task: null };
-      }
-      const cleanTitle = String(title ?? "").trim().slice(0, 160);
-      if (title !== undefined && !cleanTitle) {
-        return { ok: false, code: "EMPTY_TASK_TITLE", task: null };
-      }
-      if (title !== undefined) found.title = cleanTitle;
-      if (dueDate !== undefined) found.dueDate = dueDate && dueDate !== "unscheduled" ? String(dueDate) : "unscheduled";
-      if (dueTime !== undefined) found.dueTime = dueTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(dueTime)) ? String(dueTime) : null;
-      return { ok: true, code: "TASK_UPDATED", task: structuredClone(found) };
-    },
-
-    async completeTask({ taskId, approvalId }) {
-      if (!approvalId || !String(approvalId).trim()) {
-        return { ok: false, code: "APPROVAL_REQUIRED" };
-      }
-      const found = syntheticTasks.find((t) => t.id === taskId);
-      if (!found) {
-        return { ok: false, code: "TASK_NOT_FOUND" };
-      }
-      found.status = "completed";
-      return { ok: true, code: "TASK_COMPLETED", task_id: taskId };
     }
   };
+}
+
+// Exercise the same model with a local-only Google Tasks transport.
+function syntheticTaskMethods(seed) {
+  const lists = [{ id: "first", title: "1순위" }];
+  const rows = seed.map(t => ({ id: t.id, title: t.title, status: t.status, etag: "1",
+    list: t.priority === "high" ? "first" : "@default", due: t.dueDate }));
+  const transport = async (url, init) => {
+    const { pathname, searchParams: params } = new URL(url);
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (pathname.endsWith("/users/@me/lists")) {
+      if (init.method === "GET") return Response.json({ items: lists });
+      const list = { id: generateId("list"), title: body.title };
+      lists.push(list);
+      return Response.json(list);
+    }
+    const [list, , id, move] = pathname.split("/lists/")[1].split("/").map(decodeURIComponent);
+    const current = rows.filter(r => r.list === list);
+    if (init.method === "GET") return Response.json({ items: current });
+    const item = current.find(r => r.id === id);
+    if (id && !item) return new Response(null, { status: 404 });
+    if (init.method === "DELETE") {
+      rows.splice(rows.indexOf(item), 1);
+      return new Response(null, { status: 204 });
+    }
+    const updated = new Date().toISOString();
+    if (move) {
+      const dest = params.get("destinationTasklist");
+      if (dest) {
+        for (const row of current) if (row === item || row.parent === id) row.list = dest;
+      } else {
+        rows.splice(rows.indexOf(item), 1);
+        const prev = params.get("previous");
+        rows.splice(prev ? rows.findIndex(r => r.id === prev) + 1 : 0, 0, item);
+        rows.forEach((r, i) => { r.position = String(i).padStart(10, "0"); });
+      }
+    }
+    if (item) return Response.json(Object.assign(item, body, { updated, etag: String(Number(item.etag) + 1) }));
+    const created = { ...body, list, id: generateId("tsk"), parent: params.get("parent"),
+      updated, etag: "1", position: String(rows.length).padStart(10, "0") };
+    rows.push(created);
+    return Response.json(created);
+  };
+  const api = createLiveGoogleCalendarTasks({ fetchFn: transport, oauthClient: { getAccessToken: async () => "fixture" } });
+  const methods = ["listTaskBoard", "listOpenTasks", "addApprovedTask", "updateTask", "completeTask",
+    "archiveTask", "unarchiveTask", "deleteTask", "reopenTask", "reorderTask"];
+  return Object.fromEntries(methods.map(name => [name, api[name]]));
 }

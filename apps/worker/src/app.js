@@ -305,7 +305,7 @@ export function createWorkerApp(deps = {}) {
         return await handleTasks({ method, runtime, requestId, request, safeAudit, store });
       }
 
-      const taskActionMatch = pathname.match(/^\/(?:api\/)?tasks\/([^/]+)\/(complete|update)$/);
+      const taskActionMatch = pathname.match(/^\/(?:api\/)?tasks\/([^/]+)\/(complete|update|archive|unarchive|reopen|reorder|delete)$/);
       if (taskActionMatch) {
         return await handleTaskAction({ method, requestId, taskActionMatch, request, runtime, safeAudit, store });
       }

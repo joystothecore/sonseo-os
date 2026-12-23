@@ -28,9 +28,10 @@ export async function handleDecomposeTask({ method, requestId, request, core }) 
 export async function handleTasks({ method, runtime, requestId, request, safeAudit, store }) {
   if (method === "GET") {
     try {
-      const tasks = await runtime.calendarTasks.listOpenTasks();
+      const api = runtime.calendarTasks;
+      const { tasks, archived } = api.listTaskBoard ? await api.listTaskBoard() : { tasks: await api.listOpenTasks(), archived: [] };
       return jsonResponse(
-        { ok: true, degraded: false, count: tasks.length, tasks, request_id: requestId },
+        { ok: true, degraded: false, count: tasks.length, tasks, archived, request_id: requestId },
         { status: 200, requestId }
       );
     } catch (err) {
@@ -38,9 +39,9 @@ export async function handleTasks({ method, runtime, requestId, request, safeAud
         {
           ok: true,
           degraded: true,
-          error_code: err?.code || "GOOGLE_TASKS_READ_FAILED",
+          error_code: err?.taskCode || err?.code || "GOOGLE_TASKS_READ_FAILED",
           count: 0,
-          tasks: [],
+          tasks: [], archived: [],
           request_id: requestId
         },
         { status: 200, requestId }
@@ -55,9 +56,12 @@ export async function handleTasks({ method, runtime, requestId, request, safeAud
     if (parsed.data.approval_confirmed !== true) {
       return jsonResponse({ ok: false, code: "APPROVAL_REQUIRED", request_id: requestId }, { status: 403, requestId });
     }
-    const title = String(parsed.data.title ?? "").trim().slice(0, 160);
+    const title = String(parsed.data.title ?? "").trim();
     if (!title) {
       return jsonResponse({ ok: false, code: "EMPTY_TASK_TITLE", request_id: requestId }, { status: 400, requestId });
+    }
+    if ([...title].length > 160) {
+      return jsonResponse({ ok: false, code: "TASK_TITLE_TOO_LONG", request_id: requestId }, { status: 400, requestId });
     }
     const dueDate = parsed.data.due_date ? String(parsed.data.due_date).trim() : "";
     if (dueDate && dueDate !== "today" && dueDate !== "unscheduled" && !DATE_KST_REGEX.test(dueDate)) {
@@ -76,7 +80,9 @@ export async function handleTasks({ method, runtime, requestId, request, safeAud
       priority: parsed.data.priority === "high" ? "high" : "normal",
       dueDate: dueDate || (dueTime ? "today" : "unscheduled"),
       dueTime,
-      notes: String(parsed.data.notes ?? "").trim().slice(0, 200),
+      notes: parsed.data.notes ?? "",
+      rank: parsed.data.rank, starred: parsed.data.starred, deadline: parsed.data.deadline,
+      parentId: parsed.data.parent_id,
       approvalId: `owner_web_${requestId}`,
       idempotencyKey
     });
@@ -115,9 +121,12 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
     if (typeof runtime.calendarTasks.updateTask !== "function") {
       return jsonResponse({ ok: false, code: "TASK_UPDATE_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
     }
-    const title = String(parsed.data.title ?? "").trim().slice(0, 160);
+    const title = String(parsed.data.title ?? "").trim();
     if ("title" in parsed.data && !title) {
       return jsonResponse({ ok: false, code: "EMPTY_TASK_TITLE", request_id: requestId }, { status: 400, requestId });
+    }
+    if ([...title].length > 160) {
+      return jsonResponse({ ok: false, code: "TASK_TITLE_TOO_LONG", request_id: requestId }, { status: 400, requestId });
     }
     const dueDate = parsed.data.due_date ? String(parsed.data.due_date).trim() : "";
     if (dueDate && dueDate !== "today" && dueDate !== "unscheduled" && !DATE_KST_REGEX.test(dueDate)) {
@@ -129,6 +138,7 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
     }
     const updated = await runtime.calendarTasks.updateTask({
       taskId,
+      ...editFields(parsed.data),
       ...("title" in parsed.data && { title }),
       ...("due_date" in parsed.data && { dueDate: dueDate || null }),
       ...("due_time" in parsed.data && { dueTime }),
@@ -144,19 +154,26 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
     return jsonResponse({ ...updated, request_id: requestId }, { status: updated.ok ? 200 : 400, requestId });
   }
 
-  if (typeof runtime.calendarTasks.completeTask !== "function") {
-    return jsonResponse({ ok: false, code: "TASK_COMPLETE_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
+  const action = runtime.calendarTasks[verb + "Task"];
+  if (typeof action !== "function") {
+    return jsonResponse({ ok: false, code: "TASK_ACTION_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
   }
-  const done = await runtime.calendarTasks.completeTask({
-    taskId,
-    approvalId: `owner_web_${requestId}`
+  const done = await action.call(runtime.calendarTasks, {
+    taskId, previousId: parsed.data.previous_id, approvalId: `owner_web_${requestId}`
   });
   await safeAudit(store, {
-    layer: "WORKER_API",
-    requestId,
-    action: "TASK_COMPLETE",
-    decision: done.ok ? "ALLOW" : "DENY",
-    code: done.code
+    layer: "WORKER_API", requestId, action: "TASK_" + verb.toUpperCase(),
+    decision: done.ok ? "ALLOW" : "DENY", code: done.code
   });
   return jsonResponse({ ...done, request_id: requestId }, { status: done.ok ? 200 : 400, requestId });
+}
+
+// Legacy clients echoed a truncated notes preview alongside the old form fields.
+// A combined edit with those fields can explicitly opt in with notes_changed.
+function editFields(data) {
+  const fields = {};
+  for (const key of ["rank", "starred", "deadline"]) if (key in data) fields[key] = data[key];
+  const legacy = ["title", "due_date", "due_time"].every(key => key in data) && !Object.keys(fields).length;
+  if ("notes" in data && (!legacy || data.notes_changed === true)) fields.notes = data.notes;
+  return fields;
 }
