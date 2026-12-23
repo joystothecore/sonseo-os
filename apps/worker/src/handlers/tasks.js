@@ -101,6 +101,27 @@ export async function handleTasks({ method, runtime, requestId, request, safeAud
   return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
 }
 
+function validDuration(value) {
+  return value === null || (Number.isInteger(value) && value >= 5 && value <= 600);
+}
+
+function validExpected(data) {
+  const snapshot = data.expected;
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
+  const scheduleKeys = ["due_date", "due_time", "duration_min"];
+  if (!scheduleKeys.every(key => Object.hasOwn(snapshot, key)) ||
+      !scheduleKeys.some(key => Object.hasOwn(data, key))) return false;
+  if (["title", "notes", "rank", "starred", "deadline"].some(key => Object.hasOwn(data, key))) return false;
+  const { due_date: date, due_time: time, duration_min: duration } = snapshot;
+  if (date !== "unscheduled") {
+    if (typeof date !== "string" || !DATE_KST_REGEX.test(date) || date.startsWith("0000")) return false;
+    const ms = Date.parse(date + "T00:00:00Z");
+    if (!Number.isFinite(ms) || !new Date(ms).toISOString().startsWith(date)) return false;
+  }
+  return validDuration(duration) &&
+    (time === null || (typeof time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)));
+}
+
 export async function handleTaskAction({ method, requestId, taskActionMatch, request, runtime, safeAudit, store }) {
   if (method !== "POST") {
     return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
@@ -118,6 +139,12 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
     return jsonResponse({ ok: false, code: "APPROVAL_REQUIRED", request_id: requestId }, { status: 403, requestId });
   }
   if (verb === "update") {
+    if ("expected" in parsed.data && !validExpected(parsed.data)) {
+      return jsonResponse({ ok: false, code: "INVALID_TASK_EXPECTED", request_id: requestId }, { status: 400, requestId });
+    }
+    if ("duration_min" in parsed.data && !validDuration(parsed.data.duration_min)) {
+      return jsonResponse({ ok: false, code: "INVALID_TASK_DURATION", request_id: requestId }, { status: 400, requestId });
+    }
     if (typeof runtime.calendarTasks.updateTask !== "function") {
       return jsonResponse({ ok: false, code: "TASK_UPDATE_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
     }
@@ -172,5 +199,11 @@ function editFields(data) {
   for (const key of ["rank", "starred", "deadline"]) if (key in data) fields[key] = data[key];
   const legacy = ["title", "due_date", "due_time"].every(key => key in data) && !Object.keys(fields).length;
   if ("notes" in data && (!legacy || data.notes_changed === true)) fields.notes = data.notes;
+  // Schedule fields must not opt a legacy preview into a notes replacement.
+  if ("duration_min" in data) fields.durationMin = data.duration_min;
+  if ("expected" in data) {
+    const { due_date: dueDate, due_time: dueTime, duration_min: durationMin } = data.expected;
+    fields.expected = { dueDate, dueTime, durationMin };
+  }
   return fields;
 }

@@ -322,6 +322,7 @@ export function createLiveGoogleCalendarTasks({
           mapped.push({
             id: cur === rawStart ? baseId : `${baseId}_${cur}`,
             dateKst: cur,
+            endDateKst: cur,
             start: "00:00",
             end: "23:59",
             isAllDay: true,
@@ -335,11 +336,13 @@ export function createLiveGoogleCalendarTasks({
         }
       } else {
         const startMs = Date.parse(item?.start?.dateTime || "");
+        const endMs = Date.parse(item?.end?.dateTime || "");
         const eventDate = Number.isFinite(startMs) ? toKstDateString(startMs) : startDate;
         if (eventDate < startDate || eventDate > endDate) continue;
         mapped.push({
           id: baseId,
           dateKst: eventDate,
+          endDateKst: Number.isFinite(endMs) ? toKstDateString(endMs) : null,
           start: toKstHHMM(item?.start?.dateTime),
           end: toKstHHMM(item?.end?.dateTime),
           isAllDay: false,

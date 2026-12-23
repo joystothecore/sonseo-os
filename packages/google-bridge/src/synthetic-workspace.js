@@ -14,6 +14,12 @@ function generateId(prefix) {
 }
 
 export function createSyntheticCalendarTasks() {
+  const today = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  function eventView(event, dateKst = event.dateKst, todayKst = today()) {
+    const endDateKst = dateKst === "today" ? todayKst : dateKst;
+    return { ...structuredClone(event), dateKst,
+      endDateKst: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.end) ? endDateKst : null };
+  }
   const syntheticEvents = [
     {
       id: "evt_syn_001",
@@ -79,7 +85,7 @@ export function createSyntheticCalendarTasks() {
 
   return {
     async listTodayEvents() {
-      return structuredClone(syntheticEvents);
+      return syntheticEvents.map(e => eventView(e));
     },
     async listEventsByDate(dateKst = "today") {
       const target = String(dateKst || "today").trim();
@@ -87,17 +93,17 @@ export function createSyntheticCalendarTasks() {
         (e) => e.dateKst === target || (target === "today" && e.dateKst === "today")
       );
       // If querying a specific ISO date with no exact custom events, include default synthetic baseline if it's today
-      return structuredClone(matched);
+      return matched.map(e => eventView(e));
     },
     async listEventsInRange(startDateKst = "today", endDateKst = startDateKst) {
       const start = String(startDateKst || "today").trim();
       const end = String(endDateKst || start).trim();
-      const todayKst = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+      const todayKst = today();
       const out = [];
       for (const e of syntheticEvents) {
         const d = e.dateKst === "today" ? todayKst : String(e.dateKst);
         if (d >= start && d <= end) {
-          out.push({ ...structuredClone(e), dateKst: d });
+          out.push(eventView(e, d, todayKst));
         }
       }
       return out;

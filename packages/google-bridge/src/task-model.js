@@ -12,12 +12,17 @@ const stamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/;
 const star = /^★\s*/u;
 const split = notes => (notes ?? "").split(/\r\n|\r|\n/);
 
+function validDuration(value) {
+  return Number.isInteger(value) && value >= 5 && value <= 600;
+}
+
 function metadata(line) {
   if (/^SONSEO OS (?:approved write|updated) \([^()\r\n]+\)$/.test(line)) return "header";
   const [key, ...parts] = line.split("=");
   const value = parts.join("=");
   if (key === "SONSEO_CREATE_KEY" && /^[a-f0-9]{64}$/.test(value)) return key;
   if (key === "SONSEO_TIME_KST" && time.test(value)) return key;
+  if (key === "SONSEO_DURATION_MIN" && /^[1-9]\d{0,2}$/.test(value) && validDuration(Number(value))) return key;
   if (key === "SONSEO_PRIORITY" && /^[123]$/.test(value)) return key;
   if (key === "SONSEO_ARCHIVED_FROM" && /^[0-3]$/.test(value)) return key;
   if (key === "SONSEO_CREATED" && stamp.test(value) && Number.isFinite(Date.parse(value))) {
@@ -73,6 +78,7 @@ function present(row, slot, extractTime) {
     id: row.id, title: title.replace(star, ""), starred: star.test(title),
     rank, priority: rank === 1 ? "high" : "normal", status: row.status || "needsAction",
     dueDate: row.due?.slice(0, 10) || "unscheduled", dueTime: extractTime(row),
+    durationMin: Number(field(row.notes, "SONSEO_DURATION_MIN")) || null,
     deadline: dateString(row.deadline?.date), notes: userNotes(row.notes),
     parentId: row.parent || null, position: row.position ?? null,
     createdAt: field(row.notes, "SONSEO_CREATED") || null, updatedAt: row.updated ?? null,
@@ -266,7 +272,29 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       return { ok: true, code: "TASK_REORDERED", task: view(result, slot) };
     }
 
-    const body = changes(row, input, today());
+    const currentDay = today();
+    if (verb === "update" && input.durationMin != null && !validDuration(input.durationMin)) {
+      stop("INVALID_TASK_DURATION");
+    }
+    if (verb === "update" && input.expected !== undefined) {
+      const current = view(row, slot);
+      if (slot === 4 || row.status === "completed") return failed("TASK_CHANGED");
+      // A lost response may leave the requested changes already applied.
+      const keys = ["dueDate", "dueTime", "durationMin"];
+      const desired = { ...input };
+      if (desired.dueDate === "today") desired.dueDate = currentDay;
+      if (keys.every(key => desired[key] === undefined || desired[key] === current[key])) {
+        return { ok: true, code: "TASK_UPDATED", task: current };
+      }
+      if (keys.some(key => current[key] !== input.expected[key])) {
+        return { ...failed("TASK_CHANGED"), task: current };
+      }
+    }
+    const body = changes(row, input, currentDay);
+    if (verb === "update" && input.durationMin !== undefined) {
+      const notes = rewrite(body.notes ?? row.notes ?? "", "SONSEO_DURATION_MIN", input.durationMin);
+      if (notes !== (row.notes ?? "")) body.notes = notes;
+    }
     let target = slot;
     if (verb === "archive" || verb === "unarchive") {
       if (row.parent) stop("TASK_SUBTASK_ARCHIVE_FORBIDDEN");
