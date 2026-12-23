@@ -110,6 +110,7 @@ for (const mode of ["d1", "memory"]) {
     assert.deepEqual(r.data.state, {
       plan: { w: 50, r: 10 },
       wishes: [],
+      firsts: [],
       wants: [],
       rewards: {},
       timer: null,
@@ -478,5 +479,38 @@ for (const mode of ["d1", "memory"]) {
     }
     assert.equal((await req("GET", "/api/now/seen")).status, 405);
     assert.equal((await req("PATCH", "/api/now/state", { expected_version: 3, changes: { seen: 1 } })).status, 400);
+  });
+}
+
+for (const mode of ["d1", "memory"]) {
+  test("firsts persist across unrelated writes and visits: " + mode, async () => {
+    const clockRef = { ms: Date.parse("2026-12-23T01:00:00Z") };
+    const { req, store } = await createClient({ mode, clockRef });
+    await store.saveNowState({
+      ownerId: OWNER_A, expectedVersion: 0, dataJson: '{"wants":[]}',
+      nowIso: new Date(clockRef.ms).toISOString()
+    });
+    const read = async () => (await req("GET", "/api/now")).data;
+    assert.deepEqual((await read()).state.firsts, []);
+    const firsts = [{ t: "구름 도감", a: "사진 한 장 펼치기" }];
+    for (const changes of [{ firsts }, { timer: { run: { five: true } } }]) {
+      const patch = { expected_version: (await read()).version, changes };
+      assert.equal((await req("PATCH", "/api/now/state", patch)).status, 200);
+      assert.deepEqual((await read()).state.firsts, firsts);
+    }
+    assert.equal((await req("POST", "/api/now/seen", { restart: false })).status, 200);
+    assert.deepEqual((await read()).state.firsts, firsts);
+  });
+
+  test("invalid first steps are rejected: " + mode, async () => {
+    const { req } = await createClient({ mode, clockRef: { ms: Date.parse("2026-12-23T01:00:00Z") } });
+    const pair = { t: "등대 모형", a: "종이 꺼내기" };
+    for (const firsts of [Array(41).fill(pair), [{ ...pair, a: "x".repeat(41) }],
+      [{ ...pair, t: "x".repeat(101) }], [{ ...pair, t: "" }], [{ ...pair, a: "" }],
+      [{ ...pair, a: " " }], [{ ...pair, extra: 1 }], [null], {}]) {
+      const r = await req("PATCH", "/api/now/state", { expected_version: 0, changes: { firsts } });
+      assert.equal(r.status, 400);
+      assert.equal(r.data.code, "INVALID_NOW_STATE");
+    }
   });
 }

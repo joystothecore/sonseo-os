@@ -730,6 +730,9 @@ canvas {
   font-size: 30px;
   line-height: 1.3;
 }
+#tmr:not([hidden]) ~ #fb.long:has(~ #g2[hidden]) {
+  font-size: 24px;
+}
 #tmr:not([hidden]) ~ #fw {
   margin-top: 0;
 }
@@ -789,6 +792,10 @@ canvas {
 }
 #five[hidden],
 #pick[hidden],
+#fsp[hidden],
+#fse[hidden],
+#fsv[hidden],
+#g2[hidden],
 #nof[hidden] {
   display: none;
 }
@@ -906,6 +913,46 @@ dialog::backdrop {
 .ch [aria-pressed="true"] {
   background: var(--plum);
   color: var(--pk-on-ink);
+}
+#fsp .fq {
+  margin: 14px 0 0;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+#fsv b {
+  display: block;
+  margin: 6px 0 4px;
+  font-size: 28px;
+  line-height: 38px;
+  font-weight: 800;
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+#fsv p {
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--mute);
+  margin: 0;
+}
+#fse small {
+  display: block;
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--mute);
+}
+#fsp .lnk {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin: 8px 0 -8px;
+}
+#fsp .lnk .skip {
+  margin: 0;
+  padding: 0 12px;
 }
 #pick button.w3 {
   display: block;

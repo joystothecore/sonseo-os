@@ -37,6 +37,9 @@ import {
   pendingDelta,
   pickCurrent,
   pickWish,
+  firstStep,
+  cleanFirst,
+  putFirst,
   planLabel,
   plantText,
   pruneTimerMaps,
@@ -176,9 +179,17 @@ export function mountNow({
 <dialog id="no" aria-labelledby="noh"><div class="hd"><h2 id="noh">하기 싫어</h2><button type="button" id="nox" aria-label="닫기">✕</button></div>
   <div id="pick">
     <button class="w3" type="button" id="lazy"><b>그냥 귀찮아</b><span>5분 응급처방, 5분만 하고 그만해도 돼요</span></button>
+    <button class="w3" type="button" id="how1"><b>뭐부터 할지 모르겠어</b><span>작은 첫 행동 하나만 알려 줘요</span></button>
     <button class="w3" type="button" id="want"><b>다른 게 하고 싶어</b><span>끝내고 놀 시간을 걸어 둬요</span></button>
     <button class="w3" type="button" id="skip"><b>오늘은 안 할래</b><span id="skn"></span></button>
   </div>
+  <form class="ask" id="fsp" hidden>
+    <p class="fq" id="fsq"></p>
+    <div id="fsv"><b id="fsa" tabindex="-1"></b><p>이것만 하면 시작한 거예요.</p></div>
+    <div id="fse" hidden><label for="fsi">딱 하나, 바로 할 수 있는 것</label><input id="fsi" maxlength="40" autocomplete="off"><small>다음에도 이 할 일에는 이걸 보여 줘요.</small></div>
+    <button class="go" id="fsg">이것만 하기</button>
+    <div class="lnk"><button class="skip" type="button" id="fsc">내가 정하기</button><button class="skip" type="button" id="fsb">이전으로</button></div>
+  </form>
   <form class="ask" id="nof" hidden>
     <label for="wt">지금 하고 싶은 건 뭐예요?</label><input id="wt" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="wch"></div>
     <span class="q">끝내면 얼마나 할까요?</span><div class="ch" id="wmh"></div>
@@ -265,6 +276,7 @@ export function mountNow({
   const defaultLocal = () => ({
     plan: { ...DEFAULT_PLAN },
     wishes: [],
+    firsts: [],
     wants: [],
     rewards: {},
     timer: {
@@ -314,6 +326,7 @@ export function mountNow({
       ...base,
       ...raw,
       plan: raw.plan && typeof raw.plan === "object" ? raw.plan : base.plan,
+      firsts: Array.isArray(raw.firsts) ? raw.firsts : [],
       wishes: Array.isArray(raw.wishes) ? raw.wishes : [],
       wants: Array.isArray(raw.wants) ? raw.wants : [],
       rewards: raw.rewards && typeof raw.rewards === "object" ? raw.rewards : {},
@@ -468,6 +481,7 @@ export function mountNow({
     serverDayStart = Number(st.day_start) || 0;
     useDayStart(serverDayStart);
     if (st.plan) L.plan = st.plan;
+    if (Array.isArray(st.firsts)) L.firsts = st.firsts;
     if (Array.isArray(st.wishes)) L.wishes = st.wishes;
     if (Array.isArray(st.wants)) L.wants = st.wants;
     if (st.rewards && typeof st.rewards === "object") L.rewards = st.rewards;
@@ -485,6 +499,7 @@ export function mountNow({
     const changes = {};
     for (const k of keys) {
       if (k === "plan") changes.plan = { w: L.plan.w, r: L.plan.r };
+      if (k === "firsts") changes.firsts = L.firsts;
       if (k === "wishes") changes.wishes = cleanWishes(L.wishes);
       if (k === "wants") changes.wants = [...L.wants].slice(0, 4);
       if (k === "day_start") changes.day_start = L.dayStart;
@@ -496,6 +511,7 @@ export function mountNow({
     }
     if (!Object.keys(changes).length) return persistLocal();
     const entry = { type: "state", id: uuid(), seq: ++stateWriteSeq, changes };
+    if (changes.firsts) entry.first = changes.firsts[0];
     if (changes.wishes) entry.wishBase = wishBase;
     L.outbox.push(entry);
     persistLocal();
@@ -614,6 +630,7 @@ export function mountNow({
             const typed = L.outbox.filter((e) => e.type === "state" && e.changes.wishes).at(-1);
             // The day start was just picked on the settings screen, so it wins as well.
             const picked = L.outbox.filter((e) => e.type === "state" && "day_start" in e.changes).at(-1);
+            const pending = L.outbox.filter((e) => e.type === "state" && e.first);
             applyServerState(st);
             L.outbox = L.outbox.filter((e) => e.type !== "state");
             if (picked) {
@@ -627,7 +644,12 @@ export function mountNow({
               L.wishes = cleanWishes([...mine, ...added]);
               L.outbox.push({ ...typed, changes: { wishes: L.wishes } });
             }
-            if (picked || typed) {
+            // Rebuild snapshots in queue order, retaining each edit for a subsequent conflict.
+            for (const entry of pending) {
+              L.firsts = putFirst(L.firsts, entry.first.t, entry.first.a);
+              L.outbox.push({ ...entry, changes: { firsts: L.firsts } });
+            }
+            if (picked || typed || pending.length) {
               persistLocal();
               render();
               continue;
@@ -897,7 +919,7 @@ export function mountNow({
     }
   }
 
-  function startFiveMin(targetTaskId = null, onCancel = null) {
+  function startFiveMin(targetTaskId = null, onCancel = null, chosen = null) {
     onNavigateToday();
     const tState = tasks.getState();
     const view = pickCurrent({
@@ -916,7 +938,9 @@ export function mountNow({
     }
     countCancel = onCancel;
     readyAudio();
-    $o("cw").textContent = view.step ? view.step.t : view.task.t;
+    const title = view.step?.t ?? view.task.t;
+    const action = chosen?.k === view.key ? chosen.t : firstStep(L.firsts, title);
+    $o("cw").textContent = action || title;
     $o("cnt").showModal();
     $o("cx").focus();
     let k = 3;
@@ -930,6 +954,7 @@ export function mountNow({
         L.timer.rem = null;
         beginRun(view.task.id, 5);
         L.timer.run.five = true;
+        if (action) L.timer.run.fa = { k: view.key, t: action };
         L.fiveTitle = view.task.t;
         L.timer.run.dur = 300_000;
         L.timer.run.end = L.timer.run.at + 300_000;
@@ -1393,6 +1418,36 @@ export function mountNow({
     tick();
   }
 
+  function showingFirst(run, now) {
+    return Boolean(run?.five && run.fa && run.fa.k === currentView?.key &&
+      timerRemainingMs(run, now) > 0);
+  }
+
+  function focusText(run, now) {
+    const view = currentView;
+    if (!view?.task || view.task.id !== run.id) return;
+    const title = view.step?.t ?? view.task.t;
+    const first = showingFirst(run, now);
+    const big = first ? run.fa.t : title;
+    const over = run.five && timerFinished(run, now);
+    const put = (id, text) => {
+      const node = $o(id);
+      if (node.textContent !== text) node.textContent = text;
+    };
+    put("fw", first ? title : view.step
+      ? `${view.task.t}, ${view.totalSteps}단계 중 ${view.doneSteps + 1}단계`
+      : view.totalSteps ? "단계를 모두 끝냈어요" : "");
+    put("fb", big);
+    $o("fb").classList.toggle("long", big.length > 18);
+    if ($o("g2").hidden !== first) $o("g2").hidden = first;
+    if ($o("five").hidden !== !run.five) $o("five").hidden = !run.five;
+    put("fd", first ? "했어요" : view.step && view.remainingSteps > 1 ? "완료하고 다음 단계" : "완료");
+    put("five", over ? "5분 해냈어요. 여기서 그만해도 돼요."
+      : run.hz ? "멈춰 있어요. 돌아오면 이어서 해요."
+      : first ? "이것만 하면 시작한 거예요."
+      : run.st ? "시작했어요! 이대로 조금만 더 해요." : "이 5분만 하면 돼요.");
+  }
+
   function tick() {
     const now = nowFn();
     const clock = $c("clock");
@@ -1443,8 +1498,7 @@ export function mountNow({
       $o("f2t").textContent = currentView?.step ? "이 단계 해냄" : "내가 해냄";
       const paused = R.hz ? Math.floor((now - R.hz) / 60_000) : 0;
       $o("ft").textContent = !R.hz ? `하는 중, ${tLabel}` : paused > 0 ? `멈춘 지 ${hm(paused)}` : "잠깐 멈췄어요";
-      $o("five").hidden = !R.five;
-      $o("five").textContent = over ? "5분 해냈어요. 여기서 그만해도 돼요." : R.hz ? "멈춰 있어요. 돌아오면 이어서 해요." : "이 5분만 하면 돼요.";
+      focusText(R, now);
       if (L.timer.peek && !L.timer.won) {
         $c("nh").textContent = R.hz ? "멈춤" : "하는 중";
         $c("why").textContent = !clocked ? tLabel : over ? "5분 해냈어요" : `${mmss(ms)} 남음`;
@@ -1755,14 +1809,7 @@ export function mountNow({
     const showFoc = Boolean(L.timer.run && x?.id === L.timer.run.id && !L.timer.peek);
     $o("foc").hidden = !showFoc;
     if (showFoc) {
-      $o("fw").textContent = step
-        ? `${x.t}, ${view.totalSteps}단계 중 ${view.doneSteps + 1}단계`
-        : view.totalSteps
-          ? "단계를 모두 끝냈어요"
-          : "";
-      const fb = step ? step.t : x.t;
-      $o("fb").textContent = fb;
-      $o("fb").className = fb.length > 18 ? "long" : "";
+      focusText(L.timer.run, nowFn());
       const rw = L.rewards[x.id] || DEFAULT_REWARD;
       const wishText = pickWish(L.wishes, x.t);
       $o("g2").innerHTML =
@@ -1775,7 +1822,6 @@ export function mountNow({
             `<a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">${esc(u.host)} 열기</a>`,
         )
         .join("");
-      $o("fd").textContent = step && view.remainingSteps > 1 ? "완료하고 다음 단계" : "완료";
     }
 
     // Won overlay
@@ -1902,8 +1948,19 @@ export function mountNow({
 
   $o("wu").onclick = undoWon;
 
+  let ignoreDoneUntil = 0;
   $o("fd").onclick = () => {
-    if (!currentView?.task) return;
+    if (!currentView?.task || !L.timer.run || performance.now() < ignoreDoneUntil) return;
+    if (showingFirst(L.timer.run, nowFn())) {
+      ignoreDoneUntil = performance.now() + 600;
+      delete L.timer.run.fa;
+      L.timer.run.st = true;
+      buzz();
+      queueStateChange(["timer"]);
+      render();
+      $o("fb").focus({ preventScroll: true });
+      return;
+    }
     if (currentView.step) {
       finishCurrent(true, currentView.task, currentView.step);
       return;
@@ -1918,7 +1975,7 @@ export function mountNow({
       early: true,
       min: 30,
       did: 0,
-      run: { left, dur: R.dur, five: R.five, min: R.min, hz: Boolean(R.hz) },
+      run: { left, dur: R.dur, five: R.five, fa: R.fa, st: R.st, min: R.min, hz: Boolean(R.hz) },
     };
     queueStateChange(["timer"]);
     render();
@@ -1934,6 +1991,7 @@ export function mountNow({
   $o("more").onclick = () => {
     if (!L.timer.run) return;
     readyAudio();
+    delete L.timer.run.fa;
     L.timer.run.end = nowFn() + 300_000;
     L.timer.run.dur = 300_000;
     L.timer.run.rung = false;
@@ -1953,7 +2011,7 @@ export function mountNow({
       step: "why",
       stop: true,
       min: 30,
-      run: { left, dur: R.dur, five: R.five, min: R.min, hz: Boolean(R.hz) },
+      run: { left, dur: R.dur, five: R.five, fa: R.fa, st: R.st, min: R.min, hz: Boolean(R.hz) },
     };
     queueStateChange(["timer"]);
     render();
@@ -2096,7 +2154,7 @@ export function mountNow({
       L.timer.run = {
         id: a.id,
         at: now,
-        ...(R.five && !addMin ? { five: true } : {}),
+        ...(R.five && !addMin ? { five: true, fa: R.fa, st: R.st } : {}),
         ...(R.min ? { min: R.min } : {}),
         ...(left
           ? { end: now + left, dur: (R.dur || 0) + addMs }
@@ -2240,6 +2298,7 @@ export function mountNow({
     $o("usg").disabled = !t || bank <= 0;
   }
 
+  let firstTarget;
   $c("hate").onclick = () => {
     const x = currentView?.task;
     if (!x) return;
@@ -2256,6 +2315,9 @@ export function mountNow({
     renderNoForm();
     $o("pick").hidden = false;
     $o("nof").hidden = true;
+    firstTarget = { id: x.id, key: currentView.key, title: currentView.step?.t ?? x.t };
+    $o("fsp").hidden = true;
+    $o("noh").textContent = "하기 싫어";
     $o("no").showModal();
     $o("lazy").focus();
   };
@@ -2272,7 +2334,52 @@ export function mountNow({
   };
   $o("lazy").onclick = () => {
     $o("no").close();
-    startFiveMin();
+    startFiveMin(firstTarget.id);
+  };
+
+  function editFirst(editing) {
+    $o("fsv").hidden = editing;
+    $o("fse").hidden = !editing;
+    $o("fsc").hidden = editing;
+    $o("fsg").disabled = editing && !$o("fsi").value.trim();
+    if (editing) {
+      $o("fsi").focus();
+      $o("fsi").select();
+    } else $o("fsa").focus();
+  }
+
+  function suggestFirst() {
+    const { title } = firstTarget;
+    $o("pick").hidden = true;
+    $o("fsp").hidden = false;
+    $o("noh").textContent = "작은 첫 행동";
+    $o("fsq").textContent = title;
+    $o("fsa").textContent = $o("fsi").value = firstStep(L.firsts, title) || "필요한 것만 꺼내 놓기";
+    editFirst(false);
+  }
+
+  $o("how1").onclick = suggestFirst;
+  $o("fsc").onclick = () => editFirst(true);
+  $o("fsi").oninput = () => { $o("fsg").disabled = !$o("fsi").value.trim(); };
+  $o("fsb").onclick = () => {
+    if (!$o("fse").hidden) return suggestFirst();
+    $o("fsp").hidden = true;
+    $o("pick").hidden = false;
+    $o("noh").textContent = "하기 싫어";
+    $o("how1").focus();
+  };
+  $o("fsp").onsubmit = (e) => {
+    e.preventDefault();
+    const { id, key, title } = firstTarget;
+    const suggestion = $o("fsa").textContent;
+    const action = $o("fse").hidden ? suggestion : cleanFirst($o("fsi").value);
+    if (!action) return;
+    if (action !== suggestion && title.trim() && title.length <= 100) {
+      L.firsts = putFirst(L.firsts, title, action);
+      queueStateChange(["firsts"]);
+    }
+    $o("no").close();
+    startFiveMin(id, null, { k: key, t: action });
   };
   $o("skip").onclick = () => {
     $o("no").close();

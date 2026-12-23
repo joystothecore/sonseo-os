@@ -5,12 +5,13 @@ export const POSTPONE_LIMIT = 3;
 const MAX_RANGE_DAYS = 370;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const STATE_KEYS = new Set(["plan", "wishes", "wants", "rewards", "timer", "day_start"]);
+const STATE_KEYS = new Set(["plan", "wishes", "firsts", "wants", "rewards", "timer", "day_start"]);
 
 export function defaultNowState() {
   return {
     plan: { w: 50, r: 10 },
     wishes: [],
+    firsts: [],
     wants: [],
     rewards: {},
     timer: null,
@@ -61,6 +62,7 @@ export function parseNowStateJson(raw) {
     const base = defaultNowState();
     const state = {
       plan: parsed.plan ?? base.plan,
+      firsts: validateStateField("firsts", parsed.firsts) ? parsed.firsts : [],
       wishes: Array.isArray(parsed.wishes) ? parsed.wishes : base.wishes,
       wants: Array.isArray(parsed.wants) ? parsed.wants : base.wants,
       rewards: isPlainObject(parsed.rewards) ? parsed.rewards : base.rewards,
@@ -84,6 +86,13 @@ function validateStateField(key, value) {
   if (key === "plan") {
     if (!isPlainObject(value) || !hasOnlyKeys(value, new Set(["w", "r"]))) return false;
     return isIntInRange(value.w, 0, 180) && isIntInRange(value.r, 0, 60);
+  }
+  if (key === "firsts") {
+    const keys = new Set(["t", "a"]);
+    return Array.isArray(value) && value.length <= 40 && value.every((item) =>
+      isPlainObject(item) && hasOnlyKeys(item, keys) &&
+      isStringInRange(item.t, 1, 100) && Boolean(item.t.trim()) &&
+      isStringInRange(item.a, 1, 40) && Boolean(item.a.trim()));
   }
   if (key === "wishes") {
     if (!Array.isArray(value) || value.length > 30) return false;
@@ -134,6 +143,7 @@ function cloneSafeRewards(obj) {
 
 function cloneStateField(key, value) {
   if (key === "plan") return { w: value.w, r: value.r };
+  if (key === "firsts") return value.map(({ t, a }) => ({ t, a }));
   if (key === "wishes") return value.map((item) => ({ t: item.t, w: [...item.w] }));
   if (key === "wants") return [...value];
   if (key === "rewards") return cloneSafeRewards(value);
@@ -285,6 +295,7 @@ export async function handleNowStatePatch({ method, requestId, request, nowFn, s
     }
     const nextState = {
       plan: currentState.plan,
+      firsts: currentState.firsts,
       wishes: currentState.wishes,
       wants: currentState.wants,
       rewards: currentState.rewards,

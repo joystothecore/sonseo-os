@@ -522,3 +522,33 @@ export function rangeData(today, daysMap, todayStats) {
   for (let m = 1; m < currentMonth; m++) if (hasMonth(m)) mountainCount += 1;
   return { year, currentMonth, hasMonth, mountainCount };
 }
+
+const FIRST_STEPS = [
+  [/기출|문제/, "문제지를 펴고 1번만 읽기"],
+  [/외우|단어|암기/, "첫 세 개만 소리 내어 읽기"],
+  [/빨래/, "빨래를 세탁기에 넣기"],
+  [/장보기/, "살 것 세 개만 적기"],
+  [/반납/, "가방에 넣어 두기"],
+  [/전화|예약/, "전화번호만 찾아 두기"],
+  [/고르기/, "후보 하나만 적기"],
+  [/운동/, "운동화만 신기"],
+  [/레포트|과제|정하기|적기/, "문서를 열고 한 줄만 쓰기"],
+  [/메일|서류|신청/, "파일만 열어 보기"],
+  [/정리|청소/, "눈에 보이는 것 하나만 치우기"],
+  [/공부|강의|읽기/, "책을 펴고 첫 쪽만 보기"],
+];
+
+export function firstStep(firsts, title) {
+  return firsts.find(({ t }) => t === title)?.a ||
+    FIRST_STEPS.find(([pattern]) => pattern.test(title))?.[1] || "";
+}
+
+export function cleanFirst(action) {
+  return action.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+export function putFirst(firsts, title, action) {
+  const a = cleanFirst(action);
+  if (!a || !title.trim() || title.length > 100) return firsts;
+  return [{ t: title, a }, ...firsts.filter(({ t }) => t !== title)].slice(0, 40);
+}
