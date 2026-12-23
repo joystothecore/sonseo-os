@@ -16,16 +16,6 @@
   --pk-on-ink: #ffffff;
   color-scheme: light;
 }
-:host-context([data-theme="dark"]) {
-  --rose: #e795a7;
-  --on: #211c2d;
-  --warn: #f6ad55;
-  --now-bg: #51426f;
-  --foc-bg: #3a3052;
-  --won-bg: #5e2b3b;
-  --pk-on-ink: #211c2d;
-  color-scheme: dark;
-}
 * {
   box-sizing: border-box;
   min-width: 0;

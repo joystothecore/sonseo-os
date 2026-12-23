@@ -261,16 +261,17 @@ export function pendingDelta(outboxEvents = [], today = todayKst()) {
   let postponeDelta = 0;
   let doneDelta = 0;
   for (const item of outboxEvents) {
-    if (!item || item.type !== "event" || item.undone) continue;
+    if (!item || !["event", "undo"].includes(item.type) || item.undone) continue;
     const ev = item.payload;
     if (!ev) continue;
+    const sign = item.type === "undo" ? -1 : 1;
     if (ev.kind === "done") {
-      bankDelta += Number(ev.minutes) || 0;
-      if (item.day === today && ev.counts_today) doneDelta += 1;
+      bankDelta += sign * (Number(ev.minutes) || 0);
+      if (item.day === today && ev.counts_today) doneDelta += sign;
     } else if (ev.kind === "spend") {
-      bankDelta -= Number(ev.minutes) || 0;
+      bankDelta -= sign * (Number(ev.minutes) || 0);
     } else if (ev.kind === "postpone" && item.day === today) {
-      postponeDelta += 1;
+      postponeDelta += sign;
     }
   }
   return { bankDelta, postponeDelta, doneDelta };

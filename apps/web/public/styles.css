@@ -2559,3 +2559,23 @@ textarea:focus {
     grid-template-columns: 1fr;
   }
 }
+
+/* Safari has no :host-context, so dark colours for the shadow cards are set on their hosts. */
+[data-theme="dark"] #nowFocusCard,
+[data-theme="dark"] #nowOverlays {
+  --rose: #e795a7;
+  --on: #211c2d;
+  --warn: #f6ad55;
+  --now-bg: #51426f;
+  --foc-bg: #3a3052;
+  --won-bg: #5e2b3b;
+  --pk-on-ink: #211c2d;
+  --plum: #8b7bab;
+  color-scheme: dark;
+}
+[data-theme="dark"] #googleTasksCard {
+  --rose: #e795a7;
+  --on: #211c2d;
+  --warn: #f6ad55;
+  color-scheme: dark;
+}

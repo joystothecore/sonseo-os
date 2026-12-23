@@ -187,3 +187,19 @@ test("12. XSS escaping and safe http/https URL filtering", () => {
   );
   assert.equal(stripHttpUrls(memo).includes("https://"), false);
 });
+
+test("9. a pending undo takes back time, count and postpone until the server answers", () => {
+  const undo = (payload) => ({ type: "undo", day: TODAY, payload });
+  assert.deepEqual(
+    pendingDelta(
+      [
+        undo({ kind: "done", minutes: 30, counts_today: true }),
+        undo({ kind: "spend", minutes: 10 }),
+        undo({ kind: "postpone" }),
+        { type: "undo", eventId: "unknown" },
+      ],
+      TODAY,
+    ),
+    { bankDelta: -20, postponeDelta: -1, doneDelta: -1 },
+  );
+});

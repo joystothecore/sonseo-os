@@ -12,12 +12,6 @@
   --warn: #8f5a0c;
   color-scheme: light;
 }
-:host-context([data-theme="dark"]) {
-  --rose: #e795a7;
-  --on: #211c2d;
-  --warn: #f6ad55;
-  color-scheme: dark;
-}
 * {
   box-sizing: border-box;
   min-width: 0;

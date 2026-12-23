@@ -1101,8 +1101,9 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     });
   }
   function completeWithResult(ids) {
-    if (!ids.length) return Promise.resolve({ done: [], failed: [], uncertain: false, undo: () => {} });
-    if (!writable()) return Promise.resolve({ done: [], failed: [{ code: "BLOCKED" }], uncertain: false, undo: () => {} });
+    const none = (failed) => Object.assign(Promise.resolve({ done: [], failed, uncertain: false }), { undo() {} });
+    if (!ids.length) return none([]);
+    if (!writable()) return none([{ code: "BLOCKED" }]);
     const state = {};
     const checked = [...S.chk];
     const removed = [];
@@ -1127,7 +1128,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
         if (!undo && state.done.includes(x.id)) continue;
         if (!undo) x.sub = x.sub.filter((s) => !state.done.includes(s.id));
         if (!find(x.id)) list.splice(i, 0, x);
-        if (!undo && !S.chk.includes(x.id)) S.chk.push(x.id);
+        if (!undo && checked.includes(x.id) && !S.chk.includes(x.id)) S.chk.push(x.id);
       }
       refresh();
     }
@@ -1143,7 +1144,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
         });
     }
     refresh();
-    return new Promise((resolveDone) => {
+    const result = new Promise((resolveDone) => {
       enqueue(async () => {
         await push(ids.map(resolve), state, async (id, verb) => {
           const result = await send(id, verb);
@@ -1164,11 +1165,11 @@ export function mountTasks(host, api, connected, publish, onComplete) {
           done: state.done || [],
           failed: state.failed || [],
           uncertain,
-          undo,
-          removed,
         });
       });
     });
+    // Undo must work while Google is still answering.
+    return Object.assign(result, { undo });
   }
   return {
     load,
