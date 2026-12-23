@@ -57,6 +57,28 @@ test("duration metadata round trips without leaking or normalizing CRLF", async 
   assert.equal((await list()).tasks[0].notes, "edited");
 });
 
+test("a new task keeps the picked length and refuses an invalid one", async () => {
+  const runtime = { calendarTasks: createSyntheticCalendarTasks() };
+  const create = async (key, fields) => {
+    const res = await handleTasks({ method: "POST", requestId: "test", runtime, safeAudit: async () => {},
+      request: new Request("https://example.invalid/api/tasks", {
+        method: "POST", headers: { "content-type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({ approval_confirmed: true, title: "sample", notes: memo, ...fields })
+      }) });
+    return res.json();
+  };
+  const { task } = await create("one", { duration_min: 90 });
+  assert.equal(task.durationMin, 90);
+  assert.equal(task.notes, memo);
+  const listed = (await (await handleTasks({ method: "GET", runtime })).json()).tasks.find(t => t.id === task.id);
+  assert.equal(listed.durationMin, 90);
+  assert.equal(listed.notes, memo);
+  assert.equal((await create("two", {})).task.durationMin, null);
+  assert.equal((await create("three", { duration_min: null })).task.durationMin, null);
+  for (const [i, n] of [4, 601, "50", false].entries())
+    assert.equal((await create("bad" + i, { duration_min: n })).code, "INVALID_TASK_DURATION");
+});
+
 test("only canonical reserved lines, strict update type and combined size limit", async () => {
   const notes = "SONSEO_DURATION_MIN=050\r\nSONSEO_DURATION_MIN=50.0";
   const f = fixture({ notes });

@@ -1546,8 +1546,7 @@ dialog::backdrop {
   font-size: 16px;
   color: var(--mute);
 }
-.lf button,
-.tm button {
+.lf button {
   min-height: 44px;
   font-weight: 750;
   color: var(--rose);
@@ -1589,32 +1588,6 @@ dialog::backdrop {
 .sl.e span {
   color: var(--mute);
   font-weight: 550;
-}
-.tm {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  min-height: 46px;
-  border-top: 1px solid var(--line);
-  font-size: 17px;
-}
-.tm:first-of-type {
-  border: 0;
-}
-.tm small {
-  display: block;
-  font-size: 14px;
-  line-height: 19px;
-  font-weight: 600;
-  color: var(--warn);
-}
-.tm span {
-  overflow-wrap: anywhere;
-  padding: 6px 0;
-}
-.tm button {
-  font-size: 15px;
 }
 :is(#rp, #ov) .en {
   margin: auto 0 -22px;
@@ -1879,4 +1852,76 @@ dialog::backdrop {
 }
 .hz #left {
   opacity: 0.65;
+}
+
+/* Restart today */
+.dy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 64px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+.dy:first-child {
+  border: 0;
+}
+.dy .nm {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0;
+  text-align: start;
+}
+.dy .nm b {
+  display: block;
+  font-size: 18px;
+  line-height: 25px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.dy .nm span {
+  font-size: 15px;
+  line-height: 21px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+.dy.t .nm span {
+  color: var(--rose);
+}
+.dy .nm small {
+  margin-left: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--warn);
+}
+.tg2 {
+  flex: none;
+  display: grid;
+  grid-template-columns: 58px 58px;
+  padding: 3px;
+  border-radius: 13px;
+  background: var(--sub);
+}
+.tg2 button {
+  min-height: 44px;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--mute);
+}
+.tg2 [aria-pressed="true"] {
+  background: var(--plum);
+  color: var(--pk-on-ink);
+  font-weight: 750;
+}
+.dy.t [aria-pressed="true"] {
+  background: var(--acc);
+  color: var(--on);
+}
+#rp h4.sm {
+  margin: 20px 0 0;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--rose);
 }

@@ -18,6 +18,7 @@ import {
   free,
   shift,
 } from "../public/replan-model.js";
+import { lengthChoices, setFinishedSteps, taskLength } from "../public/tasks-model.js";
 import { payload, parseRecord, compare } from "../public/replan-store.js";
 
 const day = "2026-12-31",
@@ -85,6 +86,31 @@ test("a passed start keeps the hand-picked tasks and drops only what no longer f
   assert.equal(refit(p), 0);
   assert.deepEqual(p.keep, ["4", "3"]);
 });
+test("length is picked, else ten minutes per open subtask, else fifty", () => {
+  const sub = (id) => ({ id, sub: [] });
+  const x = item("a", { sub: [sub("s1"), sub("s2"), sub("s3")] });
+  assert.equal(taskLength(item("b", { sub: [] })), 50);
+  assert.equal(taskLength(x), 30);
+  assert.equal(taskLength(x, ["s1"]), 20);
+  assert.equal(taskLength(x, ["s1", "s2", "s3"]), 10);
+  assert.equal(taskLength({ ...x, len: 90 }, ["s1"]), 90);
+  setFinishedSteps({ b: 2 });
+  assert.equal(taskLength(item("b", { sub: [] })), 10);
+  setFinishedSteps({});
+  assert.deepEqual(lengthChoices(x), [null, 10, 50, 90]);
+  assert.deepEqual(lengthChoices(item("b", { sub: [] })), [10, 30, null, 90]);
+  // 09:00 and thirty minutes of subtasks: late from 09:30, not 09:50.
+  assert.equal(late([x], 569).length, 0);
+  assert.equal(late([x], 570).length, 1);
+
+  const p = plan({ items: [x, item("b", { len: 90 }), item("c")], chk: [] });
+  assert.deepEqual(place(p, ["a", "b", "c"]).out.map((o) => o.d), [30, 90, 50]);
+  p.len.set("b", null);
+  p.len.set("c", 20);
+  const rows = changes(p, ["a", "b", "c"]);
+  assert.deepEqual(rows.map((r) => r.after.duration_min), [null, null, 20]);
+  assert.equal(rows[1].before.duration_min, 90);
+});
 test("events marked free take no time and end labels name the right part of the day", () => {
   const shift = { dateKst: day, start: "17:10", endDateKst: next, end: "04:00", summary: "근무" };
   const read = (e) => calendar({ ok: true, data: { ok: true, events: [e] } }, day);
@@ -127,7 +153,7 @@ test("30/31 minutes, dawn, midnight, year/month rollover and date-only sends", (
   p.now = 1439;
   auto(p);
   const rows = changes(p, p.keep);
-  assert.deepEqual(rows[0].after, { due_date: next, due_time: "00:00", duration_min: 50 });
+  assert.deepEqual(rows[0].after, { due_date: next, due_time: "00:00", duration_min: null });
   assert.deepEqual(payload(rows[3]), { due_date: next, expected: rows[3].before });
   assert.equal(compare(rows[0], p.items[0]), "pending");
   assert.equal(compare(rows[0], null), "missing");

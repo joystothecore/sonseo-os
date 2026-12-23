@@ -560,8 +560,18 @@ dialog::backdrop {
   background: var(--plum);
   color: var(--on);
 }
-#ranks {
+#ranks,
+#lch {
   padding: 4px 0;
+}
+#lrow[hidden] {
+  display: none;
+}
+#ml {
+  flex: 0 0 84px;
+  width: 84px;
+  min-height: 38px;
+  border-bottom: 2px solid var(--acc);
 }
 #ranks [aria-pressed="true"] {
   background: #a3455b;

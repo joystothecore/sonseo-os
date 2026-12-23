@@ -1,7 +1,7 @@
 import { mountOverdue } from "./overdue-board.js";
 import { moment } from "./overdue-model.js";
 import { mountReplan } from "./replan-board.js";
-import { getDayStart, group, off, realDate, setDayStart } from "./tasks-model.js";
+import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from "./tasks-model.js";
 import * as PX from "./pixel-plants.js";
 import {
   CAT_VIDEOS,
@@ -1172,14 +1172,25 @@ export function mountNow({
     $c("fin").focus({ preventScroll: true });
   }
 
-  function onTasksComplete({ done, removedTopLevel }) {
+  // Subtasks finished from the list count like the ones finished on the card.
+  function countSteps(parents, n) {
+    for (const id of parents)
+      L.timer.steps[id] = Math.max(0, (L.timer.steps[id] || 0) + n);
+    queueStateChange(["timer"]);
+    render();
+  }
+
+  function onTasksComplete({ done, removedTopLevel, stepParents = [] }) {
+    const steps = stepParents.filter((id) => !done.includes(id));
+    if (steps.length) countSteps(steps, 1);
+    const unstep = () => steps.length && countSteps(steps, -1);
     const today = todayKst(nowFn());
     const { totalMinutes, todayDoneDelta, entries } = computeRewardsForCompletion(
       removedTopLevel,
       L.rewards,
       today,
     );
-    if (!entries.length) return null;
+    if (!entries.length) return { undo: unstep };
 
     const eventIds = [];
     const savedRewards = [];
@@ -1222,6 +1233,7 @@ export function mountNow({
     return {
       text: `${hm(totalMinutes)}을 얻었어요`,
       undo() {
+        unstep();
         for (const [tid, rw] of savedRewards) L.rewards[tid] = rw;
         if (connected()) {
           for (const ev of eventIds) {
@@ -1533,7 +1545,11 @@ export function mountNow({
 
     const unavailableTasks = tState.liveMode && (!tState.initialLoaded || tState.blocked);
     const inUse = !!(L.timer.run || L.timer.won || L.timer.aft || L.timer.play || $o("cnt").open);
-    const greet = lastSeen !== null && !unavailableTasks && !inUse;
+    setFinishedSteps(L.timer.steps);
+    const back = lastSeen !== null && !unavailableTasks && !inUse;
+    const rp = replan.sync(tState, today, inUse || back);
+    // Days away come first, then today's tasks whose time has passed.
+    const greet = back || rp.greet;
     $c("now").classList.toggle("bk", greet);
     $c("nd").textContent = greet ? weatherText : formatHeaderDate(today, weatherText);
     const view = pickCurrent({
@@ -1553,7 +1569,6 @@ export function mountNow({
     const todayDone = getDoneToday();
     renderPlant(todayDone, todayLeft);
 
-    const rp = replan.sync(tState, today, inUse || greet);
     const reviewing = overdue.sync(inUse || rp.open);
     ovRoot.host.toggleAttribute("data-overdue", reviewing);
     const x = view.task;
@@ -1631,20 +1646,28 @@ export function mountNow({
     $c("til").hidden = !greet;
     if (greet) {
       const count = (g) => tState.items.filter((i) => !i.arc && group(i, today) === g).length;
-      const last = moment(lastSeen);
+      const hello = back ? "오랜만이에요!" : "아직 오늘이에요!";
+      const last = back ? moment(lastSeen) : null;
       if (!todayDone && todayLeft) $c("pls").textContent = "하나 해내면 자라기 시작해요";
+      else if (!back) $c("pls").textContent = `오늘 ${todayDone}개 해냈어요`;
       $c("nh").textContent = "지금";
       $c("why").textContent = "";
-      $c("big").textContent = "오랜만이에요!";
+      $c("big").textContent = hello;
       $c("big").className = "";
       $c("big").disabled = true;
-      $c("big").setAttribute("aria-label", "오랜만이에요!");
-      $c("sub").innerHTML = `<b id="clock"></b>마지막 접속 ${last.date} ${last.time}`;
+      $c("big").setAttribute("aria-label", hello);
+      $c("sub").innerHTML =
+        `<b id="clock"></b>` +
+        (back
+          ? `마지막 접속 ${last.date} ${last.time}`
+          : rp.left
+            ? `오늘 ${hm(rp.left)} 남았어요`
+            : "&nbsp;");
       $c("g1").innerHTML = "";
       $c("fin").textContent = "다시 시작";
       $c("other").hidden = $c("hate").hidden = $c("bank").hidden = true;
-      $c("ti0").textContent = `오늘 할 일 ${count(0)}`;
-      $c("ti3").textContent = `지난 할 일 ${count(3)}`;
+      $c("ti0").textContent = "오늘 할 일" + (back ? ` ${count(0)}` : "");
+      $c("ti3").textContent = "지난 할 일" + (back ? ` ${count(3)}` : "");
       $c("ti3").parentNode.hidden = !count(3);
     }
 
@@ -1728,6 +1751,7 @@ export function mountNow({
       return;
     }
     if ($c("now").classList.contains("bk")) {
+      if (lastSeen === null) return void replan.open();
       restart();
       if (overdue.count()) return overdue.open();
       render();

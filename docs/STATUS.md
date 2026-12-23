@@ -6,6 +6,10 @@
 - 소유자별 D1 내보내기와 로컬 SQLite 복원 대조 (`node scripts/verify-restore.mjs <파일>`)
 - npm 워크스페이스 lockfile 정비와 Node 22 및 최신 LTS CI
 
+## 오늘 다시 시작하기와 걸리는 시간
+
+`feat/recover`. `feat/timer-pause` 위에 만들었다. 시간이 지난 일이 있으면 인사 화면에서 시작해 일마다 오늘과 내일을 고르고, 할 일 창에서 걸리는 시간을 정한다. 새 할 일에 걸리는 시간을 저장하려고 Worker도 바뀐다. Worker를 먼저 배포하고 웹을 나중에 배포한다. D1 변경은 없다. 규칙은 `docs/DECISIONS.md`에 있다.
+
 ## 타이머 일시정지
 
 `feat/timer-pause`. 타이머와 5분 응급처방, 시간 없이 하기를 멈췄다가 남은 시간 그대로 잇는다. 웹만 바뀐다. 규칙은 `docs/DECISIONS.md`에 있다.

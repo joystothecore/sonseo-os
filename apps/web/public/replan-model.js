@@ -1,4 +1,4 @@
-import { chain, getDayStart, realDate, rk, timeKey } from "./tasks-model.js";
+import { autoLength, chain, getDayStart, realDate, rk, taskLength, timeKey } from "./tasks-model.js";
 import { todayTopTasks, addMinutesHHMM } from "./now-model.js";
 
 export const mm = (time) => {
@@ -47,7 +47,11 @@ export const candidates = ({ items, chk }, day, picks = new Set()) =>
         (x) => x.id,
       ),
     );
-export const late = (items, now) => items.filter((x) => x.time && dayMinute(x.time) + (x.len ?? 50) <= now);
+export const late = (items, now, chk) =>
+  items.filter((x) => x.time && dayMinute(x.time) + taskLength(x, chk) <= now);
+// The length picked by hand, on this screen or before; null when there is none.
+export const setLength = (p, x) => (p.len.has(x.id) ? p.len.get(x.id) : (x.len ?? null));
+const lengthOf = (p, x) => setLength(p, x) ?? autoLength(x, p.chk);
 export function calendar(res, day) {
   const data = res?.data;
   if (!res?.ok || !data?.ok || data.degraded || !Array.isArray(data.events)) throw Error("schedule");
@@ -76,7 +80,7 @@ export function place(p, ids = p.keep) {
     no = [];
   for (const id of ids) {
     const x = p.items.find((x) => x.id === id),
-      d = p.len.get(id) ?? x.len ?? 50;
+      d = lengthOf(p, x);
     const starts = [
       up(p.now),
       ...p.events.map((e) => e.e).filter((m) => m > p.now),
@@ -121,7 +125,7 @@ export function changes(p, ids) {
     const o = out.find((o) => o.x === x),
       before = values(x);
     const after = o
-      ? { due_date: shift(p.day, Math.floor(o.s / 1440)), due_time: hhmm(o.s), duration_min: o.d }
+      ? { due_date: shift(p.day, Math.floor(o.s / 1440)), due_time: hhmm(o.s), duration_min: setLength(p, x) }
       : { ...before, due_date: realDate(shift(p.day, 1), x.time) };
     return { id: x.id, before, after, send: !o, status: "pending" };
   });

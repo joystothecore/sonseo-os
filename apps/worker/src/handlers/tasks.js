@@ -71,6 +71,9 @@ export async function handleTasks({ method, runtime, requestId, request, safeAud
     if (dueTime && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(dueTime)) {
       return jsonResponse({ ok: false, code: "INVALID_TIME_FORMAT", request_id: requestId }, { status: 400, requestId });
     }
+    if ("duration_min" in parsed.data && !validDuration(parsed.data.duration_min)) {
+      return jsonResponse({ ok: false, code: "INVALID_TASK_DURATION", request_id: requestId }, { status: 400, requestId });
+    }
     const idempotencyKey = request.headers.get("Idempotency-Key") ?? parsed.data.idempotency_key;
     if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
       return jsonResponse({ ok: false, code: "INVALID_TASK_KEY", request_id: requestId }, { status: 400, requestId });
@@ -83,6 +86,7 @@ export async function handleTasks({ method, runtime, requestId, request, safeAud
       notes: parsed.data.notes ?? "",
       rank: parsed.data.rank, starred: parsed.data.starred, deadline: parsed.data.deadline,
       parentId: parsed.data.parent_id,
+      ...("duration_min" in parsed.data && { durationMin: parsed.data.duration_min }),
       approvalId: `owner_web_${requestId}`,
       idempotencyKey
     });

@@ -18,6 +18,30 @@ export const timeKey = (time) =>
 // "Today" with an hour before the day starts means the coming night.
 export const plannedDate = (old, date, time, today = iso()) =>
   date === today && (!old || old.d !== date || old.time !== time) ? realDate(date, time) : date;
+// How long a task takes: what the owner picked, else ten minutes for each open
+// subtask, else fifty. Only a picked length is ever stored, so the automatic one
+// follows the subtasks.
+export const DEFAULT_LENGTH = 50;
+let finishedSteps = {};
+// Finished subtasks leave the list, so the card's own count tells them apart from
+// a task that never had any.
+export const setFinishedSteps = (steps) => (finishedSteps = steps || {});
+export const openSubtasks = (x, chk = []) =>
+  (x.sub || []).filter((s) => !s.checked && !chk.includes(s.id)).length;
+export const autoLength = (x, chk) =>
+  x.sub?.length || finishedSteps[x.id] > 0
+    ? Math.max(1, openSubtasks(x, chk)) * 10
+    : DEFAULT_LENGTH;
+export const taskLength = (x, chk) => x.len ?? autoLength(x, chk);
+// The lengths to offer; null is the automatic one.
+export function lengthChoices(x, chk) {
+  const auto = autoLength(x, chk);
+  return auto === DEFAULT_LENGTH && !x.sub?.length
+    ? [10, 30, null, 90]
+    : [null, ...[10, 30, 50, 90].filter((m) => m !== auto)];
+}
+export const pickedLength = (choice, len, auto) => (len ?? auto) === (choice ?? auto);
+export const clampLength = (value) => Math.max(5, Math.min(600, Math.round(value)));
 export function iso(n = 0, now = new Date()) {
   return new Date(now.getTime() + 9 * 3600000 - dayStart * 60000 + n * 86400000)
     .toISOString()
@@ -127,6 +151,7 @@ export function patch(old, x, today = iso()) {
   ]) {
     if (old?.[key] !== x[key]) out[name] = x[key] || empty;
   }
+  if ((old?.len ?? null) !== (x.len ?? null)) out.duration_min = x.len ?? null;
   if (x.time && !x.d && (out.due_time || out.due_date)) out.due_date = realDate(today, x.time);
   if ("notes" in out) out.notes_changed = true;
   return out;

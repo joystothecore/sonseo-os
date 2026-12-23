@@ -15,7 +15,13 @@ import {
   dead,
   ownDay,
   plannedDate,
+  autoLength,
+  clampLength,
+  lengthChoices,
+  openSubtasks,
+  pickedLength,
 } from "./tasks-model.js";
+import { hm } from "./now-model.js";
 import { targets } from "./overdue-model.js";
 export const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -139,6 +145,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
 <div class="tt"><input id="title" aria-label="제목" placeholder="할 일 제목" required  autocomplete="off"><button type="button" id="star" aria-label="별표"><svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5l-5.9 3.1 1.2-6.5L2.5 9.5l6.6-.9z"/></svg></button></div>
 <div class="f"><label for="date">날짜</label><input id="date" type="date"><div class="ch" id="dch"></div></div>
 <div class="f"><label for="time">시간</label><input id="time" type="time"><div class="ch" id="tch"></div><small id="night" hidden></small></div>
+<div class="f" id="lrow"><span>걸리는 시간</span><div class="ch" id="lch"></div></div>
 <div class="f"><label for="dead">마감일</label><input id="dead" type="date"></div>
 <div class="f"><span>우선순위</span><div class="ch" id="ranks"></div></div>
 <div id="children"></div><label class="ml" for="memo">메모</label><textarea id="memo" placeholder="메모 입력"></textarea>
@@ -224,6 +231,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     ed,
     original,
     last,
+    ownLength = false,
     blocked = false,
     liveMode = false,
     initialLoaded = false,
@@ -486,6 +494,9 @@ export function mountTasks(host, api, connected, publish, onComplete) {
           done: state.done,
           failed: state.failed,
           removedTopLevel: completedTop,
+          stepParents: removed
+            .filter((r) => r.parent && state.done.includes(resolve(r.x.id)))
+            .map((r) => resolve(r.parent)),
           undo,
         });
         if (res?.text && !error) text = res.text;
@@ -806,6 +817,32 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       .map((t, i) => c("rank", i, t, ed.rank == i))
       .join("");
     $("star").setAttribute("aria-pressed", ed.star);
+    lengths();
+  }
+  function lengths() {
+    $("lrow").hidden = !!ed.parentId;
+    const auto = autoLength(ed, S.chk),
+      choices = lengthChoices(ed, S.chk),
+      own = ownLength || !choices.some((m) => pickedLength(m, ed.len, auto)),
+      typed = $("ml")?.value,
+      open = openSubtasks(ed, S.chk);
+    const chip = (v, t, on) =>
+      `<button type="button" data-len="${v}" aria-pressed="${on}">${t}</button>`;
+    $("lch").innerHTML =
+      choices
+        .map((m) =>
+          chip(
+            m ?? "auto",
+            m ? hm(m) : ed.sub.length && open ? `하위 ${open}개, ${hm(auto)}` : hm(auto),
+            !own && pickedLength(m, ed.len, auto),
+          ),
+        )
+        .join("") +
+      chip("own", "직접", own) +
+      (own
+        ? `<input id="ml" type="number" inputmode="numeric" min="5" max="600" aria-label="걸리는 시간, 분">`
+        : "");
+    if (own) $("ml").value = typed ?? ed.len ?? auto;
   }
   let scheduleDay, events;
   async function suggest() {
@@ -837,6 +874,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   function children() {
     const box = $("children");
     box.replaceChildren();
+    lengths();
     if (!original || original.parentId) return;
     function move(i, j) {
       if (j < 0 || j >= ed.sub.length || i === j) return;
@@ -899,6 +937,8 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     if (x && x.id.startsWith("local-") && !draft)
       return say("추가 중이에요. 잠시만 기다려 주세요.");
     original = x;
+    ownLength = false;
+    $("ml")?.remove();
     $("title").setCustomValidity("");
     ed = structuredClone(
       draft ||
@@ -945,6 +985,9 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       else x[k] = value;
     }
     if (!x.t.trim() || x.sub.some((s) => !s.t.trim())) return;
+    const typed = $("ml")?.valueAsNumber;
+    if (typed !== undefined) x.len = Number.isFinite(typed) ? clampLength(typed) : null;
+    x.len ??= null;
     x.d = plannedDate(old, x.d, x.time);
     if (x.time && !x.d) x.d = patch(old, x).due_date || "";
     if (!old) {
@@ -1049,6 +1092,17 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     } else if (d.time != null) {
       $("time").value = d.time;
       chips();
+    } else if (d.len) {
+      ownLength = d.len === "own";
+      if (!ownLength) {
+        $("ml")?.remove();
+        ed.len = d.len === "auto" ? null : +d.len;
+      }
+      lengths();
+      if (ownLength) {
+        $("ml").focus();
+        $("ml").select();
+      } else root.querySelector(`[data-len="${d.len}"]`)?.focus();
     } else if (d.rank) {
       ed.rank = +d.rank;
       chips();

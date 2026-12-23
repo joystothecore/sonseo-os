@@ -104,7 +104,7 @@ test("slow updates serialize, preview now, duplicate ignored, selective payload 
   await f.start("undo");
   assert.equal(f.calls[3].id, "moved");
   assert.equal(f.calls[3].data.duration_min, null);
-  assert.equal(f.calls[3].data.expected.duration_min, 50);
+  assert.equal(f.calls[3].data.expected.duration_min, null);
   assert.equal(f.raw(), null);
 });
 test("undo while in flight cancels unsent work, undo failure retries only reverse", async () => {
@@ -138,7 +138,7 @@ test("unknown result uses fresh read before undo and never resends automatically
   await f.start();
   assert.equal(f.calls.length, 3);
   assert.equal(failed(f.store.record).length, 2);
-  f.io.read = async () => [{ ...f.items[0], time: "13:00", len: 50 }];
+  f.io.read = async () => [{ ...f.items[0], time: "13:00", len: null }];
   await f.start("undo");
   assert.deepEqual(
     f.calls.slice(3).map((c) => c.id),

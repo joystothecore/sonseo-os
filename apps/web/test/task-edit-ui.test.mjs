@@ -88,6 +88,8 @@ test("minimal patch and KST implicit date", () => {
     { due_date: today, due_time: "13:00" },
   );
   assert.deepEqual(patch(parent, { ...parent }), {});
+  assert.deepEqual(patch({ ...parent, len: null }, { ...parent, len: 90 }), { duration_min: 90 });
+  assert.deepEqual(patch({ ...parent, len: 90 }, { ...parent, len: null }), { duration_min: null });
 });
 test("schedule", () => {
   assert.deepEqual(slots(null, [], today), []);

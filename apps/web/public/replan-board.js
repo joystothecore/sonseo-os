@@ -1,5 +1,14 @@
 import { esc, hm, nowKstHHMM, todayKst } from "./now-model.js";
 import {
+  autoLength,
+  chain,
+  clampLength,
+  lengthChoices,
+  openSubtasks,
+  pickedLength,
+  timeKey,
+} from "./tasks-model.js";
+import {
   dayMinute,
   defaultEnd,
   hhmm,
@@ -16,6 +25,7 @@ import {
   refit,
   calendar,
   changes,
+  setLength,
 } from "./replan-model.js";
 import { createStore, outdated, failed, retryable } from "./replan-store.js";
 
@@ -55,6 +65,11 @@ export function mountReplan({
       `<button type="button" class="ab ${c}" data-r="${a}">${t}${n ? `<span>${n}</span>` : ""}</button>`,
     rpk = (a, t, on, n) =>
       `<button type="button" class="pk" role="radio" data-r="${a}" aria-checked="${on}"><i></i><b>${t}</b><small>${n || ""}</small></button>`;
+  const lengthText = (p, x) => {
+    const set = setLength(p, x),
+      subs = openSubtasks(x, p.chk);
+    return (set === null && subs ? `하위 ${subs}개 ` : "") + hm(set ?? autoLength(x, p.chk));
+  };
   // The calendar event running now, so a missing hour never looks like a mistake.
   const running = (p) =>
     p.events.filter((e) => e.s <= p.now && e.e > p.now).sort((a, b) => b.e - a.e)[0];
@@ -62,18 +77,37 @@ export function mountReplan({
     plan() {
       const p = plan,
         { out } = place(p),
-        go = plan.items.filter((x) => !p.keep.includes(x.id)),
-        k = out.length;
-      const L = [...out, ...p.events.filter((e) => e.e > plan.now && e.s < p.end)].sort(
-        (a, b) => a.s - b.s,
-      );
+        k = out.length,
+        n = p.items.length - k,
+        kept = p.events.filter((e) => e.e > p.now && e.s < p.end);
+      const row = (x) => {
+        const o = out.find((o) => o.x === x),
+          i = p.items.indexOf(x),
+          when = o
+            ? (p.now < 1440 && o.s >= 1440 ? "자정 넘어 " : "오늘 ") + hhmm(o.s)
+            : "내일" + (x.time ? " " + x.time : ""),
+          due = deadline(x),
+          text = `<b>${esc(x.t)}</b><span>${when}, ${lengthText(p, x)}</span>${due ? `<small>${due}</small>` : ""}`;
+        return (
+          `<div class="dy ${o ? "t" : ""}">` +
+          (o
+            ? `<button type="button" class="nm" data-r="one:${i}" aria-label="${esc(x.t)}, 걸리는 시간 고치기">${text}</button>`
+            : `<div class="nm">${text}</div>`) +
+          `<div class="tg2" role="group" aria-label="${esc(x.t)}"><button type="button" data-r="add:${i}" aria-pressed="${!!o}">오늘</button><button type="button" data-r="del:${i}" aria-pressed="${!o}">내일</button></div></div>`
+        );
+      };
+      const rows = [...p.items].sort(chain((x) => timeKey(x.time) || "99"));
+      const section = (title, list) =>
+        list.length ? `<h4 class="sm">${title}</h4><div>${list.map(row).join("")}</div>` : "";
       return (
-        rh("처음으로", "close", "지금 " + hhmm(plan.now)) +
-        `<h3 tabindex="-1">${k ? `오늘은<br>이 ${k}개만 해요` : "오늘은 쉬고<br>내일 해요"}</h3><div class="lf"><span>${endLabel(p.end)}까지 ${hm(free(p))} 남음</span><button type="button" data-r="until">바꾸기</button></div><div>${L.map((o) => (o.x ? `<button type="button" class="sl" data-r="one:${p.items.indexOf(o.x)}"><b>${hhmm(o.s)}</b><span>${esc(o.x.t)}</span><small>${hm(o.d)}${p.now < 1440 && o.s >= 1440 ? "<br>내일 날짜" : ""}</small></button>` : `<div class="sl e"><b>${hhmm(o.s)}</b><span>${esc(o.t)}</span><small>일정</small></div>`)).join("")}</div>` +
-        (go.length
-          ? `<h4>내일로 보낼 일 ${go.length}개</h4><div>${go.map((x) => `<div class="tm"><span>${esc(x.t)}${deadline(x) ? `<small>${deadline(x)}</small>` : ""}</span><button type="button" data-r="add:${p.items.indexOf(x)}" aria-label="${esc(x.t)} 오늘 할래">오늘 할래</button></div>`).join("")}</div><p class="inf">미루기 횟수에는 안 들어가요</p>`
+        rh("처음으로", "close", "지금 " + hhmm(p.now)) +
+        `<h3 tabindex="-1">오늘 할 것만 남겨요</h3><div class="lf"><span>${endLabel(p.end)}까지 ${hm(free(p))}, 오늘 ${k}개</span><button type="button" data-r="until">바꾸기</button></div>` +
+        section("시간이 지난 일", rows.filter((x) => p.late.has(x.id))) +
+        section("아직 남은 일", rows.filter((x) => !p.late.has(x.id))) +
+        (kept.length
+          ? `<p class="inf">${kept.map((e) => hhmm(e.s) + " " + esc(e.t)).join(", ")} 시간은 비워 뒀어요.</p>`
           : "") +
-        `<div class="en">${rbt("save", k ? "이대로 하기" : "전부 내일로 보내기")}</div>`
+        `<div class="en">${rbt("save", !k ? `${n}개 모두 내일로 보내기` : n ? `${n}개는 내일로 보내고 시작` : "이대로 시작")}</div>`
       );
     },
     one() {
@@ -81,10 +115,13 @@ export function mountReplan({
         x = p.items.find((x) => x.id == p.id),
         d = p.d,
         o = place(p).out.find((o) => o.x.id == p.id),
-        own = p.own || ![30, 50, 90].includes(d);
+        auto = autoLength(x, p.chk),
+        subs = openSubtasks(x, p.chk),
+        choices = lengthChoices(x, p.chk),
+        own = p.own || !choices.some((m) => pickedLength(m, d, auto));
       return (
-        rh("다시 짠 오늘", "plan", o ? hhmm(o.s) : "") +
-        `<h3 tabindex="-1">${esc(x.t)}</h3><h4>얼마나 걸릴까요?</h4><div role="radiogroup" aria-label="걸리는 시간">${[30, 50, 90].map((m) => rpk("d:" + m, hm(m), !own && d == m, m == 50 ? "기본" : "")).join("")}${rpk("own", "직접 정하기", own)}${own ? `<input class="wi" id="rn" type="number" inputmode="numeric" min="5" max="600" value="${d}" aria-label="걸리는 시간, 분">` : ""}</div><h4>순서와 날짜</h4>${rbt("first", "제일 먼저 하기", "sb")}${rbt("drop", "내일로 보내기", "sb")}<div class="en">${rbt("ok", "다 고쳤어요")}</div>`
+        rh("뒤로", "plan", o ? hhmm(o.s) : "") +
+        `<h3 tabindex="-1">${esc(x.t)}</h3><h4>얼마나 걸릴까요?</h4><div role="radiogroup" aria-label="걸리는 시간">${choices.map((m) => rpk("d:" + (m ?? "auto"), hm(m ?? auto), !own && pickedLength(m, d, auto), m ? "" : subs ? `하위 할 일 ${subs}개` : "기본")).join("")}${rpk("own", "직접 정하기", own)}${own ? `<input class="wi" id="rn" type="number" inputmode="numeric" min="5" max="600" value="${d ?? auto}" aria-label="걸리는 시간, 분">` : ""}</div><h4>순서와 날짜</h4>${rbt("first", "제일 먼저 하기", "sb")}${rbt("drop", "내일로 보내기", "sb")}<div class="en">${rbt("ok", "다 고쳤어요")}</div>`
       );
     },
     until() {
@@ -93,7 +130,7 @@ export function mountReplan({
         opt = options(p),
         own = p.own || !opt.includes(e);
       return (
-        rh(p.from == "last" ? "뒤로" : "다시 짠 오늘", p.from, "지금 " + hhmm(plan.now)) +
+        rh("뒤로", p.from, "지금 " + hhmm(plan.now)) +
         `<h3 tabindex="-1">오늘은<br>언제까지 할까요?</h3><div role="radiogroup" aria-label="끝나는 시각" style="margin-top:14px">${opt.map((v) => rpk("e:" + v, endLabel(v) + "까지", !own && e == v, hm(free(p, v)))).join("")}${rpk("own", "직접 정하기", own, own ? hm(free(p, e)) : "")}${own ? `<input class="wi" id="rt" type="time" value="${hhmm(e)}" aria-label="끝나는 시각">` : ""}</div><p class="inf">${running(p) ? `지금 '${esc(running(p).t)}' 일정이 ${endLabel(running(p).e)}까지 있어요.<br>` : ""}캘린더 일정 시간은 이미 뺐어요.${p.now < 1440 ? "<br>자정을 넘긴 일은 내일 날짜로 저장돼요." : ""}</p><div class="en">${rbt("re", "이 시간으로 다시 짜기")}</div>`
       );
     },
@@ -163,8 +200,30 @@ export function mountReplan({
     render();
     card("fin").focus({ preventScroll: true });
   }
+  // The calendar as last read. The greeting shows the time it leaves for today.
+  let seen = null;
+  async function schedule(day) {
+    const mine = (seen = { day, at: now(), events: seen?.day === day ? seen.events : null, busy: true });
+    let events = null;
+    try {
+      const res = await api("/api/schedule?start=" + shift(day, -7) + "&end=" + shift(day, 2), {
+        timeoutMs: 20000,
+      });
+      events = calendar(res, day);
+    } catch {}
+    Object.assign(mine, { events, failed: !events, busy: false });
+    return events;
+  }
+  function peek(day) {
+    if (seen?.day === day && (seen.busy || now() - seen.at < (seen.failed ? 60_000 : 300_000))) return;
+    schedule(day).then(render);
+  }
   const old = (state) => state.liveMode && !state.supportsDuration;
   async function open() {
+    if (store.busy) {
+      close();
+      return say("저장하고 있어요. 잠시 뒤 다시 눌러 주세요");
+    }
     const state = tasks.getState(),
       day = todayKst(now()),
       items = candidates(state, day, picks());
@@ -174,19 +233,21 @@ export function mountReplan({
       close();
       return say(outdated);
     }
-    const p = (plan = { day, items: structuredClone(items), end: 1440, len: new Map() });
+    const p = (plan = {
+      day,
+      items: structuredClone(items),
+      chk: state.chk,
+      end: 1440,
+      len: new Map(),
+      late: new Set(late(items, minute(), state.chk).map((x) => x.id)),
+    });
     show("loading");
     render();
-    const res = await api("/api/schedule?start=" + shift(day, -7) + "&end=" + shift(day, 2), {
-      timeoutMs: 20000,
-    });
+    const events = await schedule(day);
     if (p !== plan) return;
     if (day !== todayKst(now())) return open();
-    try {
-      p.events = calendar(res, day);
-    } catch {
-      return show("error");
-    }
+    if (!events) return show("error");
+    p.events = events;
     p.now = minute();
     p.end = defaultEnd(p.now);
     auto(p);
@@ -204,6 +265,7 @@ export function mountReplan({
     }
     if (plan.day !== day) return open();
     const slots = place(plan, ids).out;
+    plan.chk = state.chk;
     const fresh = place({ ...plan, now: current }, ids);
     if (
       JSON.stringify(plan.items) !== JSON.stringify(items) ||
@@ -213,6 +275,7 @@ export function mountReplan({
     ) {
       plan.items = structuredClone(items);
       plan.now = current;
+      plan.late = new Set(late(items, current, state.chk).map((x) => x.id));
       if (current >= 1440 && plan.end <= current) plan.end = defaultEnd(current);
       const lost = refit(plan, ids);
       if (free(plan) <= 30) auto(plan);
@@ -266,12 +329,12 @@ export function mountReplan({
       case "one": {
         const x = p.items[+v];
         p.id = x.id;
-        p.d = p.len.get(x.id) ?? x.len ?? 50;
+        p.d = setLength(p, x);
         p.own = false;
         return show("one");
       }
       case "d":
-        p.d = +v;
+        p.d = v === "auto" ? null : +v;
         p.own = false;
         return stay();
       case "own":
@@ -283,7 +346,7 @@ export function mountReplan({
       case "first": {
         const input = overlay("rn");
         if (input && (!input.value || !Number.isFinite(input.valueAsNumber))) return input.focus();
-        p.len.set(p.id, input ? Math.max(5, Math.min(600, Math.round(input.valueAsNumber))) : p.d);
+        p.len.set(p.id, input ? clampLength(input.valueAsNumber) : p.d);
         if (a === "first") p.keep = [p.id, ...p.keep.filter((i) => i !== p.id)];
         const lost = refit(p);
         if (lost) say("시간이 모자라서 " + lost + "개는 내일로 넘겼어요");
@@ -293,12 +356,16 @@ export function mountReplan({
         p.keep = p.keep.filter((i) => i !== p.id);
         return show("plan");
       case "add": {
+        if (p.keep.includes(p.items[+v].id)) return;
         const k = [...p.keep, p.items[+v].id];
         if (place(p, k).no.length)
           return say("시간이 모자라요. 하나를 빼거나 끝나는 시각을 바꿔 주세요");
         p.keep = k;
-        return show("plan");
+        return stay();
       }
+      case "del":
+        p.keep = p.keep.filter((i) => i !== p.items[+v].id);
+        return stay();
       case "save":
         return save(p.keep);
       case "none":
@@ -320,9 +387,18 @@ export function mountReplan({
     const r = store.record,
       undo = store.undo?.day === day ? store.undo : null,
       n = undo?.rows.filter((x) => x.send).length;
-    const count = late(candidates(state, day, picks()), minute()).length;
-    line.hidden =
-      !state.replanReady || timer || !state.initialLoaded || state.blocked || !(undo || count);
+    const count = late(candidates(state, day, picks()), minute(), state.chk).length;
+    const ready = !!state.replanReady && !timer && state.initialLoaded && !state.blocked;
+    if (ready && count && !plan && !store.busy && !old(state)) peek(day);
+    // Without the calendar nothing can be planned, so the card stays usable and
+    // the line below it offers another try.
+    const current = seen?.day === day ? seen : null;
+    const greet = ready && count > 0 && !old(state) && !(current?.failed);
+    const left =
+      greet && current?.events
+        ? free({ now: minute(), end: defaultEnd(minute()), events: current.events })
+        : null;
+    line.hidden = !ready || !(undo || (count && !greet));
     card("rpt").textContent = undo
       ? n
         ? "내일로 " + n + "개 보냈어요"
@@ -353,7 +429,7 @@ export function mountReplan({
         if (plan?.day && plan.day !== todayKst(now())) open();
       });
     pane.getRootNode().host.toggleAttribute("data-replan", !!plan);
-    return { open: !!plan, finished: !!n && undo.rows.every((x) => x.send) };
+    return { open: !!plan, greet, left, finished: !!n && undo.rows.every((x) => x.send) };
   }
   return {
     sync,

@@ -209,6 +209,7 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
     if (!key) stop("IDEMPOTENCY_KEY_REQUIRED");
     if (!input.title) stop("EMPTY_TASK_TITLE");
     if (input.parentId != null && (typeof input.parentId !== "string" || !input.parentId.trim())) stop("INVALID_TASK_PARENT");
+    if (input.durationMin != null && !validDuration(input.durationMin)) stop("INVALID_TASK_DURATION");
     const marker = "SONSEO_CREATE_KEY=" + await sha256Hex(key);
     const { lists, entries } = await readAll({ showHidden: "true", showCompleted: "true",
       updatedMin: new Date(now() - 86400000).toISOString() });
@@ -221,6 +222,7 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       slot = parent.slot;
     }
     const meta = ["SONSEO OS approved write (" + input.approvalId + ")", marker, "SONSEO_CREATED=" + new Date(now()).toISOString()];
+    if (input.durationMin != null) meta.push("SONSEO_DURATION_MIN=" + input.durationMin);
     const body = changes({ title: "", parent: input.parentId }, { dueDate: "today", ...input }, today(), meta.join("\n"));
     if ([...body.notes].length > 8192) stop("TASK_NOTES_TOO_LONG");
     const dest = await ensure(lists, slot);
