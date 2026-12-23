@@ -692,7 +692,7 @@ test("owner export classifies every migrated table and restores all rows with no
   assert.equal(snapshot.data.goals[0].progress_note, "note");
   const migrated = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
   assert.deepEqual([...Object.keys(snapshot.data), ...snapshot.excluded_tables].sort(), migrated.map(r => r.name).sort());
-  assert.deepEqual(Object.keys(snapshot.data).sort(), "sessions messages memos goals recovery_tasks recovery_sessions timer_sessions shared_profiles context_packages notifications proactive_prefs daily_cycles daily_core_tasks daily_reviews proactive_events proactive_candidates".split(" ").sort());
+  assert.deepEqual(Object.keys(snapshot.data).sort(), "sessions messages memos goals recovery_tasks recovery_sessions timer_sessions shared_profiles context_packages notifications proactive_prefs daily_cycles daily_core_tasks daily_reviews proactive_events proactive_candidates now_state now_events".split(" ").sort());
   for (const [table, rows] of Object.entries(snapshot.data)) {
     if (table !== "messages") assert.ok(rows.every(row => row.owner_id === OWNER_EMAIL));
   }
@@ -715,7 +715,7 @@ test("owner export classifies every migrated table and restores all rows with no
   assert.equal((await call("backup/export")).status, 503);
 });
 
-test("all 16 memory tables restore with D1 columns and CLI never prints row contents", async t => {
+test("all 18 memory tables restore with D1 columns and CLI never prints row contents", async t => {
   const store = createInMemoryOperationalStore();
   const nowIso = "2026-12-23T01:00:00Z";
   for (const ownerId of ["first", "second"]) {
@@ -736,11 +736,32 @@ test("all 16 memory tables restore with D1 columns and CLI never prints row cont
     await store.upsertDailyReview(input);
     await store.saveProactiveEvent({ ...input, event: { decision: "allow" } });
     await store.saveProactiveCandidate({ ...input, candidate: {} });
+    await store.saveNowState({
+      ownerId,
+      expectedVersion: 0,
+      dataJson: JSON.stringify({ plan: { w: 50, r: 10 }, wishes: [], wants: [], rewards: {}, timer: null }),
+      nowIso
+    });
+    await store.recordNowEvent({
+      ownerId,
+      event: {
+        id: ownerId === "first" ? "00000000-0000-4000-8000-000000000001" : "00000000-0000-4000-8000-000000000002",
+        kind: "done",
+        task_id: "t1",
+        title: "hidden-text",
+        minutes: 10,
+        counts_today: 1,
+        left_count: 1,
+        reason: ""
+      },
+      todayKst: "2026-12-23",
+      nowIso
+    });
   }
   const response = await handleBackupExport({ method: "GET", requestId: "fixture", store,
     ownerId: "first", nowFn: Date.now, safeAudit: async () => {} });
   const file = await response.json();
-  assert.equal(Object.keys(file.counts).length, 16);
+  assert.equal(Object.keys(file.counts).length, 18);
   assert.ok(Object.values(file.counts).every(n => n === 1));
   const { verifyRestore } = await import("../../../scripts/verify-restore.mjs");
   const raw = JSON.stringify(file);

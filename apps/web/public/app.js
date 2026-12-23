@@ -2764,15 +2764,18 @@ function wireEvents() {
       const file = res.data;
       if (!res.ok || file?.ok !== true || file.schema_version !== "sonseo-os-backup-v2" ||
           file.storage !== "cloudflare_d1") throw Error();
-      const tables = [
+      const tables16 = [
         "sessions", "messages", "memos", "goals", "recovery_tasks", "recovery_sessions",
         "timer_sessions", "shared_profiles", "context_packages", "notifications", "proactive_prefs",
         "daily_cycles", "daily_core_tasks", "daily_reviews", "proactive_events", "proactive_candidates"
       ];
+      const tables18 = [...tables16, "now_state", "now_events"];
       const { data, counts, checksum_sha256 } = file;
-      if (Object.keys(data).length !== tables.length || Object.keys(counts).length !== tables.length ||
-          !tables.every(t => Array.isArray(data[t]) && counts[t] === data[t].length &&
-            data[t].every(row => row && typeof row === "object" && !Array.isArray(row)))) throw Error();
+      const validSet = (tables) =>
+        Object.keys(data).length === tables.length && Object.keys(counts).length === tables.length &&
+        tables.every(t => Array.isArray(data[t]) && counts[t] === data[t].length &&
+          data[t].every(row => row && typeof row === "object" && !Array.isArray(row)));
+      if (!validSet(tables16) && !validSet(tables18)) throw Error();
       const digest = async value => {
         const bytes = new TextEncoder().encode(JSON.stringify(value));
         const hash = await crypto.subtle.digest("SHA-256", bytes);

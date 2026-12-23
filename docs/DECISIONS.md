@@ -20,3 +20,9 @@
 동일 이름은 첫 목록을 선택한다. 하위 항목의 순위는 부모와 분리되지 않도록 메모만 바꾼다. 앱용 형식 전체와 일치하는 줄은 예약되어 사용자 메모 입력에서 거절한다. 원문과 앱용 줄을 합쳐 8,192자를 넘으면 저장하지 않는다.
 
 [Tasks 리소스](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks) · [목록 간 이동](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks/move)
+
+# 지금 할 일 카드 저장 위치 결정
+
+- 할 일 자체(제목, 날짜, 순위, 완료 여부)의 원본은 계속 Google Tasks다. 지금 할 일 API로 할 일을 만들거나 고치거나 완료하지 않는다.
+- D1(`now_state`, `now_events`)에는 앱에서 쓴 기록만 둔다: 모은 시간, 미룬 횟수, 못한 이유, 날마다 끝낸 수, 바라는 것 문구, 걸어 둔 보상, 타이머 상태.
+- 아이디어는 기존 `POST /api/memos`에 `kind: "idea"`로 저장한다.

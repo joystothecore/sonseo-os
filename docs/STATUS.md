@@ -6,9 +6,13 @@
 - 소유자별 D1 내보내기와 로컬 SQLite 복원 대조 (`node scripts/verify-restore.mjs <파일>`)
 - npm 워크스페이스 lockfile 정비와 Node 22 및 최신 LTS CI
 
-## S1-2 할 일 다이얼 검토 중
+## 지금 할 일 카드 1단계 (서버) 검토 중
 
-`feat/tasks-dial`에서 오늘 카드와 타임테이블에 같은 편집·완료·되돌리기를 연결했다. 체크 ID와 정렬만 기기에 기억한다. 저장은 직렬 처리하며, 연결 오류 또는 구형 Worker에서는 쓰기를 막는다. 합성 데이터로 검증했으며 실제 Google 계정, 모바일 터치 및 운영 배포는 미검증이다. 저장 대기열은 페이지를 닫으면 유지되지 않는다.
+`feat/now-server`에서 지금 할 일 카드 기록용 D1 표(`now_state`, `now_events`)와 API(`GET /api/now`, `PATCH /api/now/state`, `POST /api/now/events`, `POST /api/now/events/:id/undo`), 18개 표 백업·복원(예전 16개 표 호환)을 추가했다. 화면은 다음 단계에서 만든다.
+
+## S1-2 할 일 다이얼 완료
+
+2026-12-23 배포와 손서 확인을 마쳤다. 오늘 카드와 타임테이블에 같은 편집·완료·되돌리기를 연결했고, 체크 ID와 정렬만 기기에 기억한다. 저장 대기열은 페이지를 닫으면 유지되지 않는다.
 
 ## S1-1 서버
 

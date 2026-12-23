@@ -15,6 +15,7 @@ import { handleTimer } from "./handlers/timer.js";
 import { handleSchedule } from "./handlers/schedule.js";
 import { handleApprovals, handleApprovalAction } from "./handlers/approvals.js";
 import { handleMemos, handleMemoEdit } from "./handlers/memos.js";
+import { handleNowGet, handleNowStatePatch, handleNowEventsPost, handleNowEventUndo } from "./handlers/now.js";
 import { handleMemorySearch, handleMemoryList, handleMemoryViews } from "./handlers/memory-read.js";
 import {
   handleMemoryCandidates,
@@ -295,6 +296,23 @@ export function createWorkerApp(deps = {}) {
       // 6c. Micro-Start Timer History (for lifestyle feedback): GET/POST /api/timer/history
       if (pathname === "/timer/history" || pathname === "/api/timer/history") {
         return await handleTimer({ method, url, store, ownerId, requestId, request, nowFn });
+      }
+
+      if (pathname === "/now" || pathname === "/api/now") {
+        return await handleNowGet({ method, requestId, url, nowFn, store, ownerId });
+      }
+
+      if (pathname === "/now/state" || pathname === "/api/now/state") {
+        return await handleNowStatePatch({ method, requestId, request, nowFn, store, ownerId });
+      }
+
+      if (pathname === "/now/events" || pathname === "/api/now/events") {
+        return await handleNowEventsPost({ method, requestId, request, nowFn, store, ownerId });
+      }
+
+      const nowUndoMatch = pathname.match(/^\/(?:api\/)?now\/events\/([^/]+)\/undo$/);
+      if (nowUndoMatch) {
+        return await handleNowEventUndo({ method, requestId, match: nowUndoMatch, nowFn, store, ownerId });
       }
 
       if (pathname === "/schedule" || pathname === "/api/schedule") {

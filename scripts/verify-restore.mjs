@@ -4,10 +4,23 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { included, excluded, orderKey, snapshotCounts } from "../apps/worker/src/owner-export.js";
+import { included, excluded, orderKey } from "../apps/worker/src/owner-export.js";
 
+const legacyIncluded = included.filter(t => t !== "now_state" && t !== "now_events");
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const migrations = new URL("../apps/worker/migrations/", import.meta.url);
+
+function resolveTables(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid table set");
+  const keys = Object.keys(data);
+  if (keys.length === included.length && included.every(t => Array.isArray(data[t]))) return included;
+  if (keys.length === legacyIncluded.length && legacyIncluded.every(t => Array.isArray(data[t]))) return legacyIncluded;
+  throw Error("Invalid table set");
+}
+
+function countsForTables(data, tables) {
+  return Object.fromEntries(tables.map(table => [table, data[table].length]));
+}
 
 function restoreTable(db, table, rows) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
@@ -35,7 +48,8 @@ export function verifyRestore(raw) {
   assert.ok(["cloudflare_d1", "in_memory"].includes(file.storage));
   assert.equal(file.checksum_sha256, digest(file.data));
   assert.deepEqual(file.excluded_tables, excluded);
-  assert.deepEqual(file.counts, snapshotCounts(file.data));
+  const tables = resolveTables(file.data);
+  assert.deepEqual(file.counts, countsForTables(file.data, tables));
 
   const db = new DatabaseSync(":memory:");
   try {
@@ -44,13 +58,14 @@ export function verifyRestore(raw) {
     }
     db.exec("PRAGMA foreign_keys = ON");
     const owners = new Set();
-    for (const table of included) {
+    for (const table of tables) {
       const rows = file.data[table];
       if (table !== "messages") for (const row of rows) owners.add(row.owner_id);
       restoreTable(db, table, rows);
     }
     assert.ok(owners.size <= 1);
     assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+    db._restoredTables = tables;
     return db;
   } catch (error) {
     db.close();
@@ -73,7 +88,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const db = verifyRestore(raw);
     try {
-      for (const table of included) {
+      for (const table of db._restoredTables || included) {
         const { n } = db.prepare(`SELECT count(*) AS n FROM ${table}`).get();
         console.log(table, n, "PASS");
       }

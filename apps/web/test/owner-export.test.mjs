@@ -63,4 +63,32 @@ test("verified D1 export downloads once with a 30 second request timeout", async
   assert.equal(result.downloads, 1);
   assert.equal(result.alerts.length, 1);
   assert.doesNotMatch(result.alerts[0], /실패/);
+
+  const data18 = { ...data, now_state: [], now_events: [] };
+  const file18 = {
+    ok: true,
+    schema_version: "sonseo-os-backup-v2",
+    storage: "cloudflare_d1",
+    data: data18,
+    checksum_sha256: digest(data18),
+    counts: Object.fromEntries(Object.keys(data18).map(t => [t, 0]))
+  };
+  file18.envelope_sha256 = digest(file18);
+  const res18 = await run(true, { ok: true, data: file18 });
+  assert.equal(res18.downloads, 1);
+  assert.doesNotMatch(res18.alerts[0], /실패/);
+
+  const data17 = { ...data, now_state: [] };
+  const file17 = {
+    ok: true,
+    schema_version: "sonseo-os-backup-v2",
+    storage: "cloudflare_d1",
+    data: data17,
+    checksum_sha256: digest(data17),
+    counts: Object.fromEntries(Object.keys(data17).map(t => [t, 0]))
+  };
+  file17.envelope_sha256 = digest(file17);
+  const res17 = await run(true, { ok: true, data: file17 });
+  assert.equal(res17.downloads, 0);
+  assert.match(res17.alerts[0], /실패/);
 });
