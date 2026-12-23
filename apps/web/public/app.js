@@ -6,6 +6,23 @@ import { mountNow } from "./now-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
+const SCREEN_VERSION = "38";
+function screenReady() {
+  if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
+  try {
+    const key = "screen.reload." + SCREEN_VERSION;
+    if (!sessionStorage.getItem(key)) {
+      sessionStorage.setItem(key, "1");
+      location.reload();
+      return false;
+    }
+  } catch {}
+  document.body.textContent = "새 버전을 받는 중이에요. 앱을 닫았다 다시 열어 주세요";
+  return false;
+}
+
+if (screenReady()) startApp();
+function startApp() {
 const DEFAULT_API_BASE =
   typeof window !== "undefined" && window.location.hostname.endsWith(".pages.dev")
     ? ""
@@ -288,6 +305,7 @@ function switchTab(tabName, direction = null) {
     b.classList.toggle("active", b.dataset.tab === tabName);
   });
   $("chatForm").classList.toggle("hidden", tabName !== "chat");
+  if (tabName === "today") nowCard?.showToday();
 }
 
 function parseHHMMToMinutes(hhmm, fallback = 540) {
@@ -1997,6 +2015,7 @@ async function syncWithBackend() {
     if (!state.lastSyncError) state.lastSyncError = err?.message || "offline";
   }
   state.liveConnected = false;
+  tasks.connectionChecked();
   state.aiServerAvailable = false;
   state.geminiPaidAvailable = false;
   for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
@@ -2883,6 +2902,7 @@ function wireEvents() {
         if (e.touches.length !== 1 || state.activeTab === "chat") return;
         const tag = String(e.target?.tagName || "").toUpperCase();
         if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
+        if ($("nowOverlays").hasAttribute("data-replan")) return;
         if (e.target?.closest?.('[data-no-swipe="true"]')) return;
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
@@ -4190,3 +4210,4 @@ syncWithBackend().then(() => {
 setInterval(() => {
   if (state.calendarView === "day") renderTimetable();
 }, 60_000);
+}

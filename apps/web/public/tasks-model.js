@@ -63,6 +63,7 @@ export function tree(rows) {
     parentId: x.parentId,
     t: x.title,
     d: x.dueDate === "unscheduled" ? "" : x.dueDate || "",
+    len: x.durationMin ?? null,
     time: x.dueTime || "",
     m: x.notes || "",
     dl: x.deadline || "",

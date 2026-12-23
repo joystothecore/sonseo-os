@@ -2570,6 +2570,7 @@ textarea:focus {
 }
 
 /* Safari has no :host-context, so dark colours for the shadow cards are set on their hosts. */
+body:has(#nowOverlays[data-replan]) .bottom-nav { display: none; }
 [data-theme="dark"] #nowFocusCard,
 [data-theme="dark"] #nowOverlays {
   --rose: #e795a7;

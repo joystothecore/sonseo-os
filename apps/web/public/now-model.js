@@ -74,15 +74,17 @@ export function liveTasks(items) {
   return (Array.isArray(items) ? items : []).filter((x) => !x.arc);
 }
 
+export const runsToday = (x, today) => group(x, today) === 0 && (!x.d || x.d <= today);
+
 export function todayTopTasks(items, today = todayKst()) {
-  return liveTasks(items).filter((x) => group(x, today) === 0);
+  return liveTasks(items).filter((x) => runsToday(x, today));
 }
 
 export function pickQueue(items, chk = [], nowHHMM = nowKstHHMM(), today = todayKst()) {
   const checked = new Set(Array.isArray(chk) ? chk : []);
   const bucket = (x) => (!x.time ? 1 : x.time <= nowHHMM ? 0 : 2);
   return liveTasks(items)
-    .filter((x) => group(x, today) === 0 && !checked.has(String(x.id)))
+    .filter((x) => runsToday(x, today) && !checked.has(String(x.id)))
     .sort(
       chain(
         bucket,
@@ -248,7 +250,7 @@ export function computeRewardsForCompletion(
     const rw = rewards?.[task.id] || DEFAULT_REWARD;
     const minutes = Math.max(0, Math.round(Number(rw.m) || DEFAULT_REWARD.m));
     const title = String(rw.t || DEFAULT_REWARD.t);
-    const countsToday = group(task, today) === 0;
+    const countsToday = runsToday(task, today);
     totalMinutes += minutes;
     if (countsToday) todayDoneDelta += 1;
     entries.push({ task, reward: { t: title, m: minutes }, countsToday });

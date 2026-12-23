@@ -207,6 +207,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
 
   init.items.forEach((x, i) => {
     x.id = String(i + 1);
+    x.len = null;
     x.createdAt = String(x.u + 20);
     x.sub = x.sub.map(([t, rank], j) => ({
       id: x.id + "-" + j,
@@ -233,9 +234,14 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       } catch {}
     }
   };
+  let onMutation = () => {};
+  let checkedConnection = false;
+  let supportsDuration = true;
   function getState() {
     return {
       items: S.items,
+      replanReady: liveMode ? connected() && initialLoaded && !blocked : checkedConnection && !connected(),
+      supportsDuration,
       chk: S.chk,
       blocked,
       liveMode,
@@ -323,6 +329,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       return block();
     }
     blocked = false;
+    supportsDuration = [...res.data.tasks, ...res.data.archived].every(x => Object.hasOwn(x, "durationMin"));
     initialLoaded = true;
     $("notice").textContent = "";
     S.items = [
@@ -358,6 +365,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
           body: JSON.stringify({ approval_confirmed: true, ...fields }),
         },
       );
+      if (fields.expected && [401,403].includes(r.status)) return {ok:false,code:"DISCONNECTED"};
       const data = r.data;
       if (typeof data.ok !== "boolean" || (!r.ok && data.ok)) throw Error();
       const next = data.task?.id || data.task_id;
@@ -407,6 +415,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     if (!ids.length) return say("먼저 할 일을 체크해 주세요");
     if (!writable()) return;
     const state = {};
+    onMutation(ids);
     const checked = [...S.chk];
     const removed = [];
     for (const list of [S.items, ...S.items.map((x) => x.sub)]) {
@@ -487,6 +496,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     const checks = [x, ...x.sub]
       .map((s) => s.id)
       .filter((k) => S.chk.includes(k));
+    onMutation([x.id]);
     x.arc = to;
     S.chk = S.chk.filter((k) => !checks.includes(k));
     refresh();
@@ -812,6 +822,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     } catch {}
   }
   function toggle(id) {
+    onMutation([]);
     S.chk = S.chk.includes(id) ? S.chk.filter((k) => k !== id) : [...S.chk, id];
     refresh();
   }
@@ -947,6 +958,8 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       return;
     }
     $("dlg").close();
+    if (old) x.id = resolve(x.id);
+    onMutation([x.id]);
     if (old) list[list.findIndex((z) => z.id === old.id)] = x;
     else list.unshift(x);
     refresh();
@@ -1061,6 +1074,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     x.key = draft.key;
     x.id = "local-" + x.key;
     x.createdAt = new Date().toISOString();
+    onMutation([x.id]);
     S.items.unshift(x);
     refresh();
     return new Promise((resolveDone) => {
@@ -1084,6 +1098,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     if (!writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
     const target = find(id);
     if (!target) return Promise.resolve({ ok: false, code: "NOT_FOUND" });
+    onMutation([target.id]);
     const prevDate = target.d || "";
     target.d = dueDate || "";
     refresh();
@@ -1105,6 +1120,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     if (!ids.length) return none([]);
     if (!writable()) return none([{ code: "BLOCKED" }]);
     const state = {};
+    onMutation(ids);
     const checked = [...S.chk];
     const removed = [];
     for (const list of [S.items, ...S.items.map((x) => x.sub)]) {
@@ -1173,6 +1189,22 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   }
   return {
     load,
+    connectionChecked() { checkedConnection = true; notify(); },
+    replan: {
+      find, resolve, refresh, enqueue,
+      listen(fn) { onMutation = fn; },
+      async read() {
+        if (!liveMode) return S.items;
+        const r = await api("/api/tasks", {timeoutMs:20000});
+        if (!r.ok || !valid(r.data) || r.data.tasks.some(x => !Object.hasOwn(x, "durationMin"))) throw Error("tasks");
+        return tree(r.data.tasks);
+      },
+      update(id, fields) {
+        if (!liveMode && !connected()) return {ok:true,code:"TASK_UPDATED",task:{id,durationMin:find(id)?.len??null}};
+        if (!connected() || !liveMode || navigator.onLine === false) return {code:"DISCONNECTED"};
+        return send(id,"update",fields);
+      },
+    },
     complete,
     edit: (id) => open(find(id)),
     getState,

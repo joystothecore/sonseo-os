@@ -1477,3 +1477,204 @@ dialog::backdrop {
   background: var(--sub);
   color: var(--mute);
 }
+
+/* Replan */
+#rps {
+  max-width: 692px;
+  margin: 0 auto 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+}
+#rps {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 18px;
+  font-size: 16px;
+  font-weight: 600;
+}
+#rps button {
+  min-height: 46px;
+  font-size: 17px;
+  font-weight: 750;
+  color: var(--rose);
+  white-space: nowrap;
+}
+#rp {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  overflow-y: auto;
+  background: var(--card);
+  color: var(--ink);
+}
+#rp[hidden] {
+  display: none;
+}
+#rp .home,
+#rp .nt {
+  color: inherit;
+}
+#rp .nt > span {
+  color: var(--mute);
+}
+#rp .fi > * {
+  flex: none;
+}
+#rp h3 {
+  margin: 16px 0 0;
+  font-size: 28px;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+#rp h3:focus {
+  outline: 0;
+}
+#rp h4 {
+  margin: 26px 0 4px;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 800;
+}
+.lf {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 16px;
+  color: var(--mute);
+}
+.lf button,
+.tm button {
+  min-height: 44px;
+  font-weight: 750;
+  color: var(--rose);
+  white-space: nowrap;
+}
+.sl {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 58px;
+  padding: 8px 0;
+  text-align: start;
+  border-top: 1px solid var(--line);
+}
+.sl:first-child {
+  border: 0;
+}
+.sl b {
+  font-size: 18px;
+  font-weight: 750;
+  color: var(--rose);
+  font-variant-numeric: tabular-nums;
+}
+.sl span {
+  font-size: 18px;
+  line-height: 25px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.sl small {
+  font-size: 15px;
+  color: var(--mute);
+  text-align: end;
+  padding-left: 8px;
+}
+.sl.e b,
+.sl.e span {
+  color: var(--mute);
+  font-weight: 550;
+}
+.tm {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  border-top: 1px solid var(--line);
+  font-size: 17px;
+}
+.tm:first-of-type {
+  border: 0;
+}
+.tm small {
+  display: block;
+  font-size: 14px;
+  line-height: 19px;
+  font-weight: 600;
+  color: var(--warn);
+}
+.tm span {
+  overflow-wrap: anywhere;
+  padding: 6px 0;
+}
+.tm button {
+  font-size: 15px;
+}
+#rp .en {
+  margin: auto 0 -22px;
+  padding: 14px 0 22px;
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+}
+#rp .en .ab {
+  margin-top: 0;
+}
+#rp .en .ab + .ab {
+  margin-top: 12px;
+}
+#rp .inf {
+  margin: 14px 0 0;
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--mute);
+}
+#rp .pk {
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  min-height: 60px;
+}
+#rp .pk small {
+  font-size: 15px;
+  color: var(--mute);
+}
+#rp .wi {
+  margin: 0 0 6px;
+  font-weight: 650;
+}
+#rp .wi:focus-visible {
+  outline: 0;
+}
+.bt1 {
+  margin: 44px 0 0;
+  font-size: 16px;
+  font-weight: 750;
+  color: var(--rose);
+}
+.bt2 {
+  margin: 4px 0 0;
+  font-size: 36px;
+  line-height: 1.22;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+#rps[hidden] {
+  display: none;
+}
+#rp h3 {
+  font-family: "Pretendard Variable", Pretendard, system-ui, sans-serif;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+#rp:not([hidden]) ~ #toast {
+  bottom: 112px;
+  max-width: calc(100% - 32px);
+  white-space: normal;
+}

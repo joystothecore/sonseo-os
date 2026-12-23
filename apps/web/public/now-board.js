@@ -1,4 +1,5 @@
-import { group, off } from "./tasks-model.js";
+import { mountReplan } from "./replan-board.js";
+import { off } from "./tasks-model.js";
 import * as PX from "./pixel-plants.js";
 import {
   CAT_VIDEOS,
@@ -43,6 +44,7 @@ import {
   timerFinished,
   timerRemainingMs,
   todayKst,
+  runsToday,
   todayTopTasks,
   weekInfo,
   youtubeEmbedUrl,
@@ -83,7 +85,7 @@ export function mountNow({
     document.documentElement.style.overflow = locked ? "hidden" : "";
   },
   nowFn = () => Date.now(),
-  storage = typeof localStorage !== "undefined" ? localStorage : null,
+  storage = (() => { try { return globalThis.localStorage; } catch { return null; } })(),
   uuid = () => crypto.randomUUID(),
 }) {
   // Once live, a lost connection must not fall back to demo records.
@@ -127,7 +129,7 @@ export function mountNow({
   <div class="gain" id="g1"></div>
   <div class="nb"><button id="fin" type="button">실행하기</button><button id="other" type="button" hidden>다른 일</button></div>
   <div class="low"><button id="hate" type="button" hidden>하기 싫어</button><button id="bank" type="button" hidden></button></div>
-</section>`;
+</section><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>`;
 
   ovRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="foc" aria-label="하는 중" hidden><div class="fi">
@@ -177,6 +179,7 @@ export function mountNow({
 </form></dialog>
 <dialog id="gar" aria-labelledby="gh"><div class="pg"><div class="ph"><button class="home" id="h4" type="button">처음으로</button><div class="pt3" id="gt" role="tablist"></div><h2 id="gh"></h2><p id="gp"></p><button id="wkb" type="button"></button></div><div id="sc"></div></div></dialog>
 <dialog id="wis" aria-labelledby="wih"><form class="pg" id="wif"><button class="home" id="h5" type="button">처음으로</button><h2 id="wih" style="margin-top:14px">내가 바라는 것</h2><p class="ld">할 일마다 내용에 맞는 문구가 보여요.<br>한 번만 적어 두면 돼요.</p><div id="wl"></div><p class="tip"><b>이렇게 골라요</b>할 일 제목에 '기출'이 있으면 '기출'을 적어 둔 문구가 나와요. 맞는 단어가 없으면 문구를 비워 둬요.</p><button class="go" id="wis2" type="submit">저장</button></form></dialog>
+<section id="rp" data-no-swipe="true" aria-label="오늘 다시 짜기" hidden><div class="fi" id="rb"></div></section>
 <div id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>`;
 
   const storageKey = () =>
@@ -883,6 +886,7 @@ export function mountNow({
       say(text);
       render();
     };
+    replan.invalidate([task.id]);
     postponing = true;
     pass.push(task.id);
     L.timer.last = null;
@@ -973,7 +977,7 @@ export function mountNow({
 
     const reward = L.rewards[targetTask.id] || DEFAULT_REWARD;
     const savedReward = L.rewards[targetTask.id] ? { ...L.rewards[targetTask.id] } : null;
-    const countsToday = group(targetTask, today) === 0;
+    const countsToday = runsToday(targetTask, today);
     const leftCount = Math.max(
       0,
       todayTopTasks(tasks.getState().items, today).filter((x) => x.id !== targetTask.id).length,
@@ -1354,6 +1358,11 @@ export function mountNow({
     }
   }
 
+  const replan = mountReplan({
+    tasks, api, storage, now: nowFn, say, render, startFiveMin, card: $c, overlay: $o,
+    reset() { pass = []; L.timer.last = null; persistLocal(); },
+  });
+
   function render() {
     const now = nowFn();
     const today = todayKst(now);
@@ -1380,6 +1389,7 @@ export function mountNow({
     const todayDone = getDoneToday();
     renderPlant(todayDone, todayLeft);
 
+    const rp = replan.sync(tState, today, !!(L.timer.run || L.timer.won || L.timer.aft || L.timer.play || $o("cnt").open));
     const x = view.task;
     const step = view.step;
     const later = view.later;
@@ -1402,7 +1412,7 @@ export function mountNow({
       $c("hate").hidden = true;
     } else {
       $c("nh").textContent = !x ? "오늘" : later ? "다음" : "지금";
-      const big = !x ? "오늘 할 일을 다 했어요" : step ? step.t : x.t;
+      const big = !x ? (rp.finished ? "오늘은 여기까지예요" : "오늘 할 일을 다 했어요") : step ? step.t : x.t;
       const whyParts = !x
         ? []
         : step
@@ -1518,7 +1528,7 @@ export function mountNow({
     renderAfter();
     const anyOverlay =
       showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek);
-    lockBackground(anyOverlay);
+    lockBackground(anyOverlay || rp.open);
     tick();
   }
 
@@ -2327,6 +2337,7 @@ export function mountNow({
   if (connected()) refreshFromServer();
 
   return {
+    showToday: render,
     refresh: refreshFromServer,
     startFiveMin,
     onTasksComplete,
@@ -2335,6 +2346,7 @@ export function mountNow({
       render();
     },
     destroy() {
+      replan.destroy();
       clearInterval(interval);
       clearInterval(minuteInterval);
       clearTimeout(countdownTimer);
