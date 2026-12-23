@@ -14,7 +14,8 @@ export function defaultNowState() {
     wants: [],
     rewards: {},
     timer: null,
-    day_start: 0
+    day_start: 0,
+    seen: null
   };
 }
 
@@ -64,7 +65,8 @@ export function parseNowStateJson(raw) {
       wants: Array.isArray(parsed.wants) ? parsed.wants : base.wants,
       rewards: isPlainObject(parsed.rewards) ? parsed.rewards : base.rewards,
       timer: parsed.timer === undefined ? base.timer : parsed.timer,
-      day_start: isIntInRange(parsed.day_start, 0, MAX_DAY_START) ? parsed.day_start : base.day_start
+      day_start: isIntInRange(parsed.day_start, 0, MAX_DAY_START) ? parsed.day_start : base.day_start,
+      seen: isIntInRange(parsed.seen, 1, Number.MAX_SAFE_INTEGER) ? parsed.seen : base.seen
     };
     return state;
   } catch {
@@ -287,7 +289,8 @@ export async function handleNowStatePatch({ method, requestId, request, nowFn, s
       wants: currentState.wants,
       rewards: currentState.rewards,
       timer: currentState.timer,
-      day_start: currentState.day_start
+      day_start: currentState.day_start,
+      seen: currentState.seen
     };
     for (const key of changeKeys) {
       nextState[key] = cloneStateField(key, changes[key]);
@@ -320,6 +323,34 @@ export async function handleNowStatePatch({ method, requestId, request, nowFn, s
       },
       { status: 200, requestId }
     );
+  } catch {
+    return unavailable(requestId);
+  }
+}
+
+const AWAY_DAYS = 2;
+
+// Records an opening of the app. After two or more days away the old time is kept
+// until the owner restarts, so every device shows the same greeting.
+export async function handleNowSeen({ method, requestId, request, nowFn, store, ownerId }) {
+  if (method !== "POST") return methodNotAllowed(requestId);
+  const parsed = await readSafeJsonBody(request);
+  if (!parsed.ok) {
+    return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
+  }
+  if (!isPlainObject(parsed.data) || typeof parsed.data.restart !== "boolean") {
+    return jsonResponse({ ok: false, code: "INVALID_NOW_SEEN", request_id: requestId }, { status: 400, requestId });
+  }
+  try {
+    const now = nowFn();
+    const current = await store.getNowState({ ownerId });
+    const { seen, day_start } = parseNowStateJson(current?.data_json ?? null);
+    const day = (ms) => parseKstDateMs(kstDateString(ms, day_start)) / 86_400_000;
+    if (!parsed.data.restart && seen !== null && day(now) - day(seen) >= AWAY_DAYS) {
+      return jsonResponse({ ok: true, away: true, seen, request_id: requestId }, { status: 200, requestId });
+    }
+    await store.saveNowSeen({ ownerId, seen: now, nowIso: new Date(now).toISOString() });
+    return jsonResponse({ ok: true, away: false, seen: now, request_id: requestId }, { status: 200, requestId });
   } catch {
     return unavailable(requestId);
   }

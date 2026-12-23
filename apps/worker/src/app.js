@@ -15,7 +15,7 @@ import { handleTimer } from "./handlers/timer.js";
 import { handleSchedule } from "./handlers/schedule.js";
 import { handleApprovals, handleApprovalAction } from "./handlers/approvals.js";
 import { handleMemos, handleMemoEdit } from "./handlers/memos.js";
-import { handleNowGet, handleNowStatePatch, handleNowEventsPost, handleNowEventUndo } from "./handlers/now.js";
+import { handleNowGet, handleNowSeen, handleNowStatePatch, handleNowEventsPost, handleNowEventUndo } from "./handlers/now.js";
 import { handleMemorySearch, handleMemoryList, handleMemoryViews } from "./handlers/memory-read.js";
 import {
   handleMemoryCandidates,
@@ -304,6 +304,10 @@ export function createWorkerApp(deps = {}) {
 
       if (pathname === "/now/state" || pathname === "/api/now/state") {
         return await handleNowStatePatch({ method, requestId, request, nowFn, store, ownerId });
+      }
+
+      if (pathname === "/now/seen" || pathname === "/api/now/seen") {
+        return await handleNowSeen({ method, requestId, request, nowFn, store, ownerId });
       }
 
       if (pathname === "/now/events" || pathname === "/api/now/events") {

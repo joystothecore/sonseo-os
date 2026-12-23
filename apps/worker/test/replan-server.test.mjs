@@ -21,19 +21,20 @@ function fixture(fields = {}, archived = false, conflict = false) {
     const body = JSON.parse(init.body);
     writes.push({ url, body, method: init.method, match: new Headers(init.headers).get("If-Match") });
     if (conflict) return new Response(null, { status: 412 });
+    if (init.method === "PUT") for (const key of Object.keys(row)) delete row[key];
     return Response.json(Object.assign(row, body));
   } });
   const runtime = { calendarTasks };
-  async function update(payload, code = "TASK_UPDATED") {
+  async function update(payload, code = "TASK_UPDATED", verb = "update") {
     const res = await handleTaskAction({ method: "POST", requestId: "test", runtime,
-      taskActionMatch: ["", "p", "update"], safeAudit: async () => {},
+      taskActionMatch: ["", "p", verb], safeAudit: async () => {},
       request: new Request("https://example.invalid/api/tasks/p/update", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ approval_confirmed: true, ...payload })
       }) });
     const data = await res.json();
     assert.equal(data.code, code);
-    assert.equal(res.status, code === "TASK_UPDATED" ? 200 : 400);
+    assert.equal(res.status, ["TASK_UPDATED", "TASK_ARCHIVED", "TASK_UNARCHIVED"].includes(code) ? 200 : 400);
     return data.task;
   }
   const list = async () => (await handleTasks({ method: "GET", runtime })).json();
@@ -142,6 +143,37 @@ test("expected requires a complete valid snapshot and scheduling-only changes", 
     await f.update({ ...next, [key]: null }, "INVALID_TASK_EXPECTED");
   }
   assert.equal(f.writes.length, 0);
+});
+
+test("a snapshot naming the deadline may clear it in the same write", async () => {
+  const full = { ...expected, deadline: "2026-12-25" };
+  const clear = { due_date: "unscheduled", due_time: null, deadline: null };
+  const f = fixture({ title: "sample", notes: "SONSEO_TIME_KST=14:00\n" + memo });
+  await f.update({ ...clear, expected: { ...full, deadline: "2026-12-24" } }, "TASK_CHANGED");
+  await f.update({ ...clear, expected: { ...full, deadline: "2026-02-30" } }, "INVALID_TASK_EXPECTED");
+  assert.equal(f.writes.length, 0);
+  const task = await f.update({ ...clear, expected: full });
+  assert.deepEqual([task.dueDate, task.dueTime, task.deadline], ["unscheduled", null, null]);
+  assert.equal(task.notes, memo);
+  assert.equal(f.writes.length, 1);
+  await f.update({ ...clear, expected: full });
+  assert.equal(f.writes.length, 1);
+  await f.update({ due_date: full.due_date, due_time: full.due_time, deadline: full.deadline,
+    expected: { ...full, ...clear } });
+  assert.equal((await f.list()).tasks[0].deadline, "2026-12-25");
+});
+
+test("archiving with a snapshot refuses changed tasks and repeats safely", async () => {
+  const full = { ...expected, deadline: "2026-12-25" };
+  const f = fixture();
+  await f.update({ expected: { ...full, due_date: "2026-12-22" } }, "TASK_CHANGED", "archive");
+  await f.update({ expected: {} }, "INVALID_TASK_EXPECTED", "archive");
+  await f.update({ expected: full }, "TASK_UNARCHIVED", "unarchive");
+  await fixture({ status: "completed" }).update({ expected: full }, "TASK_CHANGED", "archive");
+  const boxed = fixture({}, true);
+  await boxed.update({ expected: full }, "TASK_ARCHIVED", "archive");
+  await boxed.update({}, "INVALID_ARCHIVE_STATE", "archive");
+  assert.equal(f.writes.length + boxed.writes.length, 0);
 });
 
 test("legacy preview is ignored even with duration and unguarded edits still work", async () => {

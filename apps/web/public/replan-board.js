@@ -30,6 +30,7 @@ export function mountReplan({
   card,
   overlay,
   reset,
+  picks,
 }) {
   const store = createStore({ tasks, storage, locks: navigator.locks, now, say, reset, render });
   const pane = overlay("rp"),
@@ -166,7 +167,7 @@ export function mountReplan({
   async function open() {
     const state = tasks.getState(),
       day = todayKst(now()),
-      items = candidates(state, day);
+      items = candidates(state, day, picks());
     if (!state.replanReady || store.busy || !items.length || state.blocked || !state.initialLoaded)
       return close();
     if (old(state)) {
@@ -196,7 +197,7 @@ export function mountReplan({
       day = todayKst(now()),
       current = minute();
     if (!state.replanReady || state.blocked || !state.initialLoaded || old(state)) return open();
-    const items = candidates(state, day);
+    const items = candidates(state, day, picks());
     if (!items.length) {
       close();
       return say("시간이 지나서 다시 맞췄어요");
@@ -319,7 +320,7 @@ export function mountReplan({
     const r = store.record,
       undo = store.undo?.day === day ? store.undo : null,
       n = undo?.rows.filter((x) => x.send).length;
-    const count = late(candidates(state, day), minute()).length;
+    const count = late(candidates(state, day, picks()), minute()).length;
     line.hidden =
       !state.replanReady || timer || !state.initialLoaded || state.blocked || !(undo || count);
     card("rpt").textContent = undo
@@ -356,6 +357,7 @@ export function mountReplan({
   }
   return {
     sync,
+    open,
     invalidate: store.invalidate,
     destroy() {
       window.removeEventListener("storage", storageChanged);

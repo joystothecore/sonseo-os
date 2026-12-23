@@ -695,3 +695,12 @@ dialog::backdrop {
     transform-origin: bottom center;
   }
 }
+.ovb {
+  width: 100%;
+  min-height: 56px;
+  margin: 16px 0 4px;
+  border-radius: 14px;
+  background: var(--sub);
+  font-size: 18px;
+  font-weight: 700;
+}

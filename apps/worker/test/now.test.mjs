@@ -113,7 +113,8 @@ for (const mode of ["d1", "memory"]) {
       wants: [],
       rewards: {},
       timer: null,
-      day_start: 0
+      day_start: 0,
+      seen: null
     });
     assert.equal(r.data.bank_minutes, 0);
     assert.equal(r.data.postponed_today, 0);
@@ -434,5 +435,48 @@ for (const mode of ["d1", "memory"]) {
     assert.equal(morning.data.today, "2026-12-24");
     assert.equal(morning.data.postponed_today, 0);
     assert.equal((await postpone(5)).status, 201);
+  });
+}
+
+for (const mode of ["d1", "memory"]) {
+  test(`[${mode}] the last opening is kept from two owner days away until restart`, async () => {
+    const at = (s) => Date.parse(s + ":00+09:00");
+    const clock = { ms: at("2026-12-21T10:00") };
+    const { req } = await createClient({ mode, clockRef: clock });
+    const open = async (restart = false) => (await req("POST", "/api/now/seen", { restart })).data;
+
+    assert.equal((await open()).away, false);
+    const saved = await req("PATCH", "/api/now/state", { expected_version: 1, changes: { day_start: 420 } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.state.seen, clock.ms);
+
+    clock.ms = at("2026-12-22T23:00");
+    const last = clock.ms;
+    assert.equal((await open()).away, false);
+    // Still the 23rd until 07:00.
+    clock.ms = at("2026-12-24T06:59");
+    const read = await req("GET", "/api/now");
+    assert.equal(read.data.state.seen, last);
+    clock.ms = at("2026-12-24T07:00");
+    for (const _ of [1, 2]) {
+      const away = await open();
+      assert.equal(away.away, true);
+      assert.equal(away.seen, last);
+    }
+    assert.equal((await open(true)).away, false);
+    assert.equal((await open()).away, false);
+
+    // Opening the app never invalidates another device's version.
+    const other = await req("PATCH", "/api/now/state", { expected_version: 2, changes: { plan: { w: 30, r: 10 } } });
+    assert.equal(other.status, 200);
+    assert.equal(other.data.state.seen, clock.ms);
+
+    clock.ms = at("2026-12-26T06:59");
+    assert.equal((await open()).away, false);
+    for (const body of [{}, { restart: "yes" }, []]) {
+      assert.equal((await req("POST", "/api/now/seen", body)).status, 400);
+    }
+    assert.equal((await req("GET", "/api/now/seen")).status, 405);
+    assert.equal((await req("PATCH", "/api/now/state", { expected_version: 3, changes: { seen: 1 } })).status, 400);
   });
 }

@@ -16,6 +16,7 @@ import {
   ownDay,
   plannedDate,
 } from "./tasks-model.js";
+import { targets } from "./overdue-model.js";
 export const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 export const valid = (d) =>
@@ -237,6 +238,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     }
   };
   let onMutation = () => {};
+  let onReview = () => {};
   let checkedConnection = false;
   let supportsDuration = true;
   function getState() {
@@ -637,7 +639,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     const box = S.items.filter((x) => x.arc);
     $("list").innerHTML =
       S.tab == 3
-        ? `<div class="pt"><button data-box="" aria-pressed="${!S.box}">지난 할 일 ${G[3].length}</button><button data-box="1" aria-pressed="${S.box}">보관함 ${box.length}</button></div>` +
+        ? `<div class="pt"><button data-box="" aria-pressed="${!S.box}">지난 할 일 ${G[3].length}</button><button data-box="1" aria-pressed="${S.box}">보관함 ${box.length}</button></div>${!S.box && targets(S.items, S.chk).length ? `<button type="button" class="ovb" data-ov="1">하나씩 보기</button>` : ""}` +
           ((S.box ? box : G[3]).length
             ? body(3, S.box ? box : G[3])
             : `<p class="no">${S.box ? "보관한 할 일이 없어요." : "지난 할 일이 없어요."}</p>`)
@@ -1023,7 +1025,10 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   root.addEventListener("click", (e) => {
     const d = e.target.closest("button")?.dataset;
     if (!d) return;
-    if (d.tab) toTab(+d.tab);
+    if (d.ov) {
+      buzz();
+      onReview();
+    } else if (d.tab) toTab(+d.tab);
     else if (d.ck) {
       toggle(d.ck);
       root
@@ -1202,20 +1207,28 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     replan: {
       find, resolve, refresh, enqueue,
       listen(fn) { onMutation = fn; },
+      touch: (ids) => onMutation(ids),
       async read() {
         if (!liveMode) return S.items;
         const r = await api("/api/tasks", {timeoutMs:20000});
         if (!r.ok || !valid(r.data) || r.data.tasks.some(x => !Object.hasOwn(x, "durationMin"))) throw Error("tasks");
         return tree(r.data.tasks);
       },
-      update(id, fields) {
+      update(id, fields, verb = "update") {
         if (!liveMode && !connected()) return {ok:true,code:"TASK_UPDATED",task:{id,durationMin:find(id)?.len??null}};
         if (!connected() || !liveMode || navigator.onLine === false) return {code:"DISCONNECTED"};
-        return send(id,"update",fields);
+        return send(id,verb,fields);
       },
     },
     complete,
     edit: (id) => open(find(id)),
+    onReview(fn) { onReview = fn; },
+    showList(tab) {
+      S.box = false;
+      S.tab = tab;
+      draw();
+      turn(-ring.indexOf(tab) * 72);
+    },
     getState,
     subscribe(fn) {
       listeners.add(fn);

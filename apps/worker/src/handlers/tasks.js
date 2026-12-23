@@ -105,19 +105,24 @@ function validDuration(value) {
   return value === null || (Number.isInteger(value) && value >= 5 && value <= 600);
 }
 
-function validExpected(data) {
+const validDate = (date) => {
+  if (typeof date !== "string" || !DATE_KST_REGEX.test(date) || date.startsWith("0000")) return false;
+  const ms = Date.parse(date + "T00:00:00Z");
+  return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(date);
+};
+
+// The deadline may only change together with a snapshot that names the old one.
+function validExpected(data, updates = true) {
   const snapshot = data.expected;
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
   const scheduleKeys = ["due_date", "due_time", "duration_min"];
   if (!scheduleKeys.every(key => Object.hasOwn(snapshot, key)) ||
-      !scheduleKeys.some(key => Object.hasOwn(data, key))) return false;
-  if (["title", "notes", "rank", "starred", "deadline"].some(key => Object.hasOwn(data, key))) return false;
+      (updates && !scheduleKeys.some(key => Object.hasOwn(data, key)))) return false;
+  const dated = Object.hasOwn(snapshot, "deadline");
+  if (dated && snapshot.deadline !== null && !validDate(snapshot.deadline)) return false;
+  if (["title", "notes", "rank", "starred", ...(dated ? [] : ["deadline"])].some(key => Object.hasOwn(data, key))) return false;
   const { due_date: date, due_time: time, duration_min: duration } = snapshot;
-  if (date !== "unscheduled") {
-    if (typeof date !== "string" || !DATE_KST_REGEX.test(date) || date.startsWith("0000")) return false;
-    const ms = Date.parse(date + "T00:00:00Z");
-    if (!Number.isFinite(ms) || !new Date(ms).toISOString().startsWith(date)) return false;
-  }
+  if (date !== "unscheduled" && !validDate(date)) return false;
   return validDuration(duration) &&
     (time === null || (typeof time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)));
 }
@@ -182,7 +187,12 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
   if (typeof action !== "function") {
     return jsonResponse({ ok: false, code: "TASK_ACTION_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
   }
+  const guarded = ["archive", "unarchive"].includes(verb) && "expected" in parsed.data;
+  if (guarded && !validExpected(parsed.data, false)) {
+    return jsonResponse({ ok: false, code: "INVALID_TASK_EXPECTED", request_id: requestId }, { status: 400, requestId });
+  }
   const done = await action.call(runtime.calendarTasks, {
+    ...(guarded && { expected: snapshotFields(parsed.data.expected) }),
     taskId, previousId: parsed.data.previous_id, approvalId: `owner_web_${requestId}`
   });
   await safeAudit(store, {
@@ -190,6 +200,10 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
     decision: done.ok ? "ALLOW" : "DENY", code: done.code
   });
   return jsonResponse({ ...done, request_id: requestId }, { status: done.ok ? 200 : 400, requestId });
+}
+
+function snapshotFields({ due_date: dueDate, due_time: dueTime, duration_min: durationMin, ...rest }) {
+  return { dueDate, dueTime, durationMin, ...("deadline" in rest && { deadline: rest.deadline }) };
 }
 
 // Legacy clients echoed a truncated notes preview alongside the old form fields.
@@ -202,8 +216,7 @@ function editFields(data) {
   // Schedule fields must not opt a legacy preview into a notes replacement.
   if ("duration_min" in data) fields.durationMin = data.duration_min;
   if ("expected" in data) {
-    const { due_date: dueDate, due_time: dueTime, duration_min: durationMin } = data.expected;
-    fields.expected = { dueDate, dueTime, durationMin };
+    fields.expected = snapshotFields(data.expected);
   }
   return fields;
 }

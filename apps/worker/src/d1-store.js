@@ -1355,6 +1355,13 @@ export function createInMemoryOperationalStore() {
       return { ok: true, version: next.version, data_json: next.data_json };
     },
 
+    // Leaves the version alone, so opening one device never conflicts with another.
+    async saveNowSeen({ ownerId, seen, nowIso }) {
+      const row = nowStates.get(ownerId);
+      const data_json = JSON.stringify({ ...JSON.parse(row?.data_json ?? "{}"), seen });
+      nowStates.set(ownerId, row ? { ...row, data_json } : { owner_id: ownerId, data_json, version: 1, updated_at: nowIso });
+    },
+
     async getNowSnapshot({ ownerId, fromDay, toDay, todayKst }) {
       const stateRow = nowStates.get(ownerId);
       let bankRaw = 0;
@@ -3670,6 +3677,17 @@ export function createD1OperationalStore(db) {
         version: current ? Number(current.version) : 0,
         data_json: current ? current.data_json : null
       };
+    },
+
+    // Leaves the version alone, so opening one device never conflicts with another.
+    async saveNowSeen({ ownerId, seen, nowIso }) {
+      await db
+        .prepare(
+          `INSERT INTO now_state (owner_id, data_json, version, updated_at) VALUES (?, json_object('seen', ?), 1, ?)
+           ON CONFLICT(owner_id) DO UPDATE SET data_json = json_set(now_state.data_json, '$.seen', ?)`
+        )
+        .bind(ownerId, seen, nowIso, seen)
+        .run();
     },
 
     async getNowSnapshot({ ownerId, fromDay, toDay, todayKst }) {

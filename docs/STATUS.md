@@ -6,6 +6,10 @@
 - 소유자별 D1 내보내기와 로컬 SQLite 복원 대조 (`node scripts/verify-restore.mjs <파일>`)
 - npm 워크스페이스 lockfile 정비와 Node 22 및 최신 LTS CI
 
+## 밀린 일 하나씩 고르기
+
+`feat/overdue`. 이틀 이상 만에 열면 할 일 대신 인사 화면을 보여 주고, 지난 할 일을 하나씩 오늘, 다른 날, 보관함으로 고른다. Worker를 먼저 배포하고 웹을 나중에 배포한다. D1 변경은 없다. 저장이 끝나기 전에 앱을 닫으면 아직 보내지 못한 것은 '지난'에 그대로 남는다. 규칙은 `docs/DECISIONS.md`에 있다.
+
 ## 하루 시작 시간
 
 상태 탭에서 하루가 바뀌는 시각을 정한다. Worker를 먼저 배포하고 웹을 나중에 배포한다. D1 변경은 없다. 규칙은 `docs/DECISIONS.md`에 있다.

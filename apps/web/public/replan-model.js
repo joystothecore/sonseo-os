@@ -34,12 +34,13 @@ export function options(p) {
     : [1320, 1440, p.now < 120 ? 120 : 1560];
   return ends.filter((e) => e === 1440 || free(p, e) > 30);
 }
-export const candidates = ({ items, chk }, day) =>
+export const candidates = ({ items, chk }, day, picks = new Set()) =>
   todayTopTasks(items, day)
     .filter((x) => !x.parentId && !chk.includes(x.id))
     .sort(
       chain(
         (x) => !(x.dl && x.dl <= day),
+        (x) => !picks.has(x.id),
         rk,
         (x) => !x.star,
         (x) => timeKey(x.time) || "99",

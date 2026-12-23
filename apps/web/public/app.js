@@ -6,7 +6,7 @@ import { mountNow } from "./now-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "41";
+const SCREEN_VERSION = "42";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -2902,7 +2902,7 @@ function wireEvents() {
         if (e.touches.length !== 1 || state.activeTab === "chat") return;
         const tag = String(e.target?.tagName || "").toUpperCase();
         if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
-        if ($("nowOverlays").hasAttribute("data-replan")) return;
+        if ($("nowOverlays").matches("[data-replan],[data-overdue]")) return;
         if (e.target?.closest?.('[data-no-swipe="true"]')) return;
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
@@ -4183,6 +4183,7 @@ nowCard = mountNow({
   connected: () => state.liveConnected,
   onNavigateChat: () => switchTab("chat", "right"),
   onNavigateToday: () => switchTab("today"),
+  onNavigateTasks: () => switchTab("tasks"),
   onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
   onDayStart: (minutes) => { $("dayStartInput").value = formatHHMMFromMinutes(minutes); }
 });

@@ -1,5 +1,7 @@
+import { mountOverdue } from "./overdue-board.js";
+import { moment } from "./overdue-model.js";
 import { mountReplan } from "./replan-board.js";
-import { getDayStart, off, realDate, setDayStart } from "./tasks-model.js";
+import { getDayStart, group, off, realDate, setDayStart } from "./tasks-model.js";
 import * as PX from "./pixel-plants.js";
 import {
   CAT_VIDEOS,
@@ -78,6 +80,7 @@ export function mountNow({
   getWeather = () => "",
   onNavigateChat = () => {},
   onNavigateToday = () => {},
+  onNavigateTasks = () => {},
   onFiveEnd = () => {},
   onDayStart = () => {},
   lockBackground = (locked) => {
@@ -116,7 +119,7 @@ export function mountNow({
   </span></div>
   <button id="pl" type="button" aria-label="오늘의 식물, 정원 보기">
     <canvas id="plc" width="32" height="42"></canvas>
-    <span><b id="plt"></b><span id="pls"></span></span>
+    <span><span id="plg">오늘 식물</span><b id="plt"></b><span id="pls"></span></span>
   </button>
   <p id="why"></p>
   <div class="bw">
@@ -130,7 +133,10 @@ export function mountNow({
   <div class="gain" id="g1"></div>
   <div class="nb"><button id="fin" type="button">실행하기</button><button id="other" type="button" hidden>다른 일</button></div>
   <div class="low"><button id="hate" type="button" hidden>하기 싫어</button><button id="bank" type="button" hidden></button></div>
-</section><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>`;
+</section><div id="til" hidden>
+  <button type="button" data-go="0"><svg viewBox="0 0 20 20" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 3.75H2.5V6.25H5zM17.5 3.75H7.5V6.25H17.5zM5 8.75H2.5V11.25H5zM17.5 8.75H7.5V11.25H17.5zM5 13.75H2.5V16.25H5zM17.5 13.75H7.5V16.25H17.5z"/></svg><span id="ti0"></span></button>
+  <button type="button" data-go="3"><svg viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM0 1h1v1h-1zM7 1h1v1h-1zM0 2h1v1h-1zM3 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM0 6h1v1h-1zM7 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1z"/></svg><span id="ti3"></span></button>
+</div><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>`;
 
   ovRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="foc" aria-label="하는 중" hidden><div class="fi">
@@ -181,6 +187,7 @@ export function mountNow({
 <dialog id="gar" aria-labelledby="gh"><div class="pg"><div class="ph"><button class="home" id="h4" type="button">처음으로</button><div class="pt3" id="gt" role="tablist"></div><h2 id="gh"></h2><p id="gp"></p><button id="wkb" type="button"></button></div><div id="sc"></div></div></dialog>
 <dialog id="wis" aria-labelledby="wih"><form class="pg" id="wif"><button class="home" id="h5" type="button">처음으로</button><h2 id="wih" style="margin-top:14px">내가 바라는 것</h2><p class="ld">할 일마다 내용에 맞는 문구가 보여요.<br>한 번만 적어 두면 돼요.</p><div id="wl"></div><p class="tip"><b>이렇게 골라요</b>할 일 제목에 '기출'이 있으면 '기출'을 적어 둔 문구가 나와요. 맞는 단어가 없으면 문구를 비워 둬요.</p><button class="go" id="wis2" type="submit">저장</button></form></dialog>
 <section id="rp" data-no-swipe="true" aria-label="오늘 다시 짜기" hidden><div class="fi" id="rb"></div></section>
+<section id="ov" data-no-swipe="true" aria-label="밀린 일 하나씩 고르기" hidden><div class="fi" id="ob"></div></section>
 <div id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>`;
 
   const storageKey = () =>
@@ -217,6 +224,10 @@ export function mountNow({
   let afterSig = "";
   let plantKey = "";
   let awayAt = 0;
+  // When the app was last opened, while the greeting for a long absence is due.
+  let lastSeen = null;
+  let visitDay = "";
+  let visitSeq = 0;
   let countdownTimer = null;
   let toastTimer = null;
   let toastUndo = null;
@@ -678,6 +689,36 @@ export function mountNow({
     if (today !== todayKst(nowFn())) return refreshFromServer();
     checkMissingRunningTask();
     render();
+  }
+
+  // Tells the server the app is in use. It answers with the previous time after two or
+  // more days away, and keeps answering so until the owner presses restart.
+  async function visit() {
+    syncStorageKey();
+    if (!connected()) return;
+    const seq = ++visitSeq;
+    const restart = Boolean(L.restart);
+    const res = await api("/api/now/seen", {
+      method: "POST",
+      timeoutMs: 15000,
+      body: JSON.stringify({ restart }),
+    });
+    if (seq !== visitSeq || !res?.ok || !res.data?.ok) return;
+    if (restart) {
+      L.restart = false;
+      persistLocal();
+    }
+    visitDay = todayKst(nowFn());
+    lastSeen = res.data.away ? res.data.seen : null;
+    render();
+  }
+
+  function restart() {
+    if (lastSeen === null) return;
+    lastSeen = null;
+    L.restart = true;
+    persistLocal();
+    visit();
   }
 
   function checkMissingRunningTask() {
@@ -1312,6 +1353,11 @@ export function mountNow({
 
   function tick() {
     const now = nowFn();
+    const clock = $c("clock");
+    if (clock) {
+      const { date, time } = moment(now);
+      if (clock.textContent !== `${date} ${time}`) clock.textContent = `${date} ${time}`;
+    }
     const R = L.timer.run;
     if (R) {
       const ms = timerRemainingMs(R, now);
@@ -1420,7 +1466,30 @@ export function mountNow({
 
   const replan = mountReplan({
     tasks, api, storage, now: nowFn, say, render, startFiveMin, card: $c, overlay: $o,
-    reset() { pass = []; L.timer.last = null; persistLocal(); },
+    reset() { pass = []; L.timer.last = null; persistLocal(); overdue.picks.clear(); },
+    picks: () => overdue.picks,
+  });
+  const overdue = mountOverdue({
+    tasks, now: nowFn, say, buzz, render, overlay: $o, openReplan: () => replan.open(),
+    goHome() {
+      onNavigateToday();
+      render();
+      scrollTo(0, 0);
+      $c("fin").focus({ preventScroll: true });
+    },
+    goList() {
+      showTasks(3);
+      render();
+    },
+  });
+  function showTasks(tab) {
+    tasks.showList(tab);
+    onNavigateTasks();
+    scrollTo(0, 0);
+  }
+  tasks.onReview(() => {
+    restart();
+    overdue.open("list");
   });
 
   function render() {
@@ -1431,9 +1500,11 @@ export function mountNow({
     const nowHHMM = nowKstHHMM(now);
     const tState = tasks.getState();
 
-    $c("nd").textContent = formatHeaderDate(today, weatherText);
-
     const unavailableTasks = tState.liveMode && (!tState.initialLoaded || tState.blocked);
+    const inUse = !!(L.timer.run || L.timer.won || L.timer.aft || L.timer.play || $o("cnt").open);
+    const greet = lastSeen !== null && !unavailableTasks && !inUse;
+    $c("now").classList.toggle("bk", greet);
+    $c("nd").textContent = greet ? weatherText : formatHeaderDate(today, weatherText);
     const view = pickCurrent({
       items: tState.items,
       chk: tState.chk,
@@ -1451,7 +1522,9 @@ export function mountNow({
     const todayDone = getDoneToday();
     renderPlant(todayDone, todayLeft);
 
-    const rp = replan.sync(tState, today, !!(L.timer.run || L.timer.won || L.timer.aft || L.timer.play || $o("cnt").open));
+    const rp = replan.sync(tState, today, inUse || greet);
+    const reviewing = overdue.sync(inUse || rp.open);
+    ovRoot.host.toggleAttribute("data-overdue", reviewing);
     const x = view.task;
     const step = view.step;
     const later = view.later;
@@ -1524,6 +1597,26 @@ export function mountNow({
     $c("bank").hidden = !showBank;
     $c("bank").textContent = `모은 시간 ${hm(bank)}`;
 
+    $c("til").hidden = !greet;
+    if (greet) {
+      const count = (g) => tState.items.filter((i) => !i.arc && group(i, today) === g).length;
+      const last = moment(lastSeen);
+      if (!todayDone && todayLeft) $c("pls").textContent = "하나 해내면 자라기 시작해요";
+      $c("nh").textContent = "지금";
+      $c("why").textContent = "";
+      $c("big").textContent = "오랜만이에요!";
+      $c("big").className = "";
+      $c("big").disabled = true;
+      $c("big").setAttribute("aria-label", "오랜만이에요!");
+      $c("sub").innerHTML = `<b id="clock"></b>마지막 접속 ${last.date} ${last.time}`;
+      $c("g1").innerHTML = "";
+      $c("fin").textContent = "다시 시작";
+      $c("other").hidden = $c("hate").hidden = $c("bank").hidden = true;
+      $c("ti0").textContent = `오늘 할 일 ${count(0)}`;
+      $c("ti3").textContent = `지난 할 일 ${count(3)}`;
+      $c("ti3").parentNode.hidden = !count(3);
+    }
+
     const p = L.timer.play;
     $c("pr").hidden = !p;
     if (p) {
@@ -1590,7 +1683,7 @@ export function mountNow({
     renderAfter();
     const anyOverlay =
       showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek);
-    lockBackground(anyOverlay || rp.open);
+    lockBackground(anyOverlay || rp.open || reviewing);
     tick();
   }
 
@@ -1601,6 +1694,13 @@ export function mountNow({
     const tState = tasks.getState();
     if (tState.liveMode && (!tState.initialLoaded || tState.blocked)) {
       tasks.load();
+      return;
+    }
+    if ($c("now").classList.contains("bk")) {
+      restart();
+      if (overdue.count()) return overdue.open();
+      render();
+      scrollTo(0, 0);
       return;
     }
     if (L.timer.aft) {
@@ -1635,6 +1735,13 @@ export function mountNow({
     pass.push(currentView.task.id);
     L.timer.last = null;
     render();
+  };
+
+  $c("til").onclick = (e) => {
+    const b = e.target.closest("[data-go]");
+    if (!b) return;
+    buzz();
+    showTasks(Number(b.dataset.go));
   };
 
   $c("big").onclick = () => {
@@ -2383,10 +2490,17 @@ export function mountNow({
     if (awayAt && nowFn() - awayAt > 5000 && L.timer.run) {
       $o("back").hidden = false;
     }
+    visit();
     refreshFromServer();
   });
 
+  // An app left open counts as opened again on the first touch of another day.
+  document.addEventListener("pointerdown", () => {
+    if (visitDay && visitDay !== todayKst(nowFn())) visit();
+  });
+
   window.addEventListener?.("online", () => {
+    visit();
     refreshFromServer();
   });
 
@@ -2398,12 +2512,16 @@ export function mountNow({
   onDayStart(getDayStart());
   tasks.replan.refresh();
   render();
+  visit();
   if (connected()) refreshFromServer();
 
   return {
     saveDayStart,
     showToday: render,
-    refresh: refreshFromServer,
+    refresh() {
+      visit();
+      return refreshFromServer();
+    },
     startFiveMin,
     onTasksComplete,
     setWeather(w) {

@@ -276,14 +276,17 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
     if (verb === "update" && input.durationMin != null && !validDuration(input.durationMin)) {
       stop("INVALID_TASK_DURATION");
     }
-    if (verb === "update" && input.expected !== undefined) {
+    if (input.expected !== undefined) {
       const current = view(row, slot);
-      if (slot === 4 || row.status === "completed") return failed("TASK_CHANGED");
+      if (row.status === "completed") return failed("TASK_CHANGED");
+      const keys = ["dueDate", "dueTime", "durationMin", ...("deadline" in input.expected ? ["deadline"] : [])];
       // A lost response may leave the requested changes already applied.
-      const keys = ["dueDate", "dueTime", "durationMin"];
+      if (verb === "archive" && slot === 4) return { ok: true, code: "TASK_ARCHIVED", task: current };
+      if (verb === "unarchive" && slot !== 4) return { ok: true, code: "TASK_UNARCHIVED", task: current };
+      if (verb === "update" && slot === 4) return failed("TASK_CHANGED");
       const desired = { ...input };
       if (desired.dueDate === "today") desired.dueDate = currentDay;
-      if (keys.every(key => desired[key] === undefined || desired[key] === current[key])) {
+      if (verb === "update" && keys.every(key => desired[key] === undefined || desired[key] === current[key])) {
         return { ok: true, code: "TASK_UPDATED", task: current };
       }
       if (keys.some(key => current[key] !== input.expected[key])) {
