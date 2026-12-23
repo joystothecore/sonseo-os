@@ -14,6 +14,12 @@
   --foc-bg: #5c4e77;
   --won-bg: #a3455b;
   --pk-on-ink: #ffffff;
+  --rest-bg: #f6d3da;
+  --rest-ink: #2b1d20;
+  --rest-ring: #a3455b;
+  --it-bg: #fafafc;
+  --it-acc: #a3455b;
+  --sc-filter: none;
   color-scheme: light;
 }
 * {
@@ -1091,4 +1097,362 @@ dialog::backdrop {
   padding: 0 10px;
   font-weight: 700;
   text-decoration: underline;
+}
+
+/* Stage 3: Refresh, Cat video, Wishes, Garden */
+#aft[data-s="rest"],
+#aft[data-s="cat"] {
+  background: var(--rest-bg);
+  color: var(--rest-ink);
+}
+.rf {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: start;
+  margin: 24px 0 0;
+  padding: 22px;
+  border-radius: 20px;
+  background: #f6d3da;
+  color: #2b1d20;
+}
+.rf span {
+  flex: 1;
+  font-size: 16px;
+  line-height: 24px;
+}
+.rf b {
+  display: block;
+  font-size: 22px;
+  line-height: 30px;
+}
+.rf::after {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border: solid;
+  border-width: 2.5px 2.5px 0 0;
+  transform: rotate(45deg);
+}
+.rg.s {
+  width: 112px;
+  height: 112px;
+  margin: 0;
+}
+.rg.s circle {
+  stroke-width: 16;
+  stroke: var(--rest-ring);
+}
+.rg.s b {
+  font-size: 28px;
+}
+.rh2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 22px 0 24px;
+}
+.it {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 62px;
+  margin-bottom: 10px;
+  padding: 10px 18px;
+  border-radius: 16px;
+  background: var(--it-bg);
+  text-align: start;
+  font-size: 18px;
+  font-weight: 700;
+}
+.it svg {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  color: var(--it-acc);
+}
+.it span {
+  flex: 1;
+}
+.it small {
+  display: block;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 500;
+  opacity: 0.8;
+}
+.it[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2.5px var(--it-acc);
+}
+.it[aria-pressed="true"]::after {
+  content: "다녀올게요";
+  font-size: 15px;
+}
+#aft .en {
+  margin-top: auto;
+  padding-top: 20px;
+}
+.ab.wn {
+  background: #a3455b;
+  color: #fff;
+}
+.ab.wh {
+  background: #fafafc;
+  color: #2b1d20;
+  font-size: 18px;
+}
+#vd {
+  width: min(296px, 72vw);
+  aspect-ratio: 9 / 16;
+  max-height: 62vh;
+  margin: 18px auto 12px;
+  border-radius: 20px;
+  background: #2b1d20;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+  padding: 20px;
+  font-size: 16px;
+  line-height: 24px;
+  overflow: hidden;
+}
+#vd.has-video {
+  padding: 0;
+}
+#vd iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+#vd svg {
+  width: 84px;
+  height: 84px;
+  color: #f6d3da;
+}
+#vd small {
+  font-size: 14px;
+  color: #e6dff0;
+}
+.vp {
+  margin: 0;
+  text-align: center;
+  font-size: 16px;
+}
+.gain button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  margin-top: 10px;
+  font-size: 17px;
+  line-height: 25px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.gain .lk {
+  font-size: 15px;
+  font-weight: 600;
+  color: #e6dff0;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  min-height: 44px;
+}
+#gar,
+#wis {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+#gar[open],
+#wis[open] {
+  display: block;
+}
+.pg {
+  max-width: 440px;
+  min-height: 100%;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+}
+.pg .home {
+  color: var(--ink);
+  align-self: flex-start;
+  margin: 0 0 0 -4px;
+}
+.ph {
+  padding: 14px 24px 14px;
+}
+.ph h2,
+#wis h2 {
+  font: 800 30px/1.3 "Pretendard Variable", Pretendard, system-ui, sans-serif;
+}
+.ph p {
+  margin: 4px 0 0;
+  font-size: 16px;
+  color: var(--mute);
+}
+.pt3 {
+  display: flex;
+  gap: 24px;
+  margin: 8px 0 14px;
+}
+.pt3 button {
+  min-height: 44px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--mute);
+}
+.pt3 [aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 800;
+  box-shadow: inset 0 -3px var(--acc);
+}
+#sc {
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background: #dde9f5;
+  filter: var(--sc-filter);
+}
+#sc.g {
+  background: #a5d08b;
+}
+#sc:not(.g) canvas {
+  margin-top: auto;
+}
+#sc canvas {
+  flex: none;
+}
+#sc b {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 16px;
+  line-height: 22px;
+  color: #2b1d20;
+  white-space: nowrap;
+}
+#sc.y b {
+  color: #fff;
+}
+#wkb {
+  min-height: 44px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--mute);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+#wkb[hidden] {
+  display: none;
+}
+#wis form {
+  padding: 14px 24px 24px;
+}
+#wis .ld {
+  margin: 6px 0 18px;
+  font-size: 16px;
+  line-height: 25px;
+  color: var(--mute);
+}
+.wt2 {
+  border-top: 1px solid var(--line);
+  padding: 14px 0 16px;
+}
+.wt2 textarea {
+  width: 100%;
+  border: 0;
+  background: none;
+  resize: none;
+  font-size: 19px;
+  line-height: 28px;
+  font-weight: 750;
+  height: 60px;
+  padding: 2px 0;
+  outline: 0;
+  display: block;
+}
+.wt2 textarea.e {
+  height: 34px;
+  font-weight: 500;
+}
+.wt2 textarea::placeholder,
+.wt2 input::placeholder {
+  color: var(--mute);
+  font-weight: 500;
+}
+.wt2:focus-within {
+  border-color: var(--acc);
+}
+.wc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.wc button {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--sub);
+  color: var(--rose);
+  font-size: 15px;
+  font-weight: 700;
+}
+.wc input {
+  width: 112px;
+  min-height: 40px;
+  border: 0;
+  background: none;
+  font-size: 15px;
+  outline: 0;
+}
+.wt2 small {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--warn);
+}
+.tip {
+  background: var(--sub);
+  border-radius: 16px;
+  padding: 16px 18px;
+  font-size: 16px;
+  line-height: 25px;
+  color: var(--mute);
+  margin: 10px 0 24px;
+}
+.tip b {
+  display: block;
+  color: var(--ink);
+}
+#wis .go {
+  margin-top: auto;
+  width: 100%;
+  min-height: 58px;
+  flex: none;
+  border-radius: 16px;
+  background: var(--acc);
+  color: var(--on);
+  font-size: 19px;
+  font-weight: 750;
+}
+#wis .go:disabled {
+  background: var(--sub);
+  color: var(--mute);
 }

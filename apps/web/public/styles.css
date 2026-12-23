@@ -2571,6 +2571,12 @@ textarea:focus {
   --won-bg: #5e2b3b;
   --pk-on-ink: #211c2d;
   --plum: #8b7bab;
+  --rest-bg: #4a2f3c;
+  --rest-ink: #f6e9ee;
+  --rest-ring: #f6d3da;
+  --it-bg: rgba(255, 255, 255, 0.08);
+  --it-acc: #f6d3da;
+  --sc-filter: brightness(0.82);
   color-scheme: dark;
 }
 [data-theme="dark"] #googleTasksCard {

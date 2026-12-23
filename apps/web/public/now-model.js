@@ -337,3 +337,167 @@ export function makeStatePatch(expectedVersion, changes) {
     changes,
   };
 }
+
+export const MAX_WISHES = 30;
+export const MAX_WISH_TEXT = 80;
+export const MAX_WISH_WORDS = 20;
+export const MAX_WISH_WORD = 20;
+
+export const REFRESH_ITEMS = Object.freeze([
+  ["냉수 한 사발 들이키기", '<path d="M5.1 3h13.8l-1.7 16.2a2 2 0 0 1-2 1.8H8.8a2 2 0 0 1-2-1.8zM6 12a5 5 0 0 1 6 0 5 5 0 0 0 6 0"/>'],
+  ["핸드크림 바르기", '<path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'],
+  ["커피 한잔 하기", '<path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/>'],
+]);
+
+export const CAT_VIDEOS = Object.freeze([
+  ["7xfURM_7xsA", "꾹꾹이 방해하면 잔소리하는 고양이"],
+  ["LoMUncLJc0M", "애기냥이만 예뻐하는 차별 고양이"],
+  ["zJecEvukraw", "길냥이에게 집에 가자고 물어봤더니"],
+  ["r6dFKa8s8bc", "발에 눈 묻기 싫었던 고양이의 잔머리"],
+]);
+
+export function nextVideoIndex(current, len = CAT_VIDEOS.length, rand = Math.random) {
+  if (len <= 1) return 0;
+  if (current === null || current === undefined || current < 0 || current >= len) {
+    return Math.floor(rand() * len) % len;
+  }
+  return (current + 1) % len;
+}
+
+export function youtubeEmbedUrl(id, origin) {
+  return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?enablejsapi=1&playsinline=1&rel=0&autoplay=1&origin=${encodeURIComponent(origin)}`;
+}
+
+export function parseYoutubeMessage(origin, source, expectedWindow, rawData) {
+  if (origin !== "https://www.youtube-nocookie.com") return null;
+  if (!expectedWindow || source !== expectedWindow) return null;
+  let data = rawData;
+  if (typeof data === "string") {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }
+  if (!data || typeof data !== "object") return null;
+  if (data.event === "onStateChange" && data.info === 0) return { type: "ended" };
+  if (data.event === "infoDelivery" && data.info?.playerState === 0) return { type: "ended" };
+  if (data.event === "onError") return { type: "error", code: data.info };
+  return null;
+}
+
+export function pickWish(wishes, title) {
+  const t = String(title || "");
+  if (!t || !Array.isArray(wishes)) return "";
+  const hit = wishes.find(
+    (w) =>
+      w &&
+      typeof w.t === "string" &&
+      w.t.trim() &&
+      Array.isArray(w.w) &&
+      w.w.some((k) => typeof k === "string" && k && t.includes(k)),
+  );
+  return hit ? hit.t : "";
+}
+
+export function cleanWishes(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (out.length >= MAX_WISHES) break;
+    const t = String(item?.t ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_WISH_TEXT);
+    if (!t) continue;
+    const words = [];
+    for (const rawWord of Array.isArray(item?.w) ? item.w : []) {
+      const k = String(rawWord ?? "").trim().slice(0, MAX_WISH_WORD);
+      if (!k || words.includes(k)) continue;
+      words.push(k);
+      if (words.length >= MAX_WISH_WORDS) break;
+    }
+    out.push({ t, w: words });
+  }
+  return out;
+}
+
+export function kstDateAdd(ymd, deltaDays) {
+  const [y, m, d] = String(ymd).split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+export function kstDayOfWeek(ymd) {
+  const [y, m, d] = String(ymd).split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+export function weekInfo(today, prevWeeks = 0) {
+  const k = (kstDayOfWeek(today) + 6) % 7;
+  const mon = kstDateAdd(today, -k - prevWeeks * 7);
+  const days = Array.from({ length: 7 }, (_, i) => kstDateAdd(mon, i));
+  const th = days[3];
+  const [, thM, thD] = th.split("-").map(Number);
+  const ordinal = ["첫", "둘", "셋", "넷", "다섯"][Math.ceil(thD / 7) - 1] || "다섯";
+  return {
+    mon,
+    sun: days[6],
+    days,
+    title: `${thM}월 ${ordinal}째 주`,
+    rangeText: `${md(mon)} ~ ${md(days[6])}`,
+  };
+}
+
+export function gardenQueryFrom(today) {
+  const yearStart = `${String(today).slice(0, 4)}-01-01`;
+  const lastMon = weekInfo(today, 1).mon;
+  return yearStart < lastMon ? yearStart : lastMon;
+}
+
+export function dayPlantData(dayStr, today, daysMap, todayStats) {
+  if (dayStr > today) return { future: true, done: 0, total: 0 };
+  if (dayStr === today) {
+    const done = Math.max(0, Number(todayStats?.done) || 0);
+    const left = Math.max(0, Number(todayStats?.left) || 0);
+    return { future: false, done, total: done + left };
+  }
+  const entry = daysMap?.get(dayStr);
+  if (!entry) return { future: false, done: 0, total: 0 };
+  const done = Math.max(0, Number(entry.done) || 0);
+  const left =
+    entry.left === null || entry.left === undefined
+      ? 0
+      : Math.max(0, Number(entry.left) || 0);
+  return { future: false, done, total: done + left };
+}
+
+export function daysInMonth(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+export function hillData(today, daysMap, todayStats) {
+  const [year, month, currentDay] = String(today).split("-").map(Number);
+  const len = daysInMonth(year, month);
+  const ym = `${year}-${pad(month)}`;
+  const hasDay = (d) => {
+    if (d < 1 || d > currentDay) return false;
+    const key = `${ym}-${pad(d)}`;
+    return dayPlantData(key, today, daysMap, todayStats).done > 0;
+  };
+  let treeCount = 0;
+  for (let d = 1; d <= currentDay; d++) if (hasDay(d)) treeCount += 1;
+  return { year, month, len, currentDay, hasDay, treeCount };
+}
+
+export function rangeData(today, daysMap, todayStats) {
+  const [year, currentMonth] = String(today).split("-").map(Number);
+  const monthsWithDone = new Set();
+  if (daysMap) {
+    for (const [day, entry] of daysMap.entries()) {
+      if (String(day).startsWith(`${year}-`) && Number(entry?.done) > 0) {
+        monthsWithDone.add(Number(String(day).slice(5, 7)));
+      }
+    }
+  }
+  const hasMonth = (m) => m < currentMonth && monthsWithDone.has(m);
+  let mountainCount = 0;
+  for (let m = 1; m < currentMonth; m++) if (hasMonth(m)) mountainCount += 1;
+  return { year, currentMonth, hasMonth, mountainCount };
+}

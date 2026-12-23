@@ -1,31 +1,42 @@
 import { group, off } from "./tasks-model.js";
 import * as PX from "./pixel-plants.js";
 import {
+  CAT_VIDEOS,
   DEFAULT_PLAN,
   DEFAULT_REWARD,
+  MAX_WISHES,
   PLANS,
   POSTPONE_LIMIT,
+  REFRESH_ITEMS,
   WHY,
   addMinutesHHMM,
   buildDoneEvent,
   buildPostponeEvent,
   buildReasonEvent,
   buildSpendEvent,
+  cleanWishes,
   computeRewardsForCompletion,
+  dayPlantData,
   dueText,
   esc,
   formatHeaderDate,
+  gardenQueryFrom,
+  hillData,
   hm,
   learnWant,
   liveTasks,
   makeStatePatch,
   mmss,
+  nextVideoIndex,
   nowKstHHMM,
+  parseYoutubeMessage,
   pendingDelta,
   pickCurrent,
+  pickWish,
   planLabel,
   plantText,
   pruneTimerMaps,
+  rangeData,
   safeHttpUrls,
   stripHttpUrls,
   tidy,
@@ -33,20 +44,26 @@ import {
   timerRemainingMs,
   todayKst,
   todayTopTasks,
+  weekInfo,
+  youtubeEmbedUrl,
 } from "./now-model.js";
 
 const TROPHY_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 5H3.5v2A3.8 3.8 0 0 0 7.4 10.8M17 5h3.5v2a3.8 3.8 0 0 1-3.9 3.8M12 14v4M8 21h8M9.5 21c0-2 1-3 2.5-3s2.5 1 2.5 3"/><path d="M7 3h10v6a5 5 0 0 1-10 0z" fill="currentColor"/></svg>';
+const ICON_SVG = (d) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const CAT_SVG = ICON_SVG(
+  '<path d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z"/><path d="M8 14v.5M16 14v.5M11.25 16.25h1.5L12 17z"/>',
+);
 
-function paintCanvas(canvas, grid) {
+function paintCanvas(canvas, grid, at = 0, top = 0) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
   for (let i = 0; i < grid.d.length; i++) {
     const k = grid.d[i];
     if (!k) continue;
     ctx.fillStyle = PX.C[k];
-    ctx.fillRect(i % grid.w, Math.floor(i / grid.w), 1, 1);
+    ctx.fillRect(at + (i % grid.w), top + Math.floor(i / grid.w), 1, 1);
   }
 }
 
@@ -88,10 +105,10 @@ export function mountNow({
   cardRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="now" aria-label="지금 할 일">
   <div class="nt"><h2 id="nh">지금</h2><span id="nd"></span></div>
-  <div id="pl" role="img" aria-label="오늘의 식물">
+  <button id="pl" type="button" aria-label="오늘의 식물, 정원 보기">
     <canvas id="plc" width="32" height="42"></canvas>
     <span><b id="plt"></b><span id="pls"></span></span>
-  </div>
+  </button>
   <p id="why"></p>
   <div class="bw">
     <button id="big" type="button"></button>
@@ -152,6 +169,8 @@ export function mountNow({
   <label for="ut">뭐 하면서 쓸까요?</label><input id="ut" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="uch"></div>
   <span class="q">얼마나 쓸까요?</span><div class="ch" id="umh"></div><button class="go" id="usg" type="submit"></button>
 </form></dialog>
+<dialog id="gar" aria-labelledby="gh"><div class="pg"><div class="ph"><button class="home" id="h4" type="button">처음으로</button><div class="pt3" id="gt" role="tablist"></div><h2 id="gh"></h2><p id="gp"></p><button id="wkb" type="button"></button></div><div id="sc"></div></div></dialog>
+<dialog id="wis" aria-labelledby="wih"><form class="pg" id="wif"><button class="home" id="h5" type="button">처음으로</button><h2 id="wih" style="margin-top:14px">내가 바라는 것</h2><p class="ld">할 일마다 내용에 맞는 문구가 보여요.<br>한 번만 적어 두면 돼요.</p><div id="wl"></div><p class="tip"><b>이렇게 골라요</b>할 일 제목에 '기출'이 있으면 '기출'을 적어 둔 문구가 나와요. 맞는 단어가 없으면 문구를 비워 둬요.</p><button class="go" id="wis2" type="submit">저장</button></form></dialog>
 <div id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>`;
 
   const storageKey = () =>
@@ -199,9 +218,22 @@ export function mountNow({
   let postponing = false;
   let ideaDraft = null;
   let shownDay = todayKst(nowFn());
+  let countCancel = null;
+  let videoActive = false;
+  let videoFailed = false;
+  let videoTried = new Set();
+  let videoIframe = null;
+  let videoStatusText = "영상이 끝나면 여기서 멈춰요.";
+  let gardenView = 0;
+  let gardenPrev = 0;
+  let gardenDays = new Map();
+  let gardenError = false;
+  let gardenSeq = 0;
+  let wishDraft = [];
 
   const defaultLocal = () => ({
     plan: { ...DEFAULT_PLAN },
+    wishes: [],
     wants: [],
     rewards: {},
     timer: {
@@ -244,6 +276,7 @@ export function mountNow({
       ...base,
       ...raw,
       plan: raw.plan && typeof raw.plan === "object" ? raw.plan : base.plan,
+      wishes: Array.isArray(raw.wishes) ? raw.wishes : [],
       wants: Array.isArray(raw.wants) ? raw.wants : [],
       rewards: raw.rewards && typeof raw.rewards === "object" ? raw.rewards : {},
       timer:
@@ -362,6 +395,7 @@ export function mountNow({
 
   function applyServerState(st = {}) {
     if (st.plan) L.plan = st.plan;
+    if (Array.isArray(st.wishes)) L.wishes = st.wishes;
     if (Array.isArray(st.wants)) L.wants = st.wants;
     if (st.rewards && typeof st.rewards === "object") L.rewards = st.rewards;
     if (st.timer && typeof st.timer === "object") {
@@ -378,6 +412,7 @@ export function mountNow({
     const changes = {};
     for (const k of keys) {
       if (k === "plan") changes.plan = { w: L.plan.w, r: L.plan.r };
+      if (k === "wishes") changes.wishes = cleanWishes(L.wishes);
       if (k === "wants") changes.wants = [...L.wants].slice(0, 4);
       if (k === "rewards") changes.rewards = { ...L.rewards };
       if (k === "timer") {
@@ -581,11 +616,13 @@ export function mountNow({
     if (plantKey !== key) {
       plantKey = key;
       const sprite = PX.sprite(info.stage, info.full, 1);
-      paintCanvas($c("plc"), sprite);
+      const canvas = $c("plc");
+      canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+      paintCanvas(canvas, sprite);
     }
     $c("plt").textContent = info.title;
     $c("pls").textContent = info.subtitle;
-    $c("pl").setAttribute("aria-label", `${info.title}, ${info.subtitle}`);
+    $c("pl").setAttribute("aria-label", `${info.title}, ${info.subtitle}, 정원 보기`);
   }
 
   function holdRun() {
@@ -632,7 +669,77 @@ export function mountNow({
     onFiveEnd({ title, outcome, reason });
   }
 
-  function startFiveMin() {
+  function stopCatVideo() {
+    videoActive = false;
+    videoIframe = null;
+  }
+
+  function renderCatBox(a) {
+    const vd = $o("vd");
+    if (!vd) return;
+    const [vidId, vidTitle] = CAT_VIDEOS[a.vid ?? 0] || CAT_VIDEOS[0];
+    if (videoActive && !videoFailed) {
+      vd.classList.add("has-video");
+      if (!videoIframe || !vd.contains(videoIframe)) {
+        const frame = document.createElement("iframe");
+        const origin = typeof location !== "undefined" ? location.origin : "";
+        frame.src = youtubeEmbedUrl(vidId, origin);
+        frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation");
+        frame.setAttribute("allow", "autoplay; encrypted-media");
+        frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+        frame.title = vidTitle;
+        frame.onload = () => {
+          try {
+            frame.contentWindow?.postMessage(
+              JSON.stringify({ event: "listening" }),
+              "https://www.youtube-nocookie.com",
+            );
+          } catch {}
+        };
+        vd.replaceChildren(frame);
+        videoIframe = frame;
+      }
+    } else {
+      vd.classList.remove("has-video");
+      videoIframe = null;
+      vd.innerHTML = videoFailed
+        ? `${CAT_SVG}<b>영상을 불러오지 못했어요</b>`
+        : `${CAT_SVG}<b>${esc(vidTitle)}</b>`;
+    }
+    const vp = $o("vp");
+    if (vp) vp.textContent = videoFailed ? "" : videoStatusText;
+  }
+
+  function onYoutubeMessage(e) {
+    const a = L.timer.aft;
+    if (!a || a.step !== "cat" || !videoIframe) return;
+    const msg = parseYoutubeMessage(e.origin, e.source, videoIframe.contentWindow, e.data);
+    if (!msg) return;
+    if (msg.type === "ended") {
+      stopCatVideo();
+      videoStatusText = "영상이 끝나면 여기서 멈춰요.";
+      renderCatBox(a);
+      return;
+    }
+    if (msg.type === "error") {
+      videoTried.add(a.vid);
+      if (videoTried.size >= CAT_VIDEOS.length) {
+        stopCatVideo();
+        videoFailed = true;
+        renderCatBox(a);
+        return;
+      }
+      let next = nextVideoIndex(a.vid);
+      while (videoTried.has(next)) next = nextVideoIndex(next);
+      a.vid = next;
+      videoIframe = null;
+      videoFailed = false;
+      queueStateChange(["timer"]);
+      renderCatBox(a);
+    }
+  }
+
+  function startFiveMin(targetTaskId = null, onCancel = null) {
     onNavigateToday();
     const tState = tasks.getState();
     const view = pickCurrent({
@@ -640,7 +747,7 @@ export function mountNow({
       chk: tState.chk,
       pass,
       last: L.timer.last,
-      runId: L.timer.run?.id || null,
+      runId: targetTaskId || L.timer.run?.id || null,
       stepsMap: L.timer.steps,
       nowHHMM: nowKstHHMM(nowFn()),
       today: todayKst(nowFn()),
@@ -649,6 +756,7 @@ export function mountNow({
       tasks.edit?.(null);
       return;
     }
+    countCancel = onCancel;
     readyAudio();
     $o("cw").textContent = view.step ? view.step.t : view.task.t;
     $o("cnt").showModal();
@@ -657,7 +765,9 @@ export function mountNow({
     const cn = $o("cn");
     const step = () => {
       if (!k) {
+        countCancel = null;
         $o("cnt").close();
+        stopCatVideo();
         L.timer.aft = null;
         L.timer.rem = null;
         beginRun(view.task.id, 5);
@@ -835,6 +945,7 @@ export function mountNow({
       t: reward.t,
       m: reward.m,
       done: `${targetTask.t} 완료`,
+      why: pickWish(L.wishes, targetTask.t),
       evId,
     };
     const job = { evId, taskId: targetTask.id, savedReward, countsToday, pending: true, undone: false, spend: null };
@@ -917,6 +1028,7 @@ export function mountNow({
 
     const eventIds = [];
     const savedRewards = [];
+    const leftCount = todayTopTasks(tasks.getState().items, today).length;
     for (const entry of entries) {
       const tid = entry.task.id;
       if (L.rewards[tid]) {
@@ -936,6 +1048,7 @@ export function mountNow({
             title: entry.task.t,
             minutes: entry.reward.m,
             countsToday: entry.countsToday,
+            leftCount,
           }),
         });
       } else {
@@ -996,12 +1109,15 @@ export function mountNow({
     const a = L.timer.aft;
     $o("aft").hidden = !a || Boolean(a.peek);
     if (!a || a.peek) {
+      if (!a) stopCatVideo();
       afterKey = "";
       return;
     }
+    if (a.step !== "cat") stopCatVideo();
     const tState = tasks.getState();
     const x = liveTasks(tState.items).find((item) => item.id === a.id);
     if (!x) {
+      stopCatVideo();
       L.timer.aft = null;
       return;
     }
@@ -1016,19 +1132,27 @@ export function mountNow({
     const nm = esc(view.step ? view.step.t : x.t);
     const hd = (t, b = "처음으로", i = "ah") =>
       `<div class="nt"><button class="home" data-af="${i}" type="button">${b}</button><span id="at">${t}</span></div>`;
-    const rg = `<div class="rg" role="timer"><svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="106"/><circle id="aarc" cx="116" cy="116" r="106" pathLength="100" stroke-dasharray="100 200"/></svg><b id="al">0:00</b></div>`;
+    const rg = (cls = "") =>
+      `<div class="rg ${cls}" role="timer"><svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="106"/><circle id="aarc" cx="116" cy="116" r="106" pathLength="100" stroke-dasharray="100 200"/></svg><b id="al">0:00</b></div>`;
+    const goButtons = `<div class="en"><button class="ab wn" type="button" data-af="go">레츠고! ${a.min}분 시작</button><button class="ab wh" type="button" data-af="kit">5분 응급키트</button></div>`;
     const left = getPostponeLeft();
+
+    // Never recreate the cat iframe on unrelated re-renders.
+    if (a.step === "cat" && afterKey === `${a.id}:cat` && $o("vd")) {
+      $o("aft").dataset.s = "cat";
+      return;
+    }
 
     // Rebuilding would drop the keyboard focus, so only do it when something changed.
     const typing = ovRoot.activeElement?.matches?.("#ay, #am");
-    const sig = JSON.stringify([a.id, a.step, a.why, a.min, a.stop, a.early, a.did, nm, left, serverAvailable]);
+    const sig = JSON.stringify([a.id, a.step, a.why, a.min, a.stop, a.early, a.did, a.doing, a.vid, L.plan.r, nm, left, serverAvailable]);
     if (afterKey === `${a.id}:${a.step}` && (typing || afterSig === sig)) return;
     afterSig = sig;
     $o("aft").dataset.s = a.step;
     if (a.step === "ask") {
       $o("ab").innerHTML =
         hd(a.early ? "잠깐 멈춤" : `${a.did}분 끝`, a.early ? "하던 일로" : "처음으로", a.early ? "back" : "ah") +
-        (a.early && !a.run?.dur ? "" : rg) +
+        (a.early && !a.run?.dur ? "" : rg("")) +
         `<div class="aq"><p>${a.early ? "끝내기 전에 확인해요" : `${a.did}분 지났어요`}</p><h3 tabindex="-1">${nm}<br>다 했어요?</h3></div>` +
         `<div class="ad"><p>시간이 더 필요하면</p><div>${[10, 20, 30].map((m) => `<button type="button" data-ad="${m}">+${m}분</button>`).join("")}</div></div>` +
         `<button class="ab big" style="margin-top:20px" type="button" data-af="yes">${TROPHY_SVG}내가 해냄</button>` +
@@ -1047,10 +1171,27 @@ export function mountNow({
       $o("ab").innerHTML =
         hd("계속하기", "이전으로", "why") +
         `<h3 tabindex="-1" style="margin-top:24px">어떻게 이어서 할까요?</h3>` +
+        `<button class="rf" type="button" data-af="rest"><span><b>리프레시가 필요해</b>${L.plan.r || 10}분 동안 기분 바꾸고 와요</span></button>` +
         `<h4 style="margin-bottom:0">바로 이어서 하기</h4><p style="margin:2px 0 0;color:var(--mute)">몇 분 더 할까요?</p>` +
         `<div class="mn">${[10, 20, 30, 50].map((m) => `<button type="button" data-mn="${m}" aria-pressed="${a.min === m}">${m}분</button>`).join("")}</div>` +
         `<input class="wi" id="am" type="number" inputmode="numeric" min="1" max="180" placeholder="직접 정하기" aria-label="몇 분 할지 직접 정하기" value="${[10, 20, 30, 50].includes(a.min) ? "" : a.min}">` +
         `<button class="ab pr" style="margin-top:20px" type="button" data-af="go" id="ag">${a.min}분 시작</button>`;
+    } else if (a.step === "rest") {
+      $o("ab").innerHTML =
+        hd("쉬는 중") +
+        `<div class="rh2"><h3 tabindex="-1" id="arh">뭐 하고<br>올까요?</h3>${rg("s")}</div>` +
+        REFRESH_ITEMS.map(
+          ([label, pathD], i) =>
+            `<button class="it" type="button" data-do="${i}" aria-pressed="${a.doing === i}">${ICON_SVG(pathD)}<span>${label}</span></button>`,
+        ).join("") +
+        `<button class="it" type="button" data-af="cat">${CAT_SVG}<span>고양이 영상 보기<small>누를 때마다 다른 영상 하나</small></span></button>` +
+        goButtons;
+    } else if (a.step === "cat") {
+      $o("ab").innerHTML =
+        hd("", "리프레시로", "rest") +
+        `<div id="vd"></div><p class="vp" id="vp"></p>` +
+        goButtons;
+      renderCatBox(a);
     }
     const k = `${a.id}:${a.step}`;
     if (k !== afterKey) {
@@ -1112,23 +1253,44 @@ export function mountNow({
     }
 
     const a = L.timer.aft;
-    if (a && !a.peek) {
-      const c = $o("aarc");
-      if (c && a.step === "ask" && a.early && a.run?.dur) {
-        c.style.strokeDashoffset = String(100 - (a.run.left / a.run.dur) * 100);
-        c.style.opacity = "1";
-        $o("al").textContent = mmss(a.run.left);
-      } else if (c) {
-        c.style.strokeDashoffset = "100";
-        c.style.opacity = "0";
-        $o("al").textContent = "0:00";
+    if (a) {
+      const ms = a.end ? Math.max(0, a.end - now) : 0;
+      if (a.end && !ms && !a.rung) {
+        a.rung = true;
+        ringBell();
+        queueStateChange(["timer"]);
       }
-    } else if (a?.peek && !L.timer.won) {
-      $c("nh").textContent = a.early ? "멈춤" : "시간 끝";
-      $c("why").textContent = "다 했는지 알려 주세요";
-      $c("fin").textContent = "보던 화면으로 돌아가기";
-      $c("other").hidden = true;
-      $c("hate").hidden = true;
+      if (!a.peek) {
+        const c = $o("aarc");
+        if (c && a.step === "ask" && a.early && a.run?.dur) {
+          c.style.strokeDashoffset = String(100 - (a.run.left / a.run.dur) * 100);
+          c.style.opacity = "1";
+          $o("al").textContent = mmss(a.run.left);
+        } else if (c) {
+          c.style.strokeDashoffset = String(100 - (a.end ? (ms / (a.dur || 1)) * 100 : 0));
+          c.style.opacity = ms ? "1" : "0";
+          $o("al").textContent = mmss(ms);
+        }
+        const at = $o("at");
+        if (a.step === "rest") {
+          if (at) at.textContent = ms ? "쉬는 중" : "쉬는 시간 끝";
+          const arh = $o("arh");
+          if (!ms && arh) arh.textContent = "다 쉬었어요";
+        }
+        if (a.step === "cat" && at) {
+          at.textContent = ms ? `${mmss(ms)} 남음` : "쉬는 시간 끝";
+        }
+      } else if (!L.timer.won) {
+        $c("nh").textContent = a.end ? "쉬는 중" : a.early ? "멈춤" : "시간 끝";
+        $c("why").textContent = !a.end
+          ? "다 했는지 알려 주세요"
+          : ms
+            ? `${mmss(ms)} 남음`
+            : "다 쉬었어요";
+        $c("fin").textContent = "보던 화면으로 돌아가기";
+        $c("other").hidden = true;
+        $c("hate").hidden = true;
+      }
     }
 
     const p = L.timer.play;
@@ -1225,10 +1387,15 @@ export function mountNow({
             ? "단계를 모두 끝냈어요. 완료를 누르면 마무리돼요."
             : stripHttpUrls(x.m || "");
       const rw = x ? L.rewards[x.id] : null;
-      $c("g1").innerHTML =
-        x && rw
-          ? `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>`
-          : "";
+      const wishText = x ? pickWish(L.wishes, x.t) : "";
+      $c("g1").innerHTML = x
+        ? (rw
+            ? `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>`
+            : "") +
+          (wishText
+            ? `<button type="button" id="wg"><b>내가 바라는 것</b>${esc(wishText)}</button>`
+            : `<button type="button" id="wg" class="lk">이 일로 바라는 것 적기</button>`)
+        : "";
       if (x && $c("g1").innerHTML) $c("sub").textContent = "";
       $c("fin").textContent = !x ? "할 일 추가" : didMin >= 0 ? "이어서 하기" : "실행하기";
       $c("other").hidden = view.queue.length < 2;
@@ -1277,7 +1444,10 @@ export function mountNow({
       $o("fb").textContent = fb;
       $o("fb").className = fb.length > 18 ? "long" : "";
       const rw = L.rewards[x.id] || DEFAULT_REWARD;
-      $o("g2").innerHTML = `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>`;
+      const wishText = pickWish(L.wishes, x.t);
+      $o("g2").innerHTML =
+        `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>` +
+        (wishText ? `<p><b>내가 바라는 것</b>${esc(wishText)}</p>` : "");
       $o("fm").textContent = stripHttpUrls(x.m || "");
       $o("fl").innerHTML = safeHttpUrls(x.m || "")
         .map(
@@ -1295,7 +1465,9 @@ export function mountNow({
       $o("wa").textContent = w.done;
       $o("wb").textContent = `${w.t} ${hm(w.m)} 확보!`;
       const b = getBank();
-      $o("wc").textContent = b > w.m ? `모은 시간은 모두 ${hm(b)}` : "";
+      $o("wc").textContent = [w.why, b > w.m ? `모은 시간은 모두 ${hm(b)}` : ""]
+        .filter(Boolean)
+        .join("\n");
     }
 
     renderAfter();
@@ -1563,6 +1735,13 @@ export function mountNow({
       $o("ab").querySelector(`[data-mn="${d.mn}"]`)?.focus();
       return;
     }
+    if (d.do !== undefined) {
+      a.doing = a.doing === Number(d.do) ? null : Number(d.do);
+      queueStateChange(["timer"]);
+      renderAfter();
+      $o("ab").querySelector(`[data-do="${d.do}"]`)?.focus();
+      return;
+    }
     const resume = (addMin = 0) => {
       const R = a.run || {};
       const now = nowFn();
@@ -1608,6 +1787,7 @@ export function mountNow({
       return;
     }
     if (d.af === "ah") {
+      stopCatVideo();
       a.peek = true;
       queueStateChange(["timer"]);
       render();
@@ -1644,8 +1824,48 @@ export function mountNow({
       postponeTask(target);
       return;
     }
+    if (d.af === "rest") {
+      readyAudio();
+      stopCatVideo();
+      a.step = "rest";
+      if (!a.end) {
+        a.dur = (L.plan.r || 10) * 60_000;
+        a.end = nowFn() + a.dur;
+        a.rung = false;
+      }
+      queueStateChange(["timer"]);
+      renderAfter();
+      tick();
+      return;
+    }
+    if (d.af === "cat") {
+      a.vid = nextVideoIndex(a.vid);
+      a.step = "cat";
+      videoTried = new Set([a.vid]);
+      videoFailed = false;
+      videoActive = true;
+      videoStatusText = "영상이 끝나면 여기서 멈춰요.";
+      videoIframe = null;
+      afterKey = "";
+      queueStateChange(["timer"]);
+      renderAfter();
+      tick();
+      return;
+    }
+    if (d.af === "kit") {
+      const restId = a.id;
+      const restoreRest = () => {
+        if (L.timer.aft) {
+          L.timer.aft.peek = false;
+          render();
+        }
+      };
+      startFiveMin(restId, restoreRest);
+      return;
+    }
     if (d.af === "go") {
       readyAudio();
+      stopCatVideo();
       L.timer.aft = null;
       L.timer.rem = null;
       beginRun(a.id, a.min);
@@ -1764,8 +1984,239 @@ export function mountNow({
     render();
   };
 
-  $o("cx").onclick = () => $o("cnt").close();
+  $o("cx").onclick = () => {
+    const fn = countCancel;
+    countCancel = null;
+    $o("cnt").close();
+    fn?.();
+  };
   $o("cnt").onclose = () => clearTimeout(countdownTimer);
+
+  // Garden, Hill, Range dialog
+  function drawGarden() {
+    const gt = $o("gt");
+    gt.innerHTML = ["정원", "산", "산맥"]
+      .map(
+        (label, i) =>
+          `<button type="button" role="tab" data-gv="${i}" aria-selected="${gardenView === i}">${label}</button>`,
+      )
+      .join("");
+    const sc = $o("sc");
+    const w = sc.clientWidth || 320;
+    const canvas = document.createElement("canvas");
+    const fit = (n) => {
+      const s = Math.max(2, Math.floor(w / n));
+      return [s, Math.ceil(w / s)];
+    };
+    const lab = (text, x, y) => {
+      const b = document.createElement("b");
+      b.textContent = text;
+      b.style.left = `${x}px`;
+      b.style.top = `${y}px`;
+      sc.append(b);
+    };
+    sc.replaceChildren(canvas);
+    sc.className = ["g", "m", "y"][gardenView];
+    $o("wkb").hidden = gardenView !== 0;
+
+    const show = (grid, s) => {
+      canvas.width = grid.w;
+      canvas.height = grid.h;
+      canvas.style.width = `${grid.w * s}px`;
+      canvas.style.height = `${grid.h * s}px`;
+      paintCanvas(canvas, grid);
+      const over = grid.h * s - ($o("gar").clientHeight - sc.offsetTop);
+      canvas.style.marginTop = gardenView && over > 0 ? `${-Math.min(over, 42 * s)}px` : "";
+    };
+
+    const today = todayKst(nowFn());
+    const tState = tasks.getState();
+    const todayStats = {
+      done: getDoneToday(),
+      left: todayTopTasks(tState.items, today).length,
+    };
+
+    if (gardenView === 0) {
+      const info = weekInfo(today, gardenPrev);
+      let sum = 0;
+      const [s, W] = fit(97);
+      show(PX.garden(W), s);
+      for (let i = 0; i < 7; i++) {
+        const dayStr = info.days[i];
+        const pd = dayPlantData(dayStr, today, gardenDays, todayStats);
+        const x = Math.floor((W - 96) / 2) + (i === 6 ? 32 : (i % 3) * 32);
+        const y = 28 + Math.floor(i / 3) * 42;
+        if (!pd.future) {
+          sum += pd.done;
+          paintCanvas(canvas, PX.sprite(PX.stageOf(pd.done, pd.total), pd.done > 0 && pd.done >= pd.total, 0), x, y);
+        }
+        lab(`${"월화수목금토일"[i]}${dayStr === today ? ", 오늘" : ""}`, (x + 16) * s, (y + 32) * s);
+      }
+      $o("gh").textContent = info.title;
+      $o("gp").textContent = gardenError
+        ? "지난 기록을 불러오지 못했어요"
+        : `${info.rangeText}, ${sum}개 해냄`;
+      $o("wkb").textContent = gardenPrev ? "이번 주 보기" : "지난주 보기";
+    } else if (gardenView === 1) {
+      const info = hillData(today, gardenDays, todayStats);
+      const [s, W] = fit(120);
+      show(PX.hill(W, info.len, info.hasDay), s);
+      $o("gh").textContent = `${info.month}월의 산`;
+      $o("gp").textContent = gardenError
+        ? "지난 기록을 불러오지 못했어요"
+        : `지금까지 나무 ${info.treeCount}그루`;
+    } else {
+      const info = rangeData(today, gardenDays, todayStats);
+      const [s, W] = fit(120);
+      show(PX.range(W, info.hasMonth, info.currentMonth), s);
+      $o("gh").textContent = `${info.year}년 산맥`;
+      $o("gp").textContent = gardenError
+        ? "지난 기록을 불러오지 못했어요"
+        : `지금까지 산 ${info.mountainCount}개`;
+      for (let i = 0; i < 12; i++) {
+        lab(String(i + 1), (W / 12.6) * (i + 0.8) * s, sc.clientHeight - 15 * s);
+      }
+    }
+  }
+
+  async function loadGardenHistory() {
+    const seq = ++gardenSeq;
+    gardenError = false;
+    gardenDays = new Map();
+    if (!connected()) {
+      drawGarden();
+      return;
+    }
+    const today = todayKst(nowFn());
+    const from = gardenQueryFrom(today);
+    const res = await api(`/api/now?from=${from}&to=${today}`, { timeoutMs: 15000 });
+    if (seq !== gardenSeq || !$o("gar").open) return;
+    if (!res?.ok || !res.data?.ok || !Array.isArray(res.data.days)) {
+      gardenError = true;
+      drawGarden();
+      return;
+    }
+    gardenDays = new Map(res.data.days.map((d) => [d.day, d]));
+    drawGarden();
+  }
+
+  $c("pl").onclick = () => {
+    gardenView = 0;
+    gardenPrev = 0;
+    $o("gar").showModal();
+    $o("gar").scrollTop = 0;
+    drawGarden();
+    loadGardenHistory();
+  };
+  $o("h4").onclick = () => {
+    gardenSeq += 1;
+    $o("gar").close();
+  };
+  $o("gt").onclick = (e) => {
+    const b = e.target.closest("[data-gv]");
+    if (!b) return;
+    gardenView = Number(b.dataset.gv);
+    drawGarden();
+    $o("gt").children[gardenView]?.focus();
+  };
+  $o("wkb").onclick = () => {
+    gardenPrev ^= 1;
+    drawGarden();
+  };
+
+  // Wishes dialog (isolated draft state, safe for IME composition)
+  function ensureWishTail() {
+    if (wishDraft.length < MAX_WISHES && wishDraft.at(-1)?.t !== "") {
+      wishDraft.push({ t: "", w: [] });
+    }
+  }
+  function addWishWords(i, value) {
+    const row = wishDraft[i];
+    if (!row) return;
+    for (const raw of String(value || "").split(/[\s,]+/)) {
+      const k = raw.trim().slice(0, 20);
+      if (k && !row.w.includes(k) && row.w.length < 20) row.w.push(k);
+    }
+  }
+  function renderWishes() {
+    $o("wl").innerHTML = wishDraft
+      .map(
+        (w, i) =>
+          `<div class="wt2"><textarea data-wt="${i}" class="${w.t ? "" : "e"}" maxlength="80" aria-label="${i + 1}번째 문구" placeholder="${i ? "하나 더 적기" : "예: 다 끝내고 바다 보면서 쉬기"}">${esc(w.t)}</textarea>${
+            w.t
+              ? `<div class="wc">${w.w
+                  .map(
+                    (k, j) =>
+                      `<button type="button" data-wx="${i},${j}" aria-label="${esc(k)} 지우기">${esc(k)} ✕</button>`,
+                  )
+                  .join("")}<input data-wa="${i}" maxlength="20" autocomplete="off" aria-label="이 문구가 나올 단어" placeholder="단어 더하기"></div>${
+                  w.w.length ? "" : "<small>단어를 적어야 할 일에 보여요.</small>"
+                }`
+              : ""
+          }</div>`,
+      )
+      .join("");
+  }
+  function openWishes() {
+    wishDraft = (Array.isArray(L.wishes) ? L.wishes : []).map((w) => ({
+      t: String(w.t || ""),
+      w: Array.isArray(w.w) ? [...w.w] : [],
+    }));
+    ensureWishTail();
+    renderWishes();
+    $o("wis").showModal();
+    $o("wis").scrollTop = 0;
+    $o("h5").focus();
+  }
+  $c("g1").onclick = (e) => {
+    if (e.target.closest("#wg")) openWishes();
+  };
+  $o("h5").onclick = () => $o("wis").close();
+  $o("wl").oninput = (e) => {
+    const i = e.target.dataset.wt;
+    if (i === undefined) return;
+    const idx = Number(i);
+    const was = Boolean(wishDraft[idx].t);
+    wishDraft[idx].t = e.target.value.replace(/\s+/g, " ").trimStart();
+    if (was !== Boolean(wishDraft[idx].t)) {
+      const p = e.target.selectionStart;
+      ensureWishTail();
+      renderWishes();
+      const area = $o("wl").querySelector(`[data-wt="${idx}"]`);
+      area?.focus();
+      area?.setSelectionRange?.(p, p);
+    }
+  };
+  $o("wl").addEventListener("keydown", (e) => {
+    const i = e.target.dataset.wa;
+    if (i !== undefined && (e.key === "Enter" || e.key === "," || e.key === " ") && !e.isComposing) {
+      e.preventDefault();
+      addWishWords(Number(i), e.target.value);
+      renderWishes();
+      $o("wl").querySelector(`[data-wa="${i}"]`)?.focus();
+    }
+  });
+  $o("wl").onclick = (e) => {
+    const b = e.target.closest("[data-wx]");
+    if (!b) return;
+    const [i, j] = b.dataset.wx.split(",").map(Number);
+    $o("wl").querySelectorAll("[data-wa]").forEach((q) => addWishWords(Number(q.dataset.wa), q.value));
+    wishDraft[i]?.w.splice(j, 1);
+    renderWishes();
+  };
+  $o("wif").onsubmit = (e) => {
+    e.preventDefault();
+    $o("wl").querySelectorAll("[data-wa]").forEach((q) => addWishWords(Number(q.dataset.wa), q.value));
+    L.wishes = cleanWishes(wishDraft);
+    queueStateChange(["wishes"]);
+    $o("wis").close();
+    render();
+  };
+
+  window.addEventListener?.("message", onYoutubeMessage);
+  window.addEventListener?.("resize", () => {
+    if ($o("gar").open) drawGarden();
+  });
 
   // Timers & lifecycle
   const interval = setInterval(() => {
@@ -1818,6 +2269,8 @@ export function mountNow({
       clearTimeout(countdownTimer);
       clearTimeout(toastTimer);
       clearTimeout(flushTimer);
+      stopCatVideo();
+      window.removeEventListener?.("message", onYoutubeMessage);
     },
   };
 }
