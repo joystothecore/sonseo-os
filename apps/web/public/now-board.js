@@ -223,13 +223,16 @@ export function mountNow({
   let videoFailed = false;
   let videoTried = new Set();
   let videoIframe = null;
+  let videoListenTimer = null;
   let videoStatusText = "영상이 끝나면 여기서 멈춰요.";
   let gardenView = 0;
   let gardenPrev = 0;
   let gardenDays = new Map();
   let gardenError = false;
+  let gardenLoading = false;
   let gardenSeq = 0;
   let wishDraft = [];
+  let wishBase = [];
 
   const defaultLocal = () => ({
     plan: { ...DEFAULT_PLAN },
@@ -421,7 +424,9 @@ export function mountNow({
       }
     }
     if (!Object.keys(changes).length) return persistLocal();
-    L.outbox.push({ type: "state", id: uuid(), seq: ++stateWriteSeq, changes });
+    const entry = { type: "state", id: uuid(), seq: ++stateWriteSeq, changes };
+    if (changes.wishes) entry.wishBase = wishBase;
+    L.outbox.push(entry);
     persistLocal();
     flushOutbox();
   }
@@ -527,8 +532,20 @@ export function mountNow({
               persistLocal();
               continue;
             }
+            // Wishes are typed by hand, so carry them over instead of dropping them.
+            const typed = L.outbox.filter((e) => e.type === "state" && e.changes.wishes).at(-1);
             applyServerState(st);
             L.outbox = L.outbox.filter((e) => e.type !== "state");
+            if (typed) {
+              const mine = typed.changes.wishes;
+              const known = new Set([...(typed.wishBase || []), ...mine.map((w) => w.t)]);
+              const added = (Array.isArray(st.wishes) ? st.wishes : []).filter((w) => !known.has(w.t));
+              L.wishes = cleanWishes([...mine, ...added]);
+              L.outbox.push({ ...typed, changes: { wishes: L.wishes } });
+              persistLocal();
+              render();
+              continue;
+            }
             persistLocal();
             say("다른 기기에서 바뀌어서 다시 불러왔어요");
             render();
@@ -669,9 +686,35 @@ export function mountNow({
     onFiveEnd({ title, outcome, reason });
   }
 
+  // Hiding the overlay would leave the sound on, so the iframe itself must go.
   function stopCatVideo() {
     videoActive = false;
+    clearInterval(videoListenTimer);
+    videoIframe?.remove();
     videoIframe = null;
+  }
+
+  // YouTube answers only once its player is ready, so ask until it does.
+  function listenToVideo(frame) {
+    clearInterval(videoListenTimer);
+    let tries = 0;
+    const ask = () => {
+      if (frame !== videoIframe || ++tries > 40) {
+        clearInterval(videoListenTimer);
+        return;
+      }
+      for (const msg of [
+        { event: "listening", id: 1, channel: "widget" },
+        { event: "command", func: "addEventListener", args: ["onStateChange"], id: 1, channel: "widget" },
+        { event: "command", func: "addEventListener", args: ["onError"], id: 1, channel: "widget" },
+      ]) {
+        try {
+          frame.contentWindow?.postMessage(JSON.stringify(msg), "https://www.youtube-nocookie.com");
+        } catch {}
+      }
+    };
+    videoListenTimer = setInterval(ask, 250);
+    ask();
   }
 
   function renderCatBox(a) {
@@ -688,14 +731,7 @@ export function mountNow({
         frame.setAttribute("allow", "autoplay; encrypted-media");
         frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
         frame.title = vidTitle;
-        frame.onload = () => {
-          try {
-            frame.contentWindow?.postMessage(
-              JSON.stringify({ event: "listening" }),
-              "https://www.youtube-nocookie.com",
-            );
-          } catch {}
-        };
+        frame.onload = () => listenToVideo(frame);
         vd.replaceChildren(frame);
         videoIframe = frame;
       }
@@ -713,6 +749,9 @@ export function mountNow({
   function onYoutubeMessage(e) {
     const a = L.timer.aft;
     if (!a || a.step !== "cat" || !videoIframe) return;
+    if (e.origin === "https://www.youtube-nocookie.com" && e.source === videoIframe.contentWindow) {
+      clearInterval(videoListenTimer);
+    }
     const msg = parseYoutubeMessage(e.origin, e.source, videoIframe.contentWindow, e.data);
     if (!msg) return;
     if (msg.type === "ended") {
@@ -1854,6 +1893,8 @@ export function mountNow({
     }
     if (d.af === "kit") {
       const restId = a.id;
+      stopCatVideo();
+      if (a.step === "cat") renderCatBox(a);
       const restoreRest = () => {
         if (L.timer.aft) {
           L.timer.aft.peek = false;
@@ -2055,7 +2096,9 @@ export function mountNow({
       $o("gh").textContent = info.title;
       $o("gp").textContent = gardenError
         ? "지난 기록을 불러오지 못했어요"
-        : `${info.rangeText}, ${sum}개 해냄`;
+        : gardenLoading
+          ? "지난 기록을 불러오는 중이에요"
+          : `${info.rangeText}, ${sum}개 해냄`;
       $o("wkb").textContent = gardenPrev ? "이번 주 보기" : "지난주 보기";
     } else if (gardenView === 1) {
       const info = hillData(today, gardenDays, todayStats);
@@ -2064,7 +2107,9 @@ export function mountNow({
       $o("gh").textContent = `${info.month}월의 산`;
       $o("gp").textContent = gardenError
         ? "지난 기록을 불러오지 못했어요"
-        : `지금까지 나무 ${info.treeCount}그루`;
+        : gardenLoading
+          ? "지난 기록을 불러오는 중이에요"
+          : `지금까지 나무 ${info.treeCount}그루`;
     } else {
       const info = rangeData(today, gardenDays, todayStats);
       const [s, W] = fit(120);
@@ -2072,7 +2117,9 @@ export function mountNow({
       $o("gh").textContent = `${info.year}년 산맥`;
       $o("gp").textContent = gardenError
         ? "지난 기록을 불러오지 못했어요"
-        : `지금까지 산 ${info.mountainCount}개`;
+        : gardenLoading
+          ? "지난 기록을 불러오는 중이에요"
+          : `지금까지 산 ${info.mountainCount}개`;
       for (let i = 0; i < 12; i++) {
         lab(String(i + 1), (W / 12.6) * (i + 0.8) * s, sc.clientHeight - 15 * s);
       }
@@ -2082,15 +2129,18 @@ export function mountNow({
   async function loadGardenHistory() {
     const seq = ++gardenSeq;
     gardenError = false;
+    gardenLoading = connected();
     gardenDays = new Map();
-    if (!connected()) {
+    if (!gardenLoading) {
       drawGarden();
       return;
     }
+    drawGarden();
     const today = todayKst(nowFn());
     const from = gardenQueryFrom(today);
     const res = await api(`/api/now?from=${from}&to=${today}`, { timeoutMs: 15000 });
     if (seq !== gardenSeq || !$o("gar").open) return;
+    gardenLoading = false;
     if (!res?.ok || !res.data?.ok || !Array.isArray(res.data.days)) {
       gardenError = true;
       drawGarden();
@@ -2105,7 +2155,6 @@ export function mountNow({
     gardenPrev = 0;
     $o("gar").showModal();
     $o("gar").scrollTop = 0;
-    drawGarden();
     loadGardenHistory();
   };
   $o("h4").onclick = () => {
@@ -2138,8 +2187,8 @@ export function mountNow({
       if (k && !row.w.includes(k) && row.w.length < 20) row.w.push(k);
     }
   }
-  function renderWishes() {
-    $o("wl").innerHTML = wishDraft
+  function wishRowsHtml() {
+    return wishDraft
       .map(
         (w, i) =>
           `<div class="wt2"><textarea data-wt="${i}" class="${w.t ? "" : "e"}" maxlength="80" aria-label="${i + 1}번째 문구" placeholder="${i ? "하나 더 적기" : "예: 다 끝내고 바다 보면서 쉬기"}">${esc(w.t)}</textarea>${
@@ -2157,11 +2206,30 @@ export function mountNow({
       )
       .join("");
   }
+  function renderWishes() {
+    $o("wl").innerHTML = wishRowsHtml();
+  }
+  // Replacing the textarea would break Korean composition, so only change what is around it.
+  function refreshWishRow(idx) {
+    const fresh = document.createElement("div");
+    fresh.innerHTML = wishRowsHtml();
+    const next = [...fresh.children];
+    const list = $o("wl");
+    const area = list.children[idx].querySelector("textarea");
+    area.className = next[idx].querySelector("textarea").className;
+    while (area.nextSibling) area.nextSibling.remove();
+    area.after(...[...next[idx].childNodes].slice(1));
+    list.append(...next.slice(list.children.length));
+  }
+  function collectWishWords() {
+    $o("wl").querySelectorAll("[data-wa]").forEach((q) => addWishWords(Number(q.dataset.wa), q.value));
+  }
   function openWishes() {
     wishDraft = (Array.isArray(L.wishes) ? L.wishes : []).map((w) => ({
       t: String(w.t || ""),
       w: Array.isArray(w.w) ? [...w.w] : [],
     }));
+    wishBase = wishDraft.map((w) => w.t);
     ensureWishTail();
     renderWishes();
     $o("wis").showModal();
@@ -2179,19 +2247,15 @@ export function mountNow({
     const was = Boolean(wishDraft[idx].t);
     wishDraft[idx].t = e.target.value.replace(/\s+/g, " ").trimStart();
     if (was !== Boolean(wishDraft[idx].t)) {
-      const p = e.target.selectionStart;
       ensureWishTail();
-      renderWishes();
-      const area = $o("wl").querySelector(`[data-wt="${idx}"]`);
-      area?.focus();
-      area?.setSelectionRange?.(p, p);
+      refreshWishRow(idx);
     }
   };
   $o("wl").addEventListener("keydown", (e) => {
     const i = e.target.dataset.wa;
     if (i !== undefined && (e.key === "Enter" || e.key === "," || e.key === " ") && !e.isComposing) {
       e.preventDefault();
-      addWishWords(Number(i), e.target.value);
+      collectWishWords();
       renderWishes();
       $o("wl").querySelector(`[data-wa="${i}"]`)?.focus();
     }
@@ -2200,13 +2264,13 @@ export function mountNow({
     const b = e.target.closest("[data-wx]");
     if (!b) return;
     const [i, j] = b.dataset.wx.split(",").map(Number);
-    $o("wl").querySelectorAll("[data-wa]").forEach((q) => addWishWords(Number(q.dataset.wa), q.value));
+    collectWishWords();
     wishDraft[i]?.w.splice(j, 1);
     renderWishes();
   };
   $o("wif").onsubmit = (e) => {
     e.preventDefault();
-    $o("wl").querySelectorAll("[data-wa]").forEach((q) => addWishWords(Number(q.dataset.wa), q.value));
+    collectWishWords();
     L.wishes = cleanWishes(wishDraft);
     queueStateChange(["wishes"]);
     $o("wis").close();
