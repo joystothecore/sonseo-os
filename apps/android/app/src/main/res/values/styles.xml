@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SONSEO OS</string>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:colorAccent">#a3455b</item>
+        <item name="android:windowBackground">@color/ground</item>
+    </style>
+    <style name="Ring" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/plum</item>
+    </style>
+    <color name="plum">#5c4e77</color>
+    <color name="ground">#e2e3e9</color>
+</resources>
