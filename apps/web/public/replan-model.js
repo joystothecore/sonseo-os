@@ -8,6 +8,11 @@ export const mm = (time) => {
 export const hhmm = (m) => addMinutesHHMM("00:00", ((m % 1440) + 1440) % 1440);
 export const shift = (day, n) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
 export const days = (day, base) => (Date.parse(day) - Date.parse(base)) / 86400000;
+export const endLabel = (e) => {
+  if (e === 1440) return "00:00";
+  if (e < 1440 && e !== 120) return hhmm(e);
+  return e % 1440 < 360 ? "새벽 " + hhmm(e).slice(1) : "내일 " + hhmm(e);
+};
 export const until = (time, now) => mm(time) + (mm(time) <= now ? 1440 : 0);
 export const options = (p) =>
   [1320, 1440, p.now < 120 ? 120 : 1560].filter((e) => e === 1440 || free(p, e) > 30);
@@ -28,7 +33,7 @@ export function calendar(res, day) {
   const data = res?.data;
   if (!res?.ok || !data?.ok || data.degraded || !Array.isArray(data.events)) throw Error("schedule");
   return data.events
-    .filter((e) => !e.isAllDay)
+    .filter((e) => !e.isAllDay && !e.isFree)
     .map((e) => {
       const s = days(e.dateKst, day) * 1440 + mm(e.start),
         end = days(e.endDateKst, day) * 1440 + mm(e.end);

@@ -2,6 +2,7 @@ import { esc, hm, nowKstHHMM, todayKst } from "./now-model.js";
 import {
   mm,
   hhmm,
+  endLabel,
   days,
   shift,
   until,
@@ -52,12 +53,9 @@ export function mountReplan({
       `<button type="button" class="ab ${c}" data-r="${a}">${t}${n ? `<span>${n}</span>` : ""}</button>`,
     rpk = (a, t, on, n) =>
       `<button type="button" class="pk" role="radio" data-r="${a}" aria-checked="${on}"><i></i><b>${t}</b><small>${n || ""}</small></button>`;
-  const endT = (e) =>
-    e === 120
-      ? "새벽 2:00"
-      : e == 1440
-        ? "00:00"
-        : (e > 1440 ? "새벽 " : "") + (e > 1440 ? hhmm(e).replace(/^0/, "") : hhmm(e));
+  // The calendar event running now, so a missing hour never looks like a mistake.
+  const running = (p) =>
+    p.events.filter((e) => e.s <= p.now && e.e > p.now).sort((a, b) => b.e - a.e)[0];
   const RP = {
     plan() {
       const p = plan,
@@ -69,7 +67,7 @@ export function mountReplan({
       );
       return (
         rh("처음으로", "close", "지금 " + hhmm(plan.now)) +
-        `<h3 tabindex="-1">${k ? `오늘은<br>이 ${k}개만 해요` : "오늘은 쉬고<br>내일 해요"}</h3><div class="lf"><span>${endT(p.end)}까지 ${hm(free(p))} 남음</span><button type="button" data-r="until">바꾸기</button></div><div>${L.map((o) => (o.x ? `<button type="button" class="sl" data-r="one:${p.items.indexOf(o.x)}"><b>${hhmm(o.s)}</b><span>${esc(o.x.t)}</span><small>${hm(o.d)}${o.s >= 1440 ? "<br>내일 날짜" : ""}</small></button>` : `<div class="sl e"><b>${hhmm(o.s)}</b><span>${esc(o.t)}</span><small>일정</small></div>`)).join("")}</div>` +
+        `<h3 tabindex="-1">${k ? `오늘은<br>이 ${k}개만 해요` : "오늘은 쉬고<br>내일 해요"}</h3><div class="lf"><span>${endLabel(p.end)}까지 ${hm(free(p))} 남음</span><button type="button" data-r="until">바꾸기</button></div><div>${L.map((o) => (o.x ? `<button type="button" class="sl" data-r="one:${p.items.indexOf(o.x)}"><b>${hhmm(o.s)}</b><span>${esc(o.x.t)}</span><small>${hm(o.d)}${o.s >= 1440 ? "<br>내일 날짜" : ""}</small></button>` : `<div class="sl e"><b>${hhmm(o.s)}</b><span>${esc(o.t)}</span><small>일정</small></div>`)).join("")}</div>` +
         (go.length
           ? `<h4>내일로 보낼 일 ${go.length}개</h4><div>${go.map((x) => `<div class="tm"><span>${esc(x.t)}${deadline(x) ? `<small>${deadline(x)}</small>` : ""}</span><button type="button" data-r="add:${p.items.indexOf(x)}" aria-label="${esc(x.t)} 오늘 할래">오늘 할래</button></div>`).join("")}</div><p class="inf">미루기 횟수에는 안 들어가요</p>`
           : "") +
@@ -94,7 +92,7 @@ export function mountReplan({
         own = p.own || !opt.includes(e);
       return (
         rh(p.from == "last" ? "뒤로" : "다시 짠 오늘", p.from, "지금 " + hhmm(plan.now)) +
-        `<h3 tabindex="-1">오늘은<br>언제까지 할까요?</h3><div role="radiogroup" aria-label="끝나는 시각" style="margin-top:14px">${opt.map((v) => rpk("e:" + v, endT(v) + "까지", !own && e == v, hm(free(p, v)))).join("")}${rpk("own", "직접 정하기", own, own ? hm(free(p, e)) : "")}${own ? `<input class="wi" id="rt" type="time" value="${hhmm(e)}" aria-label="끝나는 시각">` : ""}</div><p class="inf">캘린더 일정 시간은 이미 뺐어요.<br>자정을 넘긴 일은 내일 날짜로 저장돼요.</p><div class="en">${rbt("re", "이 시간으로 다시 짜기")}</div>`
+        `<h3 tabindex="-1">오늘은<br>언제까지 할까요?</h3><div role="radiogroup" aria-label="끝나는 시각" style="margin-top:14px">${opt.map((v) => rpk("e:" + v, endLabel(v) + "까지", !own && e == v, hm(free(p, v)))).join("")}${rpk("own", "직접 정하기", own, own ? hm(free(p, e)) : "")}${own ? `<input class="wi" id="rt" type="time" value="${hhmm(e)}" aria-label="끝나는 시각">` : ""}</div><p class="inf">${running(p) ? `지금 '${esc(running(p).t)}' 일정이 ${endLabel(running(p).e)}까지 있어요.<br>` : ""}캘린더 일정 시간은 이미 뺐어요.<br>자정을 넘긴 일은 내일 날짜로 저장돼요.</p><div class="en">${rbt("re", "이 시간으로 다시 짜기")}</div>`
       );
     },
     fail: failure,

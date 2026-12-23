@@ -8,6 +8,7 @@ import {
   candidates,
   late,
   auto,
+  endLabel,
   place,
   refit,
   changes,
@@ -83,6 +84,17 @@ test("a passed start keeps the hand-picked tasks and drops only what no longer f
   p.items = p.items.filter((x) => x.id !== "2");
   assert.equal(refit(p), 0);
   assert.deepEqual(p.keep, ["4", "3"]);
+});
+test("events marked free take no time and end labels name the right part of the day", () => {
+  const shift = { dateKst: day, start: "17:10", endDateKst: next, end: "04:00", summary: "근무" };
+  const read = (e) => calendar({ ok: true, data: { ok: true, events: [e] } }, day);
+  assert.deepEqual(read({ ...shift, isFree: true }), []);
+  assert.equal(read({ ...shift, isFree: false })[0].e, 1680);
+  assert.equal(read(shift)[0].e, 1680);
+  assert.deepEqual(
+    [90, 120, 1320, 1440, 1560, 1799, 1800, 1920].map(endLabel),
+    ["01:30", "새벽 2:00", "22:00", "00:00", "새벽 2:00", "새벽 5:59", "내일 06:00", "내일 08:00"],
+  );
 });
 test("clip and merge calendar overlaps across days, ignore all day, reject degraded and invalid ends", () => {
   const event = { dateKst: "2026-12-30", start: "22:00", endDateKst: day, end: "01:00" };

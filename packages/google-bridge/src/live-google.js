@@ -309,6 +309,8 @@ export function createLiveGoogleCalendarTasks({
       const summary = cleanUntrusted(item?.summary || "(제목 없음)").slice(0, 160);
       const location = item?.location ? cleanUntrusted(item.location).slice(0, 120) : null;
       const visibility = String(item?.visibility || "default");
+      // "Free" in Google Calendar: shown, but it does not take up the owner's time.
+      const isFree = item?.transparency === "transparent";
       const baseId = String(item.id || generateId("evt"));
 
       if (isAllDay) {
@@ -326,6 +328,7 @@ export function createLiveGoogleCalendarTasks({
             start: "00:00",
             end: "23:59",
             isAllDay: true,
+            isFree,
             summary,
             category: "general",
             isFocus: false,
@@ -346,6 +349,7 @@ export function createLiveGoogleCalendarTasks({
           start: toKstHHMM(item?.start?.dateTime),
           end: toKstHHMM(item?.end?.dateTime),
           isAllDay: false,
+          isFree,
           summary,
           category: "general",
           isFocus: false,

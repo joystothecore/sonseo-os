@@ -176,6 +176,14 @@ test("schedule retains order and times across KST midnight, year end and all-day
   ]);
 });
 
+test("events marked free in Google Calendar are reported as free", async () => {
+  const time = { start: { dateTime: "2026-12-31T08:10:00Z" }, end: { dateTime: "2026-12-31T19:00:00Z" } };
+  const items = [{ id: "a", transparency: "transparent", ...time }, { id: "b", transparency: "opaque", ...time }, { id: "c", ...time },
+    { id: "d", transparency: "transparent", start: { date: "2026-12-31" }, end: { date: "2027-01-01" } }];
+  const data = await schedule(createLiveGoogleCalendarTasks({ oauthClient, fetchFn: async () => Response.json({ items }) }));
+  assert.deepEqual(data.events.map(e => e.isFree), [true, false, false, true]);
+});
+
 test("synthetic today resolves both dates, calendar failure remains degraded", async () => {
   const today = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
   const api = createSyntheticCalendarTasks();
