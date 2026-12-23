@@ -186,3 +186,18 @@ test("parent, delete, rank, create and move in order", async () => {
   );
   assert.equal(calls.at(-1)[0], "n");
 });
+test("re-edit inherits id for newly created subtask with matching key", async () => {
+  const calls = [];
+  await save(
+    { ...parent, sub: [{ id: "c", key: "k", t: "a", rank: 0 }] },
+    { ...parent, m: "note", sub: [{ key: "k", t: "a", rank: 0 }] },
+    async (id, v, data) => {
+      calls.push([id, v, data]);
+      return { ok: true, task: { id } };
+    },
+  );
+  assert.deepEqual(
+    calls.map((x) => [x[0], x[1]]),
+    [["p", "update"]],
+  );
+});

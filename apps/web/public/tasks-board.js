@@ -77,6 +77,8 @@ export async function push(ids, state, send) {
 }
 export async function save(old, x, send) {
   const update = patch(old, x);
+  for (const s of x.sub)
+    if (!s.id && s.key) s.id = old?.sub.find((z) => z.key === s.key)?.id;
   let id = x.id;
   async function write(key, verb, data, token) {
     const r = await send(key, verb, data, token);
@@ -652,7 +654,7 @@ export function mountTasks(host, api, connected, publish) {
     skip = false;
     if (e.target.closest("#push")) return;
     cancelAnimationFrame(raf);
-    g = { a: dir(e), sum: 0, v: 0, t: e.timeStamp };
+    g = { a: dir(e), sum: 0, v: 0, t: e.timeStamp, tab: S.tab };
   };
   addEventListener("pointermove", (e) => {
     if (!g) return;
@@ -674,16 +676,17 @@ export function mountTasks(host, api, connected, publish) {
       }
     }
   });
-  const up = () => {
+  const up = (e) => {
     if (!g) return;
-    const v = g.v,
+    const from = g.tab,
+      v = g.v,
       m = D.classList.contains("drag");
     g = null;
     D.classList.remove("drag");
     if (m) {
       skip = true;
       setTimeout(() => (skip = false), 50);
-      toTab(ring[idx(A + Math.max(-60, Math.min(60, v * 110)))]);
+      toTab(e.type === "pointercancel" ? from : ring[idx(A + Math.max(-60, Math.min(60, v * 110)))]);
     } else toTab(S.tab);
   };
   addEventListener("pointerup", up);
