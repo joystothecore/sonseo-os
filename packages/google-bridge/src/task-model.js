@@ -89,9 +89,13 @@ function changes(row, input, today, initialNotes) {
     if (title !== undefined && (typeof title !== "string" || !title.trim())) stop("EMPTY_TASK_TITLE");
     const text = title === undefined ? row.title.replace(star, "") : title.trim().replace(star, "");
     if (!text) stop("EMPTY_TASK_TITLE");
-    if (title !== undefined && [...text].length > 160) stop("TASK_TITLE_TOO_LONG");
+    const original = row.title.replace(star, "");
+    const unchanged = text === original.trim();
+    if (!unchanged && [...text].length > 160) stop("TASK_TITLE_TOO_LONG");
     const marked = starred ?? (star.test(row.title) || star.test(title));
-    body.title = (marked ? "★ " : "") + text;
+    if (!unchanged || marked !== star.test(row.title)) {
+      body.title = (marked ? "★ " : "") + (unchanged ? original : text);
+    }
   }
   if (dueDate !== undefined) {
     const date = dueDate === "today" ? today : dueDate;
@@ -215,8 +219,9 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
     if ([...body.notes].length > 8192) stop("TASK_NOTES_TOO_LONG");
     const dest = await ensure(lists, slot);
     const result = await send(path(dest) + (input.parentId ? "?parent=" + encode(input.parentId) : ""), "POST", body);
-    const task = view({ ...body, parent: input.parentId, ...result }, slot);
-    return { ok: true, code: "TASK_CREATED", deduplicated: false, task: { ...task, approval_id: input.approvalId } };
+    const task = view({ ...body, parent: input.parentId, ...result, deadline: result.deadline }, slot);
+    const warning = input.deadline && task.deadline !== input.deadline ? "TASK_DEADLINE_NOT_SAVED" : undefined;
+    return { ok: true, code: "TASK_CREATED", warning, deduplicated: false, task: { ...task, approval_id: input.approvalId } };
   }
 
   async function act(verb, input) {
@@ -238,7 +243,7 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       try {
         for (const item of [...children, row]) {
           if (item.status === "completed") continue;
-          await patch(item, { status: "completed" });
+          await send(url(item), "PATCH", { status: "completed" });
           completed_ids.push(item.id);
         }
       } catch (error) {
@@ -247,7 +252,7 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       return { ok: true, code: "TASK_COMPLETED", task_id: row.id, completed_ids };
     }
     if (verb === "reopen") {
-      const result = await patch(row, { status: "needsAction" });
+      const result = await send(url(row), "PATCH", { status: "needsAction" });
       return { ok: true, code: "TASK_REOPENED", task: view(result, slot) };
     }
     if (verb === "delete") {
@@ -271,7 +276,7 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       if (row.parent) stop("TASK_SUBTASK_ARCHIVE_FORBIDDEN");
       if ((verb === "archive") === (slot === 4)) stop("INVALID_ARCHIVE_STATE");
       target = slot === 4 ? view(row, slot).rank : 4;
-      body.notes = rewrite(row.notes ?? "", "SONSEO_ARCHIVED_FROM", target === 4 ? slot : null);
+      if (verb === "archive") body.notes = rewrite(row.notes ?? "", "SONSEO_ARCHIVED_FROM", slot);
     } else if (!row.parent && input.rank !== undefined) {
       if (slot === 4) body.notes = rewrite(body.notes ?? row.notes ?? "", "SONSEO_ARCHIVED_FROM", input.rank);
       else target = input.rank;
@@ -293,6 +298,16 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       } catch (error) {
         if (!changed) throw error;
         return { ...failed("TASK_SAVED_NOT_MOVED"), cause: error.taskCode || uncertain, task: view(saved, slot) };
+      }
+      // The destination determines rank now. Cleanup must never undo a successful move.
+      if (verb === "unarchive" && saved.etag && field(saved.notes, "SONSEO_ARCHIVED_FROM")) {
+        const notes = rewrite(saved.notes, "SONSEO_ARCHIVED_FROM", null);
+        try {
+          await send(path(dest) + "/" + encode(saved.id), "PATCH", { notes }, saved.etag);
+          saved.notes = notes;
+        } catch {
+          // Keep the stale marker hidden. A later archive replaces it.
+        }
       }
       if (children.length) {
         const after = await pages(path(dest), { showCompleted: "true", showHidden: "true" }).catch(() => null);

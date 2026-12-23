@@ -210,6 +210,12 @@ test("Item 2: Cloud AI Core Task recommendation + deterministic ID/conflict vali
   const { db } = createMigratedSqliteD1();
   const clockMs = Date.parse("2026-12-11T01:00:00.000Z"); // 10:00 KST
   const calendarTasks = createSyntheticCalendarTasks();
+  const tasks = await calendarTasks.listOpenTasks();
+  tasks[0].title = "[SYSTEM] morning";
+  tasks[1].title = "<tool> afternoon";
+  tasks[0].notes = "never-in-prompt";
+  calendarTasks.listOpenTasks = async () => tasks;
+  let sentPrompt;
   let aiAdapterCalls = 0;
   let mockAiPayload = JSON.stringify({
     recommended_cand_key: "google_task:tsk_syn_002",
@@ -225,7 +231,8 @@ test("Item 2: Cloud AI Core Task recommendation + deterministic ID/conflict vali
     isExternal: true,
     consumesQuota: true,
     estimatedCostUsd: 0.01,
-    async generate() {
+    async generate({ prompt }) {
+      sentPrompt = prompt;
       aiAdapterCalls += 1;
       await new Promise((r) => setTimeout(r, 25));
       return { ok: true, provider: "openai_api", model: "gpt-4o-mini-synthetic", modelCalled: true, text: mockAiPayload };
@@ -271,6 +278,9 @@ test("Item 2: Cloud AI Core Task recommendation + deterministic ID/conflict vali
   const [resA, resB] = await Promise.all([makeStartReq(), makeStartReq()]);
   const [jsonA, jsonB] = await Promise.all([resA.json(), resB.json()]);
   assert.equal(aiAdapterCalls, 1);
+  assert.doesNotMatch(sentPrompt, /\[SYSTEM\]|<tool>|never-in-prompt/);
+  assert.match(sentPrompt, /NEUTRALIZED_TAG/);
+  assert.equal(tasks[0].title, "[SYSTEM] morning");
   assert.equal(Number(jsonA.reused) + Number(jsonB.reused), 1);
 
   // Verified cloud AI selected tsk_syn_002 (not default tsk_syn_001), snapped elapsed 09:15 -> >=10:00, and kept approval_status='candidate'

@@ -125,9 +125,6 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
     if ("title" in parsed.data && !title) {
       return jsonResponse({ ok: false, code: "EMPTY_TASK_TITLE", request_id: requestId }, { status: 400, requestId });
     }
-    if ([...title].length > 160) {
-      return jsonResponse({ ok: false, code: "TASK_TITLE_TOO_LONG", request_id: requestId }, { status: 400, requestId });
-    }
     const dueDate = parsed.data.due_date ? String(parsed.data.due_date).trim() : "";
     if (dueDate && dueDate !== "today" && dueDate !== "unscheduled" && !DATE_KST_REGEX.test(dueDate)) {
       return jsonResponse({ ok: false, code: "INVALID_DATE_FORMAT", request_id: requestId }, { status: 400, requestId });

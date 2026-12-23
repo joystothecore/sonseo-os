@@ -6,6 +6,7 @@ test("task updates drop legacy notes and distinguish omitted fields from time re
   for (const [fields, expected] of [
     [{ title: "new", due_date: "unscheduled", due_time: null, notes: "preview" },
       { title: "new", dueDate: "unscheduled", dueTime: null }],
+    [{ title: "x".repeat(170), due_date: "today" }, { title: "x".repeat(170), dueDate: "today" }],
     [{ title: "new", notes: "full" }, { title: "new", notes: "full" }],
     [{ due_time: null }, { dueTime: null }],
     [{ due_date: "unscheduled" }, { dueDate: "unscheduled" }]

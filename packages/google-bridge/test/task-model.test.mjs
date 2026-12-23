@@ -39,8 +39,13 @@ function fixture() {
         rows[q.get("destinationTasklist")].push(item);
         return Response.json(item);
       }
-      if (id) return Response.json(Object.assign(item, body));
+      if (id) {
+        if (init.headers["If-Match"] && init.headers["If-Match"] !== item.etag) return new Response(null, { status: 412 });
+        if (item.parent && body.status === "completed") task.etag = "v2";
+        return Response.json(Object.assign(item, body));
+      }
       const created = { ...body, id: "created", etag: "v1", parent: q.get("parent") };
+      if (failures.omitDeadline) delete created.deadline;
       rows[key].push(created);
       return Response.json(created);
     } });
@@ -181,4 +186,62 @@ test("deadline rejection does not move and original long titles survive unrelate
   failures.a = 400;
   assert.equal((await edit({ deadline: "2027-03-01", rank: 1 })).code, "TASK_DEADLINE_REJECTED_NOT_SAVED");
   assert.ok(!writes.some(w => w.move));
+});
+
+test("failed unarchive preserves original rank for retry and cleanup uses moved id", async () => {
+  const { ws, edit, failures, task, writes } = fixture();
+  const ranked = await edit({ rank: 1 });
+  const archived = await ws.archiveTask({ ...approved, taskId: ranked.task.id });
+  const input = { ...approved, taskId: archived.task.id };
+  const before = task.notes;
+  failures.move = 503;
+  assert.equal((await ws.unarchiveTask(input)).ok, false);
+  assert.equal(task.notes, before);
+  delete failures.move;
+  const restored = await ws.unarchiveTask(input);
+  assert.equal(restored.task.rank, 1);
+  assert.equal(task.notes, raw);
+  assert.equal(writes.at(-1).id, restored.task.id);
+  assert.equal(writes.at(-1).headers["If-Match"], "v1");
+});
+
+test("cleanup failure after move is success and later archive replaces stale rank", async () => {
+  const { ws, edit, failures, task } = fixture();
+  await edit({ rank: 1 });
+  await ws.archiveTask({ ...approved, taskId: task.id });
+  failures[task.id + "m"] = 503;
+  const restored = await ws.unarchiveTask({ ...approved, taskId: task.id });
+  assert.equal(restored.ok, true);
+  assert.match(task.notes, /SONSEO_ARCHIVED_FROM=1/);
+  await ws.updateTask({ ...approved, taskId: task.id, rank: 2 });
+  assert.equal((await ws.listOpenTasks())[0].rank, 2);
+  await ws.archiveTask({ ...approved, taskId: task.id });
+  assert.match(task.notes, /SONSEO_ARCHIVED_FROM=2/);
+});
+
+test("insert reports missing provider deadline without failing creation", async () => {
+  const { ws, failures } = fixture();
+  failures.omitDeadline = true;
+  const result = await ws.addApprovedTask({ ...approved, title: "sample", deadline: "2027-01-01", idempotencyKey: "new" });
+  assert.equal(result.ok, true);
+  assert.equal(result.task.deadline, null);
+  assert.equal(result.warning, "TASK_DEADLINE_NOT_SAVED");
+});
+
+test("status changes tolerate a changed parent etag and missing child etag", async () => {
+  const { rows, ws, writes } = fixture();
+  rows["@default"].push({ id: "b", parent: "a", title: "child" });
+  assert.deepEqual((await ws.completeTask({ ...approved, taskId: "a" })).completed_ids, ["b", "a"]);
+  assert.equal((await ws.reopenTask({ ...approved, taskId: "b" })).ok, true);
+  assert.ok(writes.every(w => !w.headers["If-Match"] && Object.keys(w.body).join() === "status"));
+});
+
+test("unchanged long title is omitted from date patch", async () => {
+  const { task, edit, writes } = fixture();
+  const title = "x".repeat(170);
+  task.title = "★  " + title;
+  assert.equal((await edit({ title, dueDate: "2027-01-01" })).ok, true);
+  assert.deepEqual(writes[0].body, { due: "2027-01-01T00:00:00.000Z" });
+  assert.equal(task.title, "★  " + title);
+  assert.equal((await edit({ title: title + "x" })).code, "TASK_TITLE_TOO_LONG");
 });

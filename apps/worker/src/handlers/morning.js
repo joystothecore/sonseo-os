@@ -1,3 +1,4 @@
+import { neutralizeUntrustedText } from "@sonseo/google-bridge";
 import {
   applyValidatedCloudMorningRecommendation,
   buildCloudMorningPrompt,
@@ -203,13 +204,16 @@ export async function handleMorning({ method, requestId, request, nowFn, store, 
     let finalClaimState = "completed";
 
     if (allowCloudForThisStart) {
+      const forPrompt = task => task?.source_kind === "google_task"
+        ? { ...task, title: neutralizeUntrustedText(task.title).text }
+        : task;
       const promptPack = buildCloudMorningPrompt({
         kstDate,
         budget,
         freshness,
         energyMode,
-        coreTask: fallbackTask,
-        candidatePool,
+        coreTask: forPrompt(fallbackTask),
+        candidatePool: candidatePool.map(forPrompt),
         goals,
         memories
       });
