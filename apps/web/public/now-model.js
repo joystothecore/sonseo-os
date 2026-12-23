@@ -165,7 +165,26 @@ export function dueText(task, today = todayKst()) {
   return k === 0 ? "오늘 마감" : k === 1 ? "내일 마감" : "";
 }
 
+// A paused run keeps `left` instead of `end`, so a screen that does not know about
+// pausing can never finish it. `hz` is when it was paused.
+export const timed = (run) => Boolean(run?.end || run?.left);
+
+export function pauseRun(run, nowMs) {
+  if (run.hz || (run.end && !timerRemainingMs(run, nowMs))) return run;
+  const { end, ...rest } = run;
+  return { ...rest, hz: nowMs, ...(end ? { left: end - nowMs } : {}) };
+}
+
+export function resumeRun(run, nowMs) {
+  if (!run.hz) return run;
+  const { hz, left, ...rest } = run;
+  return { ...rest, at: nowMs - runElapsedMs(run, nowMs), ...(left ? { end: nowMs + left } : {}) };
+}
+
+export const runElapsedMs = (run, nowMs) => Math.max(0, (run.hz || nowMs) - run.at);
+
 export function timerRemainingMs(run, nowMs = Date.now()) {
+  if (run?.hz) return run.left || 0;
   if (!run?.end) return 0;
   return Math.max(0, Number(run.end) - Number(nowMs));
 }

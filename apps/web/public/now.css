@@ -1831,3 +1831,52 @@ dialog::backdrop {
 .of .sl {
   grid-template-columns: minmax(0, 1fr) auto;
 }
+
+/* Pause */
+#tmr b {
+  padding-bottom: 42px;
+}
+#pln {
+  flex-wrap: wrap;
+}
+.psb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 22px;
+  background: #ffffff24;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.psb[hidden] {
+  display: none;
+}
+.psb svg,
+#tmr .psb svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  transform: none;
+}
+#tmr .psb {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+}
+.hz .psb {
+  background: #f6d3da !important;
+  color: #2b1d20 !important;
+}
+.hz #arc {
+  opacity: 0.4 !important;
+  transition: none;
+}
+.hz #left {
+  opacity: 0.65;
+}

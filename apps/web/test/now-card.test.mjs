@@ -20,6 +20,10 @@ import {
   safeHttpUrls,
   stripHttpUrls,
   tidy,
+  pauseRun,
+  resumeRun,
+  runElapsedMs,
+  timed,
   timerFinished,
   timerRemainingMs,
 } from "../public/now-model.js";
@@ -109,6 +113,31 @@ test("4. timer computes remaining from end timestamp, handles sleep/finish, paus
   const extended = { ...run, end: start + 305_000 + 300_000, dur: 300_000 };
   assert.equal(timerRemainingMs(extended, start + 305_000), 300_000);
   assert.equal(timerFinished(extended, start + 305_000), false);
+});
+
+test("4-1. pausing keeps the time left, leaves the pause out and never finishes", () => {
+  const start = 1_000_000;
+  const run = { id: "t1", at: start, end: start + 300_000, dur: 300_000, five: true };
+  const paused = pauseRun(run, start + 60_000);
+  assert.deepEqual(paused, { id: "t1", at: start, dur: 300_000, five: true, hz: start + 60_000, left: 240_000 });
+  const later = start + 3_660_000;
+  assert.equal(timed(paused), true);
+  assert.equal(timerRemainingMs(paused, later), 240_000);
+  assert.equal(runElapsedMs(paused, later), 60_000);
+  assert.equal(timerFinished(paused, later), false);
+  assert.equal(pauseRun(paused, later), paused);
+
+  const resumed = resumeRun(paused, later);
+  assert.deepEqual(resumed, { ...run, at: later - 60_000, end: later + 240_000 });
+  assert.equal(resumeRun(resumed, later), resumed);
+  // Another device's clock running behind must not change the time left.
+  assert.equal(timerRemainingMs(resumeRun(paused, start), start), 240_000);
+
+  const open = pauseRun({ id: "t1", at: start }, start + 60_000);
+  assert.equal(timed(open), false);
+  assert.deepEqual(resumeRun(open, later), { id: "t1", at: later - 60_000 });
+  const over = { ...run, rung: true };
+  assert.equal(pauseRun(over, start + 300_000), over);
 });
 
 test("5 & 6. reward computation, top-level only, today-only plant count, and spend ordering", () => {

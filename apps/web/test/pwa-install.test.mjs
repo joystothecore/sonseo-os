@@ -78,7 +78,7 @@ test('worker rejects redirects, login HTML, failed and private/no-store response
 test('offline fallback uses only the current static cache; activation clears old owned caches', async () => {
   const w=worker();
   await request(w,'/styles.css');
-  assert.equal(w.cache('sonseo-os-shell-v42').size,1);
+  assert.equal(w.cache('sonseo-os-shell-v43').size,1);
   w.setFetch(async()=>{throw new TypeError('offline')});
   assert.equal(await (await request(w,'/styles.css')).text(),'ok');
   await assert.rejects(request(w,'/app.js'),/offline/);

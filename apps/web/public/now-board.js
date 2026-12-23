@@ -44,6 +44,10 @@ import {
   stripHttpUrls,
   tidy,
   timerFinished,
+  pauseRun,
+  resumeRun,
+  runElapsedMs,
+  timed,
   timerRemainingMs,
   todayKst,
   runsToday,
@@ -144,8 +148,9 @@ export function mountNow({
   <div id="tmr" role="timer" aria-label="남은 시간" hidden>
     <svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="108"/><circle id="arc" cx="116" cy="116" r="108" pathLength="100" stroke-dasharray="100 200"/></svg>
     <b id="left"></b>
+    <button type="button" class="psb" id="ps1"></button>
   </div>
-  <p id="pln" hidden><span id="plw"></span><button id="plb" type="button">바꾸기</button></p>
+  <p id="pln" hidden><span id="plw"></span><button id="plb" type="button">바꾸기</button><button type="button" class="psb" id="ps2"></button></p>
   <p id="five" role="status" hidden></p>
   <p id="back" role="status" hidden>하던 일이 여기 있어요. 이어서 하면 돼요.</p>
   <p id="fw"></p>
@@ -756,9 +761,9 @@ export function mountNow({
     const R = L.timer.run;
     if (!R) return;
     const now = nowFn();
-    const left = R.end && !R.five ? R.end - now : 0;
+    const left = R.five ? 0 : timerRemainingMs(R, now);
     L.timer.rem = left > 0 ? { id: R.id, ms: left, dur: R.dur, min: R.min } : null;
-    L.timer.ms[R.id] = (L.timer.ms[R.id] || 0) + Math.max(0, now - R.at);
+    L.timer.ms[R.id] = (L.timer.ms[R.id] || 0) + runElapsedMs(R, now);
     L.timer.last = R.id;
     L.timer.run = null;
   }
@@ -1351,6 +1356,27 @@ export function mountNow({
     }
   }
 
+  function pauseButton(button, shown, paused) {
+    const label = paused ? "이어서 하기" : "일시정지";
+    button.hidden = !shown;
+    if (button.textContent === label) return;
+    const path = paused
+      ? "M1 0h2v8h-2zM3 1h1v6h-1zM4 2h1v4h-1zM5 3h2v2h-2z"
+      : "M1 0h2v8h-2zM5 0h2v8h-2z";
+    button.innerHTML = `<svg viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="${path}"/></svg>${label}`;
+  }
+
+  function togglePause() {
+    const R = L.timer.run;
+    if (!R) return;
+    buzz();
+    readyAudio();
+    $o("back").hidden = true;
+    L.timer.run = (R.hz ? resumeRun : pauseRun)(R, nowFn());
+    queueStateChange(["timer"]);
+    tick();
+  }
+
   function tick() {
     const now = nowFn();
     const clock = $c("clock");
@@ -1374,16 +1400,20 @@ export function mountNow({
         render();
         return;
       }
-      const m = Math.floor((L.timer.ms[R.id] || 0) / 60_000 + Math.max(0, now - R.at) / 60_000);
+      const m = Math.floor(((L.timer.ms[R.id] || 0) + runElapsedMs(R, now)) / 60_000);
       const tLabel = m ? `${m}분째` : "방금 시작";
       const over = Boolean(R.five && R.end && ms === 0);
+      const clocked = timed(R);
       if (over && !R.rung) {
         R.rung = true;
         ringBell();
         endFive("completed");
       }
-      $o("tmr").hidden = !R.end;
-      if (R.end) {
+      $o("tmr").hidden = !clocked;
+      $o("foc").classList.toggle("hz", Boolean(R.hz));
+      pauseButton($o("ps1"), clocked && !over, R.hz);
+      pauseButton($o("ps2"), !clocked, R.hz);
+      if (clocked) {
         $o("left").textContent = mmss(ms);
         $o("arc").style.strokeDashoffset = String(100 - (ms / (R.dur || 1)) * 100);
         $o("arc").style.opacity = ms ? "1" : "0";
@@ -1395,13 +1425,14 @@ export function mountNow({
       $o("fd").hidden = over;
       $o("jot").hidden = over && !$o("ji").value && ovRoot.activeElement !== $o("ji");
       $o("f2t").textContent = currentView?.step ? "이 단계 해냄" : "내가 해냄";
-      $o("ft").textContent = `하는 중, ${tLabel}`;
+      const paused = R.hz ? Math.floor((now - R.hz) / 60_000) : 0;
+      $o("ft").textContent = !R.hz ? `하는 중, ${tLabel}` : paused > 0 ? `멈춘 지 ${hm(paused)}` : "잠깐 멈췄어요";
       $o("five").hidden = !R.five;
-      $o("five").textContent = over ? "5분 해냈어요. 여기서 그만해도 돼요." : "이 5분만 하면 돼요.";
+      $o("five").textContent = over ? "5분 해냈어요. 여기서 그만해도 돼요." : R.hz ? "멈춰 있어요. 돌아오면 이어서 해요." : "이 5분만 하면 돼요.";
       if (L.timer.peek && !L.timer.won) {
-        $c("nh").textContent = "하는 중";
-        $c("why").textContent = !R.end ? tLabel : over ? "5분 해냈어요" : `${mmss(ms)} 남음`;
-        $c("fin").textContent = "하던 일로 돌아가기";
+        $c("nh").textContent = R.hz ? "멈춤" : "하는 중";
+        $c("why").textContent = !clocked ? tLabel : over ? "5분 해냈어요" : `${mmss(ms)} 남음`;
+        $c("fin").textContent = R.hz ? "이어서 하기" : "하던 일로 돌아가기";
         $c("other").hidden = true;
         $c("hate").hidden = true;
       }
@@ -1717,6 +1748,7 @@ export function mountNow({
     }
     if (L.timer.run && L.timer.peek) {
       L.timer.peek = false;
+      L.timer.run = resumeRun(L.timer.run, nowFn());
       queueStateChange(["timer"]);
       render();
       $o("fb").focus({ preventScroll: true });
@@ -1790,7 +1822,7 @@ export function mountNow({
       return;
     }
     const R = L.timer.run;
-    const left = R?.end ? Math.max(1000, R.end - nowFn()) : 0;
+    const left = timed(R) ? Math.max(1000, timerRemainingMs(R, nowFn())) : 0;
     holdRun();
     L.timer.rem = null;
     L.timer.aft = {
@@ -1799,11 +1831,13 @@ export function mountNow({
       early: true,
       min: 30,
       did: 0,
-      run: { left, dur: R.dur, five: R.five, min: R.min },
+      run: { left, dur: R.dur, five: R.five, min: R.min, hz: Boolean(R.hz) },
     };
     queueStateChange(["timer"]);
     render();
   };
+
+  $o("ps1").onclick = $o("ps2").onclick = togglePause;
 
   $o("fin2").onclick = () => {
     if (!currentView?.task) return;
@@ -1824,7 +1858,7 @@ export function mountNow({
   $o("fs").onclick = () => {
     if (!L.timer.run) return;
     const R = L.timer.run;
-    const left = R.end ? Math.max(0, R.end - nowFn()) : 0;
+    const left = timerRemainingMs(R, nowFn());
     holdRun();
     L.timer.rem = null;
     L.timer.aft = {
@@ -1832,7 +1866,7 @@ export function mountNow({
       step: "why",
       stop: true,
       min: 30,
-      run: { left, dur: R.dur, five: R.five, min: R.min },
+      run: { left, dur: R.dur, five: R.five, min: R.min, hz: Boolean(R.hz) },
     };
     queueStateChange(["timer"]);
     render();
@@ -1892,12 +1926,10 @@ export function mountNow({
     L.timer.rem = null;
     const now = nowFn();
     if (L.timer.run) {
-      L.timer.ms[L.timer.run.id] = (L.timer.ms[L.timer.run.id] || 0) + Math.max(0, now - L.timer.run.at);
-      L.timer.run = {
-        id: L.timer.run.id,
-        at: now,
-        ...(w ? { end: now + w * 60_000, dur: w * 60_000 } : {}),
-      };
+      const R = L.timer.run;
+      const next = { id: R.id, at: now, ...(w ? { end: now + w * 60_000, dur: w * 60_000 } : {}) };
+      L.timer.ms[R.id] = (L.timer.ms[R.id] || 0) + runElapsedMs(R, now);
+      L.timer.run = R.hz ? pauseRun(next, now) : next;
     }
     $o("tim").close();
     queueStateChange(["plan", "timer"]);
@@ -1986,6 +2018,7 @@ export function mountNow({
             : {}),
       };
       if (addMin && !R.dur) L.timer.run.min = addMin;
+      if (R.hz && !addMin) L.timer.run = pauseRun(L.timer.run, now);
       queueStateChange(["timer"]);
       render();
     };
@@ -2487,7 +2520,7 @@ export function mountNow({
       awayAt = nowFn();
       return;
     }
-    if (awayAt && nowFn() - awayAt > 5000 && L.timer.run) {
+    if (awayAt && nowFn() - awayAt > 5000 && L.timer.run && !L.timer.run.hz) {
       $o("back").hidden = false;
     }
     visit();
