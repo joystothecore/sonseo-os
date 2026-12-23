@@ -246,7 +246,8 @@ export function mountReplan({
         return show(a);
       case "until":
         p.from = p.step;
-        p.e = p.end;
+        // Asking for more time from the short-day screen starts at the first later choice.
+        p.e = (p.from === "last" ? options(p).find((e) => free(p, e) > 30) : null) ?? p.end;
         p.own = false;
         return show("until");
       case "e":
@@ -255,6 +256,8 @@ export function mountReplan({
         return stay();
       case "re":
         if (overlay("rt") && !overlay("rt").value) return overlay("rt").focus();
+        if (p.from === "last" && free(p, p.e) <= 30)
+          return say("이 시각까지는 " + hm(free(p, p.e)) + " 남아요. 더 늦은 시각을 골라 주세요");
         p.end = p.e;
         auto(p);
         return show(p.step);
