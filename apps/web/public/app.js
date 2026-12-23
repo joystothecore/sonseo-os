@@ -1262,7 +1262,7 @@ function renderTimerHistory() {
 
   listEl.innerHTML = "";
   if (state.timerHistory.length === 0) {
-    listEl.innerHTML = `<div class="item-row">아직 타이머 기록이 없습니다. 5분(또는 3초 테스트)을 완료하면 자동으로 누적됩니다.</div>`;
+    listEl.innerHTML = `<div class="item-row">아직 타이머 기록이 없습니다. 5분 타이머를 마치면 자동으로 쌓입니다.</div>`;
     return;
   }
   const energyLabel = { normal: "일반", low: "저에너지", rest: "휴식" };
@@ -1270,7 +1270,7 @@ function renderTimerHistory() {
     const row = document.createElement("div");
     row.className = "timer-hist-item";
     const isDone = item.outcome === "completed";
-    const timeLabel = item.finished_at ? String(item.finished_at).slice(11, 16) : "방금";
+    const timeLabel = item.finished_at ? formatMemoTimestampKst(item.finished_at) : "방금";
     row.innerHTML = `
       <div class="timer-hist-top">
         <strong>${escapeHtml(item.task_title || "5분 첫 행동")}</strong>
@@ -1283,10 +1283,10 @@ function renderTimerHistory() {
   }
 }
 
-async function recordTimerHistoryOutcome(outcome, abortReason = null) {
+async function recordTimerHistoryOutcome(outcome, abortReason = null, title = null) {
   const payload = {
-    task_title: state.recovery?.title || "5분 첫 행동",
-    duration_sec: state.lastTimerDurationSec || 300,
+    task_title: title || state.recovery?.title || "5분 첫 행동",
+    duration_sec: 300,
     outcome,
     abort_reason: abortReason,
     energy_mode: state.energyMode || "normal"
@@ -1296,7 +1296,7 @@ async function recordTimerHistoryOutcome(outcome, abortReason = null) {
     const res = await apiFetch("/api/timer/history", {
       method: "POST",
       body: JSON.stringify(payload)
-    });
+    }).catch(() => ({ ok: false }));
     if (res.ok && res.data?.session) {
       state.timerHistory.unshift(res.data.session);
       if (res.data.summary) state.timerSummary = res.data.summary;
@@ -4154,7 +4154,8 @@ nowCard = mountNow({
   tasks,
   api: apiFetch,
   connected: () => state.liveConnected,
-  onNavigateToday: () => switchTab("today")
+  onNavigateToday: () => switchTab("today"),
+  onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title)
 });
 applyTheme("light");
 wireEvents();

@@ -58,6 +58,7 @@ export function mountNow({
   connected: isConnected,
   getWeather = () => "",
   onNavigateToday = () => {},
+  onFiveEnd = () => {},
   lockBackground = (locked) => {
     const shell = document.querySelector(".app-shell");
     if (shell) shell.inert = locked;
@@ -622,6 +623,15 @@ export function mountNow({
     $o("fb").focus({ preventScroll: true });
   }
 
+  // Keeps the restart tab's five-minute history going, once per timer and only on the device that started it.
+  function endFive(outcome, reason = null) {
+    const title = L.fiveTitle;
+    if (!title) return;
+    L.fiveTitle = null;
+    persistLocal();
+    onFiveEnd({ title, outcome, reason });
+  }
+
   function startFiveMin() {
     onNavigateToday();
     const tState = tasks.getState();
@@ -652,6 +662,7 @@ export function mountNow({
         L.timer.rem = null;
         beginRun(view.task.id, 5);
         L.timer.run.five = true;
+        L.fiveTitle = view.task.t;
         L.timer.run.dur = 300_000;
         L.timer.run.end = L.timer.run.at + 300_000;
         queueStateChange(["timer"]);
@@ -960,11 +971,13 @@ export function mountNow({
     };
   }
 
+  const reasonText = (a) => [WHY[a.why], a.txt?.trim()].filter(Boolean).join(", ");
+
   function noteReason(a) {
     const tState = tasks.getState();
     const x = liveTasks(tState.items).find((item) => item.id === a.id);
     if (!x) return;
-    const text = [WHY[a.why], a.txt?.trim()].filter(Boolean).join(", ");
+    const text = reasonText(a);
     if (!text || a.noted) return;
     a.noted = true;
     if (connected()) {
@@ -1071,6 +1084,7 @@ export function mountNow({
       if (over && !R.rung) {
         R.rung = true;
         ringBell();
+        endFive("completed");
       }
       $o("tmr").hidden = !R.end;
       if (R.end) {
@@ -1582,6 +1596,7 @@ export function mountNow({
     if (d.af === "back") return resume();
     if (d.af === "quit") {
       noteReason(a);
+      if (a.run?.five) endFive("incomplete", reasonText(a));
       const R = a.run || {};
       L.timer.aft = null;
       L.timer.last = a.id;
@@ -1601,6 +1616,7 @@ export function mountNow({
       return;
     }
     if (d.af === "yes") {
+      if (a.run?.five) endFive("completed");
       const target = liveTasks(tasks.getState().items).find((item) => item.id === a.id);
       const tState = tasks.getState();
       const step = pickCurrent({ items: tState.items, chk: tState.chk, runId: a.id, stepsMap: L.timer.steps }).step;
@@ -1623,6 +1639,7 @@ export function mountNow({
     }
     if (d.af === "late") {
       noteReason(a);
+      if (a.run?.five) endFive("incomplete", reasonText(a));
       const target = liveTasks(tasks.getState().items).find((item) => item.id === a.id);
       postponeTask(target);
       return;
