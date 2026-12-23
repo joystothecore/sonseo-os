@@ -9,6 +9,7 @@ import {
   late,
   auto,
   place,
+  refit,
   changes,
   calendar,
   options,
@@ -69,6 +70,19 @@ test("round, gap, default, manual fourth, skip too long", () => {
   p.len.set("1", 300);
   auto(p);
   assert.deepEqual(p.keep, ["2", "3", "4"]);
+});
+test("a passed start keeps the hand-picked tasks and drops only what no longer fits", () => {
+  const p = plan({ now: 1189 });
+  p.keep = ["4", "2", "3", "1"];
+  p.now = 1191;
+  assert.equal(refit(p), 0);
+  assert.deepEqual(p.keep, ["4", "2", "3", "1"]);
+  p.now = 1261;
+  assert.equal(refit(p), 1);
+  assert.deepEqual(p.keep, ["4", "2", "3"]);
+  p.items = p.items.filter((x) => x.id !== "2");
+  assert.equal(refit(p), 0);
+  assert.deepEqual(p.keep, ["4", "3"]);
 });
 test("clip and merge calendar overlaps across days, ignore all day, reject degraded and invalid ends", () => {
   const event = { dateKst: "2026-12-30", start: "22:00", endDateKst: day, end: "01:00" };

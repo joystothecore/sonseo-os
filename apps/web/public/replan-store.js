@@ -215,14 +215,15 @@ export function createStore({ tasks, storage, locks, now, say, reset, render }) 
               : result.ok || result.code === "PROVIDER_WRITE_UNCERTAIN_NO_RETRY"
                 ? "unknown"
                 : "pending";
-        if (!reversing) {
+        // A later edit owns the row on screen; the reload after the queue shows the truth.
+        if (!reversing && !r.invalid) {
           apply(io.find(x.id), x.before);
           io.refresh();
         }
       }
       persist(r);
     }
-    if (stopped && !reversing) preview(r.rows.filter(retryable), "before");
+    if (stopped && !reversing && !r.invalid) preview(r.rows.filter(retryable), "before");
   }
   async function reverse(r) {
     const unknown = r.rows.filter((x) => x.status === "unknown");

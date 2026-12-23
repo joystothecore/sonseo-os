@@ -157,6 +157,18 @@ test("in-flight edit and completion supersede remaining work", async () => {
   assert.equal(f.items[1].time, "18:00");
   assert.equal(f.raw(), null);
 });
+test("an edit made while saving neither cancels the plan nor is overwritten by a failure", async () => {
+  const f = setup({ delay: 20, results: [success, { code: "TASK_CONFLICT" }] });
+  const job = f.start();
+  await wait(4);
+  f.notify([]);
+  f.items[1].time = "18:00";
+  await job;
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.items[1].time, "18:00");
+  assert.equal(f.store.undo, null);
+  assert.deepEqual(failed(f.store.record).map((x) => x.id), ["b"]);
+});
 test("quota, disconnect, outdated response and manual retry", async () => {
   const full = setup({ quota: true });
   await full.start();

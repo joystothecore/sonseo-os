@@ -959,7 +959,9 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     }
     $("dlg").close();
     if (old) x.id = resolve(x.id);
-    onMutation([x.id]);
+    // The edit is queued behind a running replan and sends only its own changes,
+    // so the planned time must still be saved first.
+    onMutation(old ? [] : [x.id]);
     if (old) list[list.findIndex((z) => z.id === old.id)] = x;
     else list.unshift(x);
     refresh();

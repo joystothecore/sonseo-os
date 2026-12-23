@@ -79,6 +79,13 @@ export function auto(p) {
   }
   p.step = free(p) <= 30 ? "last" : "plan";
 }
+// Keeps what was picked by hand and only drops what no longer fits.
+export function refit(p, ids = p.keep) {
+  p.keep = ids.filter((id) => p.items.some((x) => x.id === id));
+  const { no } = place(p);
+  p.keep = p.keep.filter((id) => !no.some((x) => x.id === id));
+  return no.length;
+}
 export const values = (x) => ({
   due_date: x.d || "unscheduled",
   due_time: x.time || null,

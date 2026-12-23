@@ -11,6 +11,7 @@ import {
   free,
   place,
   auto,
+  refit,
   calendar,
   changes,
 } from "./replan-model.js";
@@ -211,9 +212,12 @@ export function mountReplan({
     ) {
       plan.items = structuredClone(items);
       plan.now = current;
-      auto(plan);
+      const lost = refit(plan, ids);
+      if (free(plan) <= 30) auto(plan);
       show(plan.step);
-      return say("시간이 지나서 다시 맞췄어요");
+      return say(
+        "시간이 지나서 다시 맞췄어요" + (lost ? ". " + lost + "개는 내일로 넘겼어요" : ""),
+      );
     }
     store.start("save", changes({ ...plan, now: current }, ids), close);
   }
@@ -276,11 +280,8 @@ export function mountReplan({
         if (input && (!input.value || !Number.isFinite(input.valueAsNumber))) return input.focus();
         p.len.set(p.id, input ? Math.max(5, Math.min(600, Math.round(input.valueAsNumber))) : p.d);
         if (a === "first") p.keep = [p.id, ...p.keep.filter((i) => i !== p.id)];
-        const { no } = place(p);
-        if (no.length) {
-          p.keep = p.keep.filter((id) => !no.some((x) => x.id === id));
-          say("시간이 모자라서 " + no.length + "개는 내일로 넘겼어요");
-        }
+        const lost = refit(p);
+        if (lost) say("시간이 모자라서 " + lost + "개는 내일로 넘겼어요");
         return show("plan");
       }
       case "drop":
