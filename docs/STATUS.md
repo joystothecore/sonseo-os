@@ -6,6 +6,12 @@
 - 소유자별 D1 내보내기와 로컬 SQLite 복원 대조 (`node scripts/verify-restore.mjs <파일>`)
 - npm 워크스페이스 lockfile 정비와 Node 22 및 최신 LTS CI
 
+## 시간이 정해진 일 알림
+
+`feat/android-alarm`. 안드로이드 앱이 할 일 시간에 순위별 단계(알람 노래, 알림음, 팝업만, 알림 없음)로 울리고, 상태 탭에서 설정한다. 웹을 먼저 배포하고 앱을 설치한다. Worker와 D1 변경은 없다. 만드는 방법은 `apps/android/README.md`, 규칙은 `docs/DECISIONS.md`에 있다.
+
+- 알려진 제한: 앱을 닫아 둔 동안 다른 기기에서 새로 넣은 할 일은 15분쯤 뒤에 폰이 알게 된다. 로그인이 끝나면 앱을 다시 열 때까지 새 할 일을 모른다.
+
 ## 오늘 다시 시작하기와 걸리는 시간
 
 `feat/recover`. `feat/timer-pause` 위에 만들었다. 시간이 지난 일이 있으면 인사 화면에서 시작해 일마다 오늘과 내일을 고르고, 할 일 창에서 걸리는 시간을 정한다. 새 할 일에 걸리는 시간을 저장하려고 Worker도 바뀐다. Worker를 먼저 배포하고 웹을 나중에 배포한다. D1 변경은 없다. 규칙은 `docs/DECISIONS.md`에 있다.

@@ -2570,7 +2570,7 @@ textarea:focus {
 }
 
 /* Safari has no :host-context, so dark colours for the shadow cards are set on their hosts. */
-body:has(#nowOverlays:is([data-replan], [data-overdue])) .bottom-nav { display: none; }
+body:has(#nowOverlays:is([data-replan], [data-overdue], [data-alarm])) .bottom-nav { display: none; }
 [data-theme="dark"] #nowFocusCard,
 [data-theme="dark"] #nowOverlays {
   --rose: #e795a7;
@@ -2595,3 +2595,7 @@ body:has(#nowOverlays:is([data-replan], [data-overdue])) .bottom-nav { display: 
   --warn: #f6ad55;
   color-scheme: dark;
 }
+
+#alarmSection[hidden] { display: none; }
+.card.alarm-row { display: flex; flex-direction: row; justify-content: space-between; align-items: center; width: 100%; min-height: 56px; font: inherit; font-weight: 700; color: inherit; text-align: start; cursor: pointer; }
+.alarm-row small { font-size: 1em; font-weight: 500; }

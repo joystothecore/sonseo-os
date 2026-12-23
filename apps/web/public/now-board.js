@@ -1,5 +1,6 @@
 import { mountOverdue } from "./overdue-board.js";
 import { moment } from "./overdue-model.js";
+import { mountPhoneAlarm, phoneView } from "./phone-alarm.js";
 import { mountReplan } from "./replan-board.js";
 import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from "./tasks-model.js";
 import * as PX from "./pixel-plants.js";
@@ -140,7 +141,7 @@ export function mountNow({
 </section><div id="til" hidden>
   <button type="button" data-go="0"><svg viewBox="0 0 20 20" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 3.75H2.5V6.25H5zM17.5 3.75H7.5V6.25H17.5zM5 8.75H2.5V11.25H5zM17.5 8.75H7.5V11.25H17.5zM5 13.75H2.5V16.25H5zM17.5 13.75H7.5V16.25H17.5z"/></svg><span id="ti0"></span></button>
   <button type="button" data-go="3"><svg viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM0 1h1v1h-1zM7 1h1v1h-1zM0 2h1v1h-1zM3 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM0 6h1v1h-1zM7 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1z"/></svg><span id="ti3"></span></button>
-</div><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>`;
+</div><div id="alr" hidden><span>제시간에 알려 줄까요?</span><button type="button">알림 켜기</button></div><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>`;
 
   ovRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="foc" aria-label="하는 중" hidden><div class="fi">
@@ -192,6 +193,7 @@ export function mountNow({
 <dialog id="gar" aria-labelledby="gh"><div class="pg"><div class="ph"><button class="home" id="h4" type="button">처음으로</button><div class="pt3" id="gt" role="tablist"></div><h2 id="gh"></h2><p id="gp"></p><button id="wkb" type="button"></button></div><div id="sc"></div></div></dialog>
 <dialog id="wis" aria-labelledby="wih"><form class="pg" id="wif"><button class="home" id="h5" type="button">처음으로</button><h2 id="wih" style="margin-top:14px">내가 바라는 것</h2><p class="ld">할 일마다 내용에 맞는 문구가 보여요.<br>한 번만 적어 두면 돼요.</p><div id="wl"></div><p class="tip"><b>이렇게 골라요</b>할 일 제목에 '기출'이 있으면 '기출'을 적어 둔 문구가 나와요. 맞는 단어가 없으면 문구를 비워 둬요.</p><button class="go" id="wis2" type="submit">저장</button></form></dialog>
 <section id="rp" data-no-swipe="true" aria-label="오늘 다시 짜기" hidden><div class="fi" id="rb"></div></section>
+<section id="as" data-no-swipe="true" aria-label="할 일 알림" hidden><div class="fi" id="asb"></div></section>
 <section id="ov" data-no-swipe="true" aria-label="밀린 일 하나씩 고르기" hidden><div class="fi" id="ob"></div></section>
 <div id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>`;
 
@@ -366,6 +368,8 @@ export function mountNow({
   }
 
   function ringBell() {
+    // Off screen, the phone rings for the timer.
+    if (alarm.on && document.hidden) return;
     buzz([200, 120, 200]);
     try {
       if (!audioCtx) return;
@@ -1525,6 +1529,57 @@ export function mountNow({
       render();
     },
   });
+  // A tapped notice brings its task to the front; "go" starts it as well.
+  let called = null;
+  let front = null;
+  async function answer(action) {
+    called = action;
+    const loaded = () => {
+      const { liveMode, initialLoaded, blocked } = tasks.getState();
+      return connected() && liveMode && initialLoaded && !blocked;
+    };
+    const find = () => liveTasks(tasks.getState().items).find((x) => x.id === action.id);
+    // A closed app has just started and may still be connecting.
+    for (let i = 0; i < 60 && !loaded(); i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (called !== action) return;
+    }
+    // Wait for the newest timer: starting on an old one would be undone as a conflict.
+    for (let i = 0, seq; i < 3 && readSeq !== seq; i++) {
+      seq = readSeq + 1;
+      await refreshFromServer();
+    }
+    if (!find()) await tasks.load();
+    if (called !== action) return;
+    called = null;
+    if (!loaded()) return say("할 일을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요");
+    if (!find()) return say("이미 끝냈거나 옮긴 일이에요");
+    onNavigateToday();
+    alarm.close();
+    replan.close();
+    overdue.close();
+    clearTimeout(countdownTimer);
+    countCancel = null;
+    for (const d of ovRoot.querySelectorAll("dialog[open]")) d.close();
+    stopCatVideo();
+    pass = pass.filter((id) => id !== action.id);
+    const same = L.timer.run?.id === action.id;
+    L.timer.aft = L.timer.play = L.timer.won = null;
+    L.timer.peek = false;
+    if (same) {
+      L.timer.run = resumeRun(L.timer.run, nowFn());
+    } else {
+      endFive("incomplete");
+      holdRun();
+      if (action.act === "go") return beginRun(action.id);
+      front = action.id;
+    }
+    queueStateChange(["timer"]);
+    render();
+    scrollTo(0, 0);
+    if (!same) $c("big").focus({ preventScroll: true });
+  }
+  const alarm = mountPhoneAlarm({ overlay: $o, line: $c("alr"), say, buzz, render, act: answer });
   function showTasks(tab) {
     tasks.showList(tab);
     onNavigateTasks();
@@ -1549,7 +1604,8 @@ export function mountNow({
     const back = lastSeen !== null && !unavailableTasks && !inUse;
     const rp = replan.sync(tState, today, inUse || back);
     // Days away come first, then today's tasks whose time has passed.
-    const greet = back || rp.greet;
+    // A task called up by its notice stays in front until the app is left.
+    const greet = !front && (back || rp.greet);
     $c("now").classList.toggle("bk", greet);
     $c("nd").textContent = greet ? weatherText : formatHeaderDate(today, weatherText);
     const view = pickCurrent({
@@ -1557,7 +1613,7 @@ export function mountNow({
       chk: tState.chk,
       pass,
       last: L.timer.last,
-      runId: L.timer.run?.id || null,
+      runId: L.timer.run?.id || front,
       stepsMap: L.timer.steps,
       nowHHMM,
       today,
@@ -1737,7 +1793,13 @@ export function mountNow({
     renderAfter();
     const anyOverlay =
       showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek);
-    lockBackground(anyOverlay || rp.open || reviewing);
+    const ready = connected() && tState.liveMode && !unavailableTasks;
+    const setting = alarm.sync(
+      ready && alarm.on ? phoneView(tState, L.timer, $c("plc").toDataURL(), today) : null,
+      ready && !inUse && !greet,
+    );
+    ovRoot.host.toggleAttribute("data-alarm", setting);
+    lockBackground(anyOverlay || rp.open || reviewing || setting);
     tick();
   }
 
@@ -1783,13 +1845,14 @@ export function mountNow({
       tasks.edit?.(null);
       return;
     }
+    front = null;
     beginRun(currentView.task.id);
   };
 
   $c("other").onclick = () => {
     if (!currentView?.task) return;
     pass.push(currentView.task.id);
-    L.timer.last = null;
+    L.timer.last = front = null;
     render();
   };
 
@@ -2542,6 +2605,7 @@ export function mountNow({
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       awayAt = nowFn();
+      front = null;
       return;
     }
     if (awayAt && nowFn() - awayAt > 5000 && L.timer.run && !L.timer.run.hz) {

@@ -6,8 +6,9 @@
         <item name="android:windowBackground">@color/ground</item>
     </style>
     <style name="Ring" parent="@android:style/Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">@color/plum</item>
+        <item name="android:windowBackground">@color/night</item>
     </style>
     <color name="plum">#5c4e77</color>
+    <color name="night">#3a3052</color>
     <color name="ground">#e2e3e9</color>
 </resources>

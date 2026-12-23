@@ -2,31 +2,45 @@ package com.sonseo.os;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlarmManager;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.content.pm.PackageManager;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.media.MediaPlayer;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
-/** The web app as it is, plus a button that tries out the alarms. */
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** The web app as it is. The page reaches the phone's alarms through {@link Bridge}. */
 public class MainActivity extends Activity {
-    private static final String HOST = "sonseo-os-web.pages.dev";
+    private static final String HOST = Sync.HOST;
+    private static final int ASK = 1;
+    private static final int PICK = 2;
+    /** True while the page is on screen and can speak for itself. */
+    static volatile boolean visible;
     private static final String LOGIN = ".cloudflareaccess.com";
     private WebView web;
+    private MediaPlayer sample;
+    private volatile String hearing = "";
+    private volatile String action = "";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -41,10 +55,6 @@ public class MainActivity extends Activity {
         });
         web = new WebView(this);
         page.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
-        Button test = new Button(this);
-        test.setText("알림 시험");
-        test.setOnClickListener(v -> menu());
-        page.addView(test, new LinearLayout.LayoutParams(-1, -2));
         setContentView(page);
         int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -55,18 +65,52 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         web.setWebViewClient(new Client());
+        web.addJavascriptInterface(new Bridge(), "SonseoPhone");
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, () -> {
             if (web.canGoBack()) web.goBack();
             else moveTaskToBack(true);
         });
         if (state == null || web.restoreState(state) == null) web.loadUrl("https://" + HOST + "/");
+        // Reopened from the list of recent apps, the old intent comes along once more.
+        if (state == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            take(getIntent());
+        }
+        Phone.update(this);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        take(intent);
+    }
+
+    /** Hands the task of a tapped notice to the page, which picks it up when it is ready. */
+    private void take(Intent intent) {
         Alarm a = Alarm.from(intent);
-        if (a != null) toast("'" + a.title() + "' 알림에서 열었어요");
+        if (a == null) return;
+        AlarmReceiver.stop(this, a);
+        if (a.tasks().isEmpty()) return;
+        try {
+            action = new JSONObject().put("act", "go".equals(intent.getAction()) ? "go" : "open")
+                    .put("id", a.tasks().get(0)).toString();
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        tell();
+    }
+
+    /** Lets the page read the phone's side again. */
+    private void tell() {
+        web.evaluateJavascript("window.dispatchEvent(new Event('sonseo-phone'))", null);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        visible = true;
+        Notices.manager(this).cancel(Phone.BELL);
+        tell();
     }
 
     @Override
@@ -78,6 +122,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        visible = false;
+        hush();
         // Keeps the login when the phone closes the app without warning.
         CookieManager.getInstance().flush();
     }
@@ -118,66 +164,143 @@ public class MainActivity extends Activity {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
-    private void menu() {
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                && !getPreferences(MODE_PRIVATE).getBoolean("asked", false)) {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("asked", true).apply();
-            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
-            return;
+    private void hear(String level) {
+        hush();
+        if (level.equals(Alarm.SONG)) {
+            sample = Song.play(this);
+            if (sample != null) hearing = level;
+        } else {
+            Ringtone tone = RingtoneManager.getRingtone(this,
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION));
+            if (tone != null) tone.play();
         }
-        String[] items = {"1분 뒤 알람 노래", "1분 뒤 알림음", "1분 뒤 팝업만",
-                "5분 뒤 알람 노래 (폰을 껐다 켜 보기)", "권한 확인"};
-        new AlertDialog.Builder(this).setTitle("알림 시험").setItems(items, (d, i) -> {
-            switch (i) {
-                case 0 -> set(1, Alarm.SONG, 1);
-                case 1 -> set(2, Alarm.SOUND, 1);
-                case 2 -> set(3, Alarm.POPUP, 1);
-                case 3 -> set(4, Alarm.SONG, 5);
-                default -> permissions();
-            }
-        }).show();
+    }
+
+    private void hush() {
+        if (sample != null) sample.release();
+        sample = null;
+        hearing = "";
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code, names, results);
-        menu();
+        Phone.store(this).edit().putBoolean("asked", true).commit();
+        tell();
     }
 
-    private void set(int id, String level, int minutes) {
-        if (!getSystemService(NotificationManager.class).areNotificationsEnabled()) {
-            permissions();
-            return;
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        Uri song = code == PICK && result == RESULT_OK && data != null ? data.getData() : null;
+        if (song == null) return;
+        String name = "";
+        try {
+            getContentResolver().takePersistableUriPermission(song, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try (Cursor row = getContentResolver().query(song,
+                    new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (row != null && row.moveToFirst() && !row.isNull(0)) name = row.getString(0);
+            }
+            JSONObject set = Phone.settings(this).put("own", true);
+            Phone.store(this).edit().putString("song", song.toString())
+                    .putString("songName", name.replaceFirst("\\.[^.]{1,5}$", "")).commit();
+            Phone.save(this, set.toString());
+        } catch (SecurityException | JSONException e) {
+            toast("이 노래는 쓸 수 없어요. 다른 노래를 골라 주세요.");
         }
-        String title = switch (level) {
-            case Alarm.SONG -> "알람 노래 시험";
-            case Alarm.SOUND -> "알림음 시험";
-            default -> "팝업 시험";
-        };
-        Alarms.set(this, new Alarm(id, level, title, System.currentTimeMillis() + minutes * 60_000L, false));
-        toast(minutes + "분 뒤에 울려요. 앱을 닫고 화면을 꺼도 돼요.");
+        tell();
     }
 
-    private void permissions() {
-        NotificationManager notices = getSystemService(NotificationManager.class);
-        boolean show = notices.areNotificationsEnabled();
-        boolean full = notices.canUseFullScreenIntent();
-        boolean exact = getSystemService(AlarmManager.class).canScheduleExactAlarms();
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("권한 확인").setMessage(
-                "알림: " + word(show) + "\n전체 화면 알람: " + word(full) + "\n제시간 알람: " + word(exact));
-        if (!show) {
-            b.setPositiveButton("알림 켜기", (d, i) -> startActivity(
-                    new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
-        } else if (!full) {
-            b.setPositiveButton("전체 화면 켜기", (d, i) -> startActivity(
-                    new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                            Uri.parse("package:" + getPackageName()))));
+    private void open(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            toast("폰의 설정 앱에서 열어 주세요");
         }
-        b.setNegativeButton("닫기", null).show();
     }
 
-    private static String word(boolean on) {
-        return on ? "켜짐" : "꺼짐";
+    /** What the page may do on the phone. Its calls arrive on another thread. */
+    private final class Bridge {
+        /** Settings and permissions, as the page shows them. */
+        @JavascriptInterface
+        public String state() {
+            NotificationManager notices = getSystemService(NotificationManager.class);
+            SharedPreferences store = Phone.store(MainActivity.this);
+            try {
+                return Phone.settings(MainActivity.this)
+                        .put("allowed", notices.areNotificationsEnabled())
+                        .put("full", notices.canUseFullScreenIntent())
+                        .put("asked", store.getBoolean("asked", false))
+                        .put("song", store.getString("songName", ""))
+                        .put("picked", !store.getString("song", "").isEmpty())
+                        .put("hearing", hearing).toString();
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @JavascriptInterface
+        public void save(String json) {
+            Phone.save(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public void push(String json) {
+            Phone.push(MainActivity.this, json);
+        }
+
+        /** The task of a tapped notice, once. */
+        @JavascriptInterface
+        public String take() {
+            String taken = action;
+            action = "";
+            return taken;
+        }
+
+        @JavascriptInterface
+        public void ask() {
+            runOnUiThread(() ->
+                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, ASK));
+        }
+
+        @JavascriptInterface
+        public void allowFull() {
+            runOnUiThread(() -> open(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:" + getPackageName()))));
+        }
+
+        @JavascriptInterface
+        public void test() {
+            Notices.manager(MainActivity.this).notify(Phone.TEST, Notices.build(MainActivity.this,
+                    Alarm.notice(Phone.TEST, "알림 확인", "이렇게 알려 줄게요", Phone.now()), false));
+        }
+
+        @JavascriptInterface
+        public void hear(String level) {
+            runOnUiThread(() -> {
+                MainActivity.this.hear(level);
+                tell();
+            });
+        }
+
+        @JavascriptInterface
+        public void hush() {
+            runOnUiThread(() -> {
+                MainActivity.this.hush();
+                tell();
+            });
+        }
+
+        @JavascriptInterface
+        public void pickSong() {
+            runOnUiThread(() -> {
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"), PICK);
+                } catch (ActivityNotFoundException e) {
+                    toast("폰에서 노래를 고르는 화면을 열지 못했어요");
+                }
+            });
+        }
     }
 }

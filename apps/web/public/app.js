@@ -6,7 +6,7 @@ import { mountNow } from "./now-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "44";
+const SCREEN_VERSION = "45";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -2902,7 +2902,7 @@ function wireEvents() {
         if (e.touches.length !== 1 || state.activeTab === "chat") return;
         const tag = String(e.target?.tagName || "").toUpperCase();
         if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
-        if ($("nowOverlays").matches("[data-replan],[data-overdue]")) return;
+        if ($("nowOverlays").matches("[data-replan],[data-overdue],[data-alarm]")) return;
         if (e.target?.closest?.('[data-no-swipe="true"]')) return;
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;

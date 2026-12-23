@@ -434,6 +434,9 @@ export function mountReplan({
   return {
     sync,
     open,
+    close() {
+      if (plan && !store.busy) close();
+    },
     invalidate: store.invalidate,
     destroy() {
       window.removeEventListener("storage", storageChanged);

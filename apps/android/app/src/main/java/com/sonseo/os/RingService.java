@@ -4,10 +4,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.media.AudioAttributes;
 import android.media.MediaPlayer;
-import android.media.RingtoneManager;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -43,8 +40,9 @@ public class RingService extends Service {
         Notices.manager(this);
         startForeground(a.id(), Notices.build(this, a, true),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED);
-        // Two songs at once would talk over each other; the earlier one stays in the list.
+        // Two songs at once would talk over each other; the earlier one counts as ignored.
         if (before != null && before.id() != a.id()) {
+            if (!before.again()) Phone.snooze(this, before, true);
             Notices.manager(this).notify(before.id(), Notices.missed(this, before));
         }
         if (lock == null) {
@@ -53,33 +51,14 @@ public class RingService extends Service {
             lock.setReferenceCounted(false);
         }
         lock.acquire(RING_MS + 5_000);
-        if (player == null) play();
+        if (before == null) play();
         handler.removeCallbacksAndMessages(null);
         handler.postDelayed(this::ignored, RING_MS);
         return START_NOT_STICKY;
     }
 
     private void play() {
-        AudioAttributes alarm = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build();
-        for (int type : new int[] {RingtoneManager.TYPE_ALARM, RingtoneManager.TYPE_RINGTONE}) {
-            Uri uri = RingtoneManager.getActualDefaultRingtoneUri(this, type);
-            if (uri == null) continue;
-            MediaPlayer p = new MediaPlayer();
-            try {
-                p.setAudioAttributes(alarm);
-                p.setDataSource(this, uri);
-                p.setLooping(true);
-                p.prepare();
-                p.start();
-                player = p;
-                break;
-            } catch (Exception e) {
-                p.release();
-            }
-        }
+        player = Song.play(this);
         getSystemService(Vibrator.class).vibrate(
                 VibrationEffect.createWaveform(new long[] {0, 600, 900}, 0),
                 VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM));
@@ -88,7 +67,7 @@ public class RingService extends Service {
     private void ignored() {
         Alarm a = ringing;
         if (a != null) {
-            if (!a.again()) Alarms.set(this, a.later(System.currentTimeMillis() + Alarms.SNOOZE_MS, true));
+            if (!a.again()) Phone.snooze(this, a, true);
             stopForeground(STOP_FOREGROUND_REMOVE);
             Notices.manager(this).notify(a.id(), Notices.missed(this, a));
         }

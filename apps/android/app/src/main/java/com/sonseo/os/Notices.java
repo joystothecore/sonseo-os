@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon;
 /** The notification for each level. */
 final class Notices {
     private static final String MISSED = "missed";
+    private static final String TIMER = "timer";
 
     private Notices() {}
 
@@ -20,6 +21,7 @@ final class Notices {
         channel(m, Alarm.SONG, "알람 노래", false, NotificationManager.IMPORTANCE_HIGH);
         channel(m, Alarm.SOUND, "알림음", true, NotificationManager.IMPORTANCE_HIGH);
         channel(m, Alarm.POPUP, "팝업만", false, NotificationManager.IMPORTANCE_HIGH);
+        channel(m, TIMER, "타이머 끝", true, NotificationManager.IMPORTANCE_HIGH);
         channel(m, MISSED, "지나간 알람", false, NotificationManager.IMPORTANCE_LOW);
         return m;
     }
@@ -33,6 +35,16 @@ final class Notices {
         m.createNotificationChannel(ch);
     }
 
+    /** Opens the app; "go" also starts the task's timer. */
+    static Intent open(Context c, Alarm a, String act) {
+        return a.put(new Intent(c, MainActivity.class).setAction(act));
+    }
+
+    private static PendingIntent activity(Context c, Alarm a, Intent intent) {
+        return PendingIntent.getActivity(c, a.id(), intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
     private static PendingIntent action(Context c, Alarm a, String action) {
         return PendingIntent.getBroadcast(c, a.id(),
                 a.put(new Intent(c, AlarmReceiver.class).setAction(action)),
@@ -40,7 +52,7 @@ final class Notices {
     }
 
     static Notification build(Context c, Alarm a, boolean ringing) {
-        return builder(c, a, a.level(), ringing).build();
+        return builder(c, a, a.id() == Phone.BELL ? TIMER : a.level(), ringing).build();
     }
 
     /** What stays in the list, without popping up, after a song nobody answered. */
@@ -49,27 +61,28 @@ final class Notices {
     }
 
     private static Notification.Builder builder(Context c, Alarm a, String channel, boolean ringing) {
-        PendingIntent open = PendingIntent.getActivity(c, a.id(),
-                a.put(new Intent(c, MainActivity.class)),
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder b = new Notification.Builder(c, channel)
                 .setSmallIcon(R.drawable.bell)
                 .setColor(c.getColor(R.color.plum))
-                .setContentTitle(a.title())
-                .setContentText("시간이 됐어요. 시작해 볼까요?")
-                .setContentIntent(open)
+                .setContentTitle(a.head())
+                .setContentText(a.body())
+                .setStyle(new Notification.BigTextStyle().bigText(a.body()))
+                .setContentIntent(activity(c, a, open(c, a, "open")))
                 .setAutoCancel(true)
                 .setShowWhen(true)
-                .setWhen(a.at())
-                .addAction(button(c, "10분 뒤 다시", action(c, a, AlarmReceiver.SNOOZE)));
+                .setWhen(Phone.now());
+        if (!a.tasks().isEmpty()) {
+            b.addAction(button(c, "실행하기", activity(c, a, open(c, a, "go"))))
+                    .addAction(button(c, "10분 뒤 다시", action(c, a, AlarmReceiver.SNOOZE)));
+        }
         if (ringing) {
+            PendingIntent off = action(c, a, AlarmReceiver.OFF);
             b.setCategory(Notification.CATEGORY_ALARM)
                     .setOngoing(true)
                     .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-                    .setFullScreenIntent(PendingIntent.getActivity(c, a.id(),
-                            a.put(new Intent(c, RingActivity.class)),
-                            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT), true)
-                    .addAction(button(c, "끄기", action(c, a, AlarmReceiver.OFF)));
+                    .setFullScreenIntent(activity(c, a, a.put(new Intent(c, RingActivity.class))), true)
+                    .setDeleteIntent(off)
+                    .addAction(button(c, "끄기", off));
         } else {
             b.setCategory(Notification.CATEGORY_REMINDER);
         }

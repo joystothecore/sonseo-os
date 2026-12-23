@@ -350,6 +350,16 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
 
   return {
     open,
+    // Another screen takes over; what was picked is still saved.
+    close() {
+      if (!S) return;
+      const s = S;
+      hide();
+      s.finished = s.quit = s.closed = true;
+      s.wait = false;
+      if (s.pending) s.notice = saved(s).length;
+      else if (failed(s).length) waiting.push(s);
+    },
     count: () => list().length,
     // Tasks just moved to today come first when the day is planned again.
     picks,

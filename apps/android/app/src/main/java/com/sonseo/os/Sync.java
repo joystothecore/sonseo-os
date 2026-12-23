@@ -1,0 +1,64 @@
+package com.sonseo.os;
+
+import android.content.Context;
+import android.webkit.CookieManager;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+
+/** Reads the tasks with the app's own login while the app is closed. */
+final class Sync {
+    static final String HOST = "sonseo-os-web.pages.dev";
+    private static final int WAIT_MS = 12_000;
+
+    private Sync() {}
+
+    static void start(Context c, Runnable done) {
+        long asked = Phone.now();
+        String cookie;
+        try {
+            cookie = CookieManager.getInstance().getCookie("https://" + HOST + "/");
+        } catch (RuntimeException e) {
+            cookie = null; // The phone is updating its web view.
+        }
+        String login = cookie;
+        new Thread(() -> {
+            try {
+                JSONObject tasks = login == null ? null : get("/api/tasks", login);
+                JSONObject now = tasks == null ? null : get("/api/now", login);
+                Phone.fetched(c, tasks, now, asked);
+            } finally {
+                done.run();
+            }
+        }).start();
+    }
+
+    /** Null without a network or when the login ran out; the alarms already set stay. */
+    private static JSONObject get(String path, String cookie) {
+        HttpURLConnection http = null;
+        try {
+            http = (HttpURLConnection) URI.create("https://" + HOST + path).toURL().openConnection();
+            http.setInstanceFollowRedirects(false);
+            http.setConnectTimeout(WAIT_MS);
+            http.setReadTimeout(WAIT_MS);
+            http.setUseCaches(false);
+            http.setRequestProperty("Cookie", cookie);
+            http.setRequestProperty("Accept", "application/json");
+            if (http.getResponseCode() != 200) return null;
+            try (InputStream in = http.getInputStream()) {
+                JSONObject body = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                return body.optBoolean("ok") ? body : null;
+            }
+        } catch (IOException | JSONException e) {
+            return null;
+        } finally {
+            if (http != null) http.disconnect();
+        }
+    }
+}
