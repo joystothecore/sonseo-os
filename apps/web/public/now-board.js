@@ -1,5 +1,5 @@
 import { mountReplan } from "./replan-board.js";
-import { off } from "./tasks-model.js";
+import { getDayStart, off, realDate, setDayStart } from "./tasks-model.js";
 import * as PX from "./pixel-plants.js";
 import {
   CAT_VIDEOS,
@@ -79,6 +79,7 @@ export function mountNow({
   onNavigateChat = () => {},
   onNavigateToday = () => {},
   onFiveEnd = () => {},
+  onDayStart = () => {},
   lockBackground = (locked) => {
     const shell = document.querySelector(".app-shell");
     if (shell) shell.inert = locked;
@@ -260,6 +261,7 @@ export function mountNow({
       steps: {},
     },
     outbox: [],
+    dayStart: 0,
     demoBank: 0,
     demoPostponed: 0,
     demoDone: 0,
@@ -268,12 +270,17 @@ export function mountNow({
 
   let loadedKey = storageKey();
   let L = loadLocalState();
+  let serverDayStart = L.dayStart;
+  let savesDayStart = true;
   serverVersion = L.version || 0;
 
   function syncStorageKey() {
     if (loadedKey === storageKey()) return;
+    const before = getDayStart();
     loadedKey = storageKey();
     L = loadLocalState();
+    serverDayStart = L.dayStart;
+    if (before !== getDayStart()) dayStartChanged();
     serverVersion = L.version || 0;
     pass = [];
     wonJob = null;
@@ -282,6 +289,7 @@ export function mountNow({
   function loadLocalState() {
     const raw = readLocal(storageKey(), null);
     const base = defaultLocal();
+    setDayStart(raw?.dayStart);
     if (!raw || typeof raw !== "object") return base;
     const today = todayKst(nowFn());
     const merged = {
@@ -296,6 +304,7 @@ export function mountNow({
           ? { ...base.timer, ...raw.timer, won: null }
           : base.timer,
       outbox: Array.isArray(raw.outbox) ? raw.outbox : [],
+      dayStart: getDayStart(),
       version: Math.max(0, Math.floor(Number(raw.version) || 0)),
     };
     if (!connected() && merged.demoDay !== today) {
@@ -405,7 +414,39 @@ export function mountNow({
     queueOutbox({ type: "undo", id: uuid(), eventId: id, day: sent?.day, payload: sent?.payload });
   }
 
+  // Every screen reads the same day start, so redraw them together.
+  function dayStartChanged() {
+    setDayStart(L.dayStart);
+    pass = [];
+    tasks.replan.refresh();
+    onDayStart(getDayStart());
+  }
+
+  function useDayStart(minutes) {
+    if (minutes === L.dayStart) return;
+    L.dayStart = minutes;
+    dayStartChanged();
+  }
+
+  async function saveDayStart(minutes) {
+    if (connected() && (!serverAvailable || !savesDayStart)) return "unavailable";
+    useDayStart(minutes);
+    if (!connected()) {
+      persistLocal();
+      render();
+      return "saved";
+    }
+    queueStateChange(["day_start"]);
+    await flushJob;
+    await refreshFromServer();
+    if (L.outbox.some((e) => e.type === "state" && "day_start" in e.changes)) return "waiting";
+    return L.dayStart === minutes ? "saved" : "failed";
+  }
+
   function applyServerState(st = {}) {
+    savesDayStart = "day_start" in st;
+    serverDayStart = Number(st.day_start) || 0;
+    useDayStart(serverDayStart);
     if (st.plan) L.plan = st.plan;
     if (Array.isArray(st.wishes)) L.wishes = st.wishes;
     if (Array.isArray(st.wants)) L.wants = st.wants;
@@ -426,6 +467,7 @@ export function mountNow({
       if (k === "plan") changes.plan = { w: L.plan.w, r: L.plan.r };
       if (k === "wishes") changes.wishes = cleanWishes(L.wishes);
       if (k === "wants") changes.wants = [...L.wants].slice(0, 4);
+      if (k === "day_start") changes.day_start = L.dayStart;
       if (k === "rewards") changes.rewards = { ...L.rewards };
       if (k === "timer") {
         const serialized = JSON.stringify({ ...L.timer, won: null });
@@ -462,8 +504,14 @@ export function mountNow({
     return { status: "retry" };
   }
 
+  let flushJob = null;
   async function flushOutbox() {
     if (!connected() || flushing || !L.outbox.length) return;
+    flushJob = sendOutbox();
+    await flushJob;
+  }
+
+  async function sendOutbox() {
     flushing = true;
     clearTimeout(flushTimer);
     try {
@@ -530,6 +578,7 @@ export function mountNow({
           if (res?.ok && res.data?.ok) {
             serverAvailable = true;
             serverVersion = Number(res.data.version) || serverVersion + 1;
+            if ("day_start" in head.changes) serverDayStart = head.changes.day_start;
             L.outbox.shift();
             persistLocal();
           } else if (res?.status === 409 && res.data?.code === "VERSION_CONFLICT") {
@@ -543,14 +592,22 @@ export function mountNow({
             }
             // Wishes are typed by hand, so carry them over instead of dropping them.
             const typed = L.outbox.filter((e) => e.type === "state" && e.changes.wishes).at(-1);
+            // The day start was just picked on the settings screen, so it wins as well.
+            const picked = L.outbox.filter((e) => e.type === "state" && "day_start" in e.changes).at(-1);
             applyServerState(st);
             L.outbox = L.outbox.filter((e) => e.type !== "state");
+            if (picked) {
+              useDayStart(picked.changes.day_start);
+              L.outbox.push({ ...picked, changes: { day_start: L.dayStart } });
+            }
             if (typed) {
               const mine = typed.changes.wishes;
               const known = new Set([...(typed.wishBase || []), ...mine.map((w) => w.t)]);
               const added = (Array.isArray(st.wishes) ? st.wishes : []).filter((w) => !known.has(w.t));
               L.wishes = cleanWishes([...mine, ...added]);
               L.outbox.push({ ...typed, changes: { wishes: L.wishes } });
+            }
+            if (picked || typed) {
               persistLocal();
               render();
               continue;
@@ -561,6 +618,7 @@ export function mountNow({
             break;
           } else if (res?.status === 400) {
             L.outbox.shift();
+            if ("day_start" in head.changes) useDayStart(serverDayStart);
             persistLocal();
             say("상태를 저장하지 못했어요");
           } else {
@@ -616,6 +674,8 @@ export function mountNow({
     serverDoneToday = Number(dayEntry?.done) || 0;
     applyServerState(res.data.state);
     persistLocal();
+    // Another device moved the day start: these counts belong to a different day.
+    if (today !== todayKst(nowFn())) return refreshFromServer();
     checkMissingRunningTask();
     render();
   }
@@ -910,7 +970,7 @@ export function mountNow({
       persistLocal();
     }
 
-    const moved = await tasks.setDueDate(task.id, tomorrow);
+    const moved = await tasks.setDueDate(task.id, realDate(tomorrow, task.time));
     if (!moved.ok) {
       if (connected()) {
         cancelEvent(evId);
@@ -1364,6 +1424,8 @@ export function mountNow({
   });
 
   function render() {
+    // The day start is stored per account, so read it before anything asks for today.
+    syncStorageKey();
     const now = nowFn();
     const today = todayKst(now);
     const nowHHMM = nowKstHHMM(now);
@@ -2333,10 +2395,13 @@ export function mountNow({
     render();
   });
 
+  onDayStart(getDayStart());
+  tasks.replan.refresh();
   render();
   if (connected()) refreshFromServer();
 
   return {
+    saveDayStart,
     showToday: render,
     refresh: refreshFromServer,
     startFiveMin,

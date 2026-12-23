@@ -1,21 +1,39 @@
-import { chain, rk } from "./tasks-model.js";
+import { chain, getDayStart, realDate, rk, timeKey } from "./tasks-model.js";
 import { todayTopTasks, addMinutesHHMM } from "./now-model.js";
 
 export const mm = (time) => {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw Error("time");
   return Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
 };
+// Minutes since 00:00 of the plan's date; hours before the day starts belong to its night.
+export const dayMinute = (time) => mm(time) + (mm(time) < getDayStart() ? 1440 : 0);
+export const defaultEnd = (now) => (now < 1440 ? 1440 : 1440 + getDayStart());
 export const hhmm = (m) => addMinutesHHMM("00:00", ((m % 1440) + 1440) % 1440);
 export const shift = (day, n) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
 export const days = (day, base) => (Date.parse(day) - Date.parse(base)) / 86400000;
 export const endLabel = (e) => {
   if (e === 1440) return "00:00";
   if (e < 1440 && e !== 120) return hhmm(e);
+  if (getDayStart() && e % 1440 >= 360 && e % 1440 <= 720)
+    return (e % 1440 < 720 ? "아침 " : "낮 ") + hhmm(e);
   return e % 1440 < 360 ? "새벽 " + hhmm(e).slice(1) : "내일 " + hhmm(e);
 };
-export const until = (time, now) => mm(time) + (mm(time) <= now ? 1440 : 0);
-export const options = (p) =>
-  [1320, 1440, p.now < 120 ? 120 : 1560].filter((e) => e === 1440 || free(p, e) > 30);
+export const until = (time, now) => {
+  let end = mm(time);
+  while (end <= now) end += 1440;
+  return end;
+};
+export function options(p) {
+  const last = 1440 + getDayStart();
+  if (p.now >= 1440) {
+    const later = [1560, 1680, last].filter((e) => e < last && free(p, e) > 30);
+    return [...later, last];
+  }
+  const ends = getDayStart()
+    ? [1320, 1440, ...(last > 1560 ? [1560] : []), last]
+    : [1320, 1440, p.now < 120 ? 120 : 1560];
+  return ends.filter((e) => e === 1440 || free(p, e) > 30);
+}
 export const candidates = ({ items, chk }, day) =>
   todayTopTasks(items, day)
     .filter((x) => !x.parentId && !chk.includes(x.id))
@@ -24,11 +42,11 @@ export const candidates = ({ items, chk }, day) =>
         (x) => !(x.dl && x.dl <= day),
         rk,
         (x) => !x.star,
-        (x) => x.time || "99",
+        (x) => timeKey(x.time) || "99",
         (x) => x.id,
       ),
     );
-export const late = (items, now) => items.filter((x) => x.time && mm(x.time) + (x.len ?? 50) <= now);
+export const late = (items, now) => items.filter((x) => x.time && dayMinute(x.time) + (x.len ?? 50) <= now);
 export function calendar(res, day) {
   const data = res?.data;
   if (!res?.ok || !data?.ok || data.degraded || !Array.isArray(data.events)) throw Error("schedule");
@@ -102,8 +120,8 @@ export function changes(p, ids) {
     const o = out.find((o) => o.x === x),
       before = values(x);
     const after = o
-      ? { due_date: shift(p.day, Number(o.s >= 1440)), due_time: hhmm(o.s), duration_min: o.d }
-      : { ...before, due_date: shift(p.day, 1) };
+      ? { due_date: shift(p.day, Math.floor(o.s / 1440)), due_time: hhmm(o.s), duration_min: o.d }
+      : { ...before, due_date: realDate(shift(p.day, 1), x.time) };
     return { id: x.id, before, after, send: !o, status: "pending" };
   });
 }

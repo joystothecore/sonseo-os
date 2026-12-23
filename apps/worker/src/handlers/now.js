@@ -5,7 +5,7 @@ export const POSTPONE_LIMIT = 3;
 const MAX_RANGE_DAYS = 370;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const STATE_KEYS = new Set(["plan", "wishes", "wants", "rewards", "timer"]);
+const STATE_KEYS = new Set(["plan", "wishes", "wants", "rewards", "timer", "day_start"]);
 
 export function defaultNowState() {
   return {
@@ -13,12 +13,16 @@ export function defaultNowState() {
     wishes: [],
     wants: [],
     rewards: {},
-    timer: null
+    timer: null,
+    day_start: 0
   };
 }
 
-function kstDateString(ms) {
-  return new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+// Minutes after midnight at which the owner's day begins. 00:00 keeps calendar days.
+const MAX_DAY_START = 720;
+
+function kstDateString(ms, dayStart = 0) {
+  return new Date(ms + 9 * 60 * 60 * 1000 - dayStart * 60 * 1000).toISOString().slice(0, 10);
 }
 
 function parseKstDateMs(value) {
@@ -59,7 +63,8 @@ export function parseNowStateJson(raw) {
       wishes: Array.isArray(parsed.wishes) ? parsed.wishes : base.wishes,
       wants: Array.isArray(parsed.wants) ? parsed.wants : base.wants,
       rewards: isPlainObject(parsed.rewards) ? parsed.rewards : base.rewards,
-      timer: parsed.timer === undefined ? base.timer : parsed.timer
+      timer: parsed.timer === undefined ? base.timer : parsed.timer,
+      day_start: isIntInRange(parsed.day_start, 0, MAX_DAY_START) ? parsed.day_start : base.day_start
     };
     return state;
   } catch {
@@ -67,7 +72,13 @@ export function parseNowStateJson(raw) {
   }
 }
 
+async function ownerToday(store, ownerId, nowMs) {
+  const current = await store.getNowState({ ownerId });
+  return kstDateString(nowMs, parseNowStateJson(current?.data_json ?? null).day_start);
+}
+
 function validateStateField(key, value) {
+  if (key === "day_start") return isIntInRange(value, 0, MAX_DAY_START);
   if (key === "plan") {
     if (!isPlainObject(value) || !hasOnlyKeys(value, new Set(["w", "r"]))) return false;
     return isIntInRange(value.w, 0, 180) && isIntInRange(value.r, 0, 60);
@@ -201,7 +212,12 @@ function unavailable(requestId) {
 
 export async function handleNowGet({ method, requestId, url, nowFn, store, ownerId }) {
   if (method !== "GET") return methodNotAllowed(requestId);
-  const today = kstDateString(nowFn());
+  let today;
+  try {
+    today = await ownerToday(store, ownerId, nowFn());
+  } catch {
+    return unavailable(requestId);
+  }
   const fromParam = url.searchParams.get("from");
   const toParam = url.searchParams.get("to");
   const fromDay = fromParam === null ? today : fromParam;
@@ -270,7 +286,8 @@ export async function handleNowStatePatch({ method, requestId, request, nowFn, s
       wishes: currentState.wishes,
       wants: currentState.wants,
       rewards: currentState.rewards,
-      timer: currentState.timer
+      timer: currentState.timer,
+      day_start: currentState.day_start
     };
     for (const key of changeKeys) {
       nextState[key] = cloneStateField(key, changes[key]);
@@ -320,7 +337,7 @@ export async function handleNowEventsPost({ method, requestId, request, nowFn, s
   }
   try {
     const nowMs = nowFn();
-    const today = kstDateString(nowMs);
+    const today = await ownerToday(store, ownerId, nowMs);
     const nowIso = new Date(nowMs).toISOString();
     const result = await store.recordNowEvent({
       ownerId,
@@ -359,7 +376,7 @@ export async function handleNowEventUndo({ method, requestId, match, nowFn, stor
   }
   try {
     const nowMs = nowFn();
-    const today = kstDateString(nowMs);
+    const today = await ownerToday(store, ownerId, nowMs);
     const nowIso = new Date(nowMs).toISOString();
     const result = await store.undoNowEvent({ ownerId, eventId, todayKst: today, nowIso });
     if (!result.ok) {

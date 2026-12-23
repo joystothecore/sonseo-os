@@ -542,6 +542,12 @@ dialog::backdrop {
   grid-column: 2;
   padding-bottom: 5px;
 }
+#night {
+  grid-column: 2;
+  padding-bottom: 8px;
+  font-size: 14px;
+  color: var(--mute);
+}
 .ch button {
   min-height: 38px;
   padding: 0 9px;

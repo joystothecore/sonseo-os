@@ -1,4 +1,4 @@
-import { chain, group, iso, md, off, rk } from "./tasks-model.js";
+import { chain, group, iso, md, off, ownDay, rk, timeKey } from "./tasks-model.js";
 import { stageOf } from "./pixel-plants.js";
 
 export const DEFAULT_REWARD = Object.freeze({ t: "자유 시간", m: 10 });
@@ -74,7 +74,7 @@ export function liveTasks(items) {
   return (Array.isArray(items) ? items : []).filter((x) => !x.arc);
 }
 
-export const runsToday = (x, today) => group(x, today) === 0 && (!x.d || x.d <= today);
+export const runsToday = (x, today) => group(x, today) === 0 && (!x.d || ownDay(x.d, x.time) <= today);
 
 export function todayTopTasks(items, today = todayKst()) {
   return liveTasks(items).filter((x) => runsToday(x, today));
@@ -82,14 +82,14 @@ export function todayTopTasks(items, today = todayKst()) {
 
 export function pickQueue(items, chk = [], nowHHMM = nowKstHHMM(), today = todayKst()) {
   const checked = new Set(Array.isArray(chk) ? chk : []);
-  const bucket = (x) => (!x.time ? 1 : x.time <= nowHHMM ? 0 : 2);
+  const bucket = (x) => (!x.time ? 1 : timeKey(x.time) <= timeKey(nowHHMM) ? 0 : 2);
   return liveTasks(items)
     .filter((x) => runsToday(x, today) && !checked.has(String(x.id)))
     .sort(
       chain(
         bucket,
-        (x) => (bucket(x) === 0 ? -Number(String(x.time).replace(":", "")) : 0),
-        (x) => (bucket(x) === 2 ? String(x.time) : ""),
+        (x) => (bucket(x) === 0 ? -Number(timeKey(x.time).replace(":", "")) : 0),
+        (x) => (bucket(x) === 2 ? timeKey(x.time) : ""),
         rk,
         (x) => !x.star,
         (x) => String(x.id),
@@ -145,7 +145,7 @@ export function pickCurrent({
   const step = remaining[0] || null;
   const doneSteps = Math.max(0, Number(stepsMap?.[task.id] || 0));
   const totalSteps = doneSteps + subs.length;
-  const later = Boolean(task.time && task.time > nowHHMM);
+  const later = Boolean(task.time && timeKey(task.time) > timeKey(nowHHMM));
   return {
     queue: q,
     pass: nextPass,

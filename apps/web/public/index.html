@@ -1,5 +1,5 @@
 <!doctype html>
-<html data-screen="40" lang="ko" data-theme="light">
+<html data-screen="41" lang="ko" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -789,6 +789,20 @@
                 <strong class="theme-tile-name">Purple Dark</strong>
                 <span class="micro-label">DARK MODE</span>
               </button>
+            </div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h3>하루 시작 시간</h3>
+            </div>
+            <div class="card" style="word-break: keep-all">
+              <p class="body-muted">이 시각 전까지는 '오늘'이에요. 새벽에도 남은 할 일이 그대로 보여요.</p>
+              <form id="dayStartForm" class="inline-form">
+                <input id="dayStartInput" class="select-input" type="time" max="12:00" value="00:00" required aria-label="하루 시작 시간" />
+                <button class="btn primary sm" type="submit">저장</button>
+              </form>
+              <p class="body-muted">00:00부터 12:00까지 고를 수 있어요. 시간표는 바뀌지 않아요.</p>
             </div>
           </section>
 

@@ -6,7 +6,7 @@ import { mountNow } from "./now-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "40";
+const SCREEN_VERSION = "41";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -4183,7 +4183,25 @@ nowCard = mountNow({
   connected: () => state.liveConnected,
   onNavigateChat: () => switchTab("chat", "right"),
   onNavigateToday: () => switchTab("today"),
-  onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title)
+  onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
+  onDayStart: (minutes) => { $("dayStartInput").value = formatHHMMFromMinutes(minutes); }
+});
+$("dayStartForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const button = e.submitter || e.target.querySelector("button");
+  const [h, m] = $("dayStartInput").value.split(":").map(Number);
+  button.disabled = true;
+  try {
+    const result = await nowCard.saveDayStart(h * 60 + m);
+    showToast({
+      saved: "하루 시작 시간을 저장했어요",
+      waiting: "이 기기에 적용했어요. 연결되면 저장할게요",
+      failed: "저장하지 못했어요. 다시 눌러 주세요",
+      unavailable: "지금은 저장할 수 없어요. 연결을 확인한 뒤 다시 눌러 주세요"
+    }[result]);
+  } finally {
+    button.disabled = false;
+  }
 });
 applyTheme("light");
 wireEvents();

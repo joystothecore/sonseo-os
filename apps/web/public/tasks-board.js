@@ -13,6 +13,8 @@ import {
   slots,
   dates,
   dead,
+  ownDay,
+  plannedDate,
 } from "./tasks-model.js";
 export const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -135,7 +137,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
 <dialog id="dlg"><form id="form"><div class="hd"><h2 id="dt">할 일 추가</h2><button type="button" id="x" aria-label="닫기">✕</button></div>
 <div class="tt"><input id="title" aria-label="제목" placeholder="할 일 제목" required  autocomplete="off"><button type="button" id="star" aria-label="별표"><svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5l-5.9 3.1 1.2-6.5L2.5 9.5l6.6-.9z"/></svg></button></div>
 <div class="f"><label for="date">날짜</label><input id="date" type="date"><div class="ch" id="dch"></div></div>
-<div class="f"><label for="time">시간</label><input id="time" type="time"><div class="ch" id="tch"></div></div>
+<div class="f"><label for="time">시간</label><input id="time" type="time"><div class="ch" id="tch"></div><small id="night" hidden></small></div>
 <div class="f"><label for="dead">마감일</label><input id="dead" type="date"></div>
 <div class="f"><span>우선순위</span><div class="ch" id="ranks"></div></div>
 <div id="children"></div><label class="ml" for="memo">메모</label><textarea id="memo" placeholder="메모 입력"></textarea>
@@ -780,11 +782,15 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   function chips() {
     const c = (k, v, t, on) =>
       `<button type="button" data-${k}="${v}" aria-pressed="${on}">${t}</button>`;
+    const time = $("time").value,
+      date = $("date").value || (time ? iso() : ""),
+      planned = plannedDate(original, date, time),
+      own = $("date").value && ownDay(planned, time);
+    $("night").hidden = planned === date;
+    $("night").textContent = planned === date ? "" : `${time}은 ${md(planned)} 날짜로 저장돼요`;
     $("dch").innerHTML =
       dates($("dead").value)
-        .map(([k, t]) =>
-          c("date", iso(k), t || md(iso(k)), $("date").value == iso(k)),
-        )
+        .map(([k, t]) => c("date", iso(k), t || md(iso(k)), own == iso(k)))
         .join("") + ($("date").value ? c("date", "", "지우기", false) : "");
     $("tch").innerHTML =
       slots(
@@ -937,7 +943,8 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       else x[k] = value;
     }
     if (!x.t.trim() || x.sub.some((s) => !s.t.trim())) return;
-    if (patch(old, x).due_date === iso()) x.d = iso();
+    x.d = plannedDate(old, x.d, x.time);
+    if (x.time && !x.d) x.d = patch(old, x).due_date || "";
     if (!old) {
       last = attempt(last, patch(null, x));
       x.key = last.key;

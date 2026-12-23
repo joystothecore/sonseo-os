@@ -112,7 +112,8 @@ for (const mode of ["d1", "memory"]) {
       wishes: [],
       wants: [],
       rewards: {},
-      timer: null
+      timer: null,
+      day_start: 0
     });
     assert.equal(r.data.bank_minutes, 0);
     assert.equal(r.data.postponed_today, 0);
@@ -404,3 +405,34 @@ test("10. backup verifyRestore accepts 18-table and legacy 16-table backups, rej
   base17.envelope_sha256 = sha256(base17);
   assert.throws(() => verifyRestore(JSON.stringify(base17)));
 });
+
+for (const mode of ["d1", "memory"]) {
+  test(`[${mode}] day start keeps events before it on the previous day`, async () => {
+    const clock = { ms: Date.parse("2026-12-23T17:00:00Z") }; // 2026-12-24 02:00 KST
+    const { req } = await createClient({ mode, clockRef: clock });
+    for (const day_start of [-1, 721, 1.5, "07:00", null]) {
+      const bad = await req("PATCH", "/api/now/state", { expected_version: 0, changes: { day_start } });
+      assert.equal(bad.status, 400);
+    }
+    const saved = await req("PATCH", "/api/now/state", { expected_version: 0, changes: { day_start: 420 } });
+    assert.equal(saved.data.state.day_start, 420);
+    const other = await req("PATCH", "/api/now/state", { expected_version: 1, changes: { plan: { w: 30, r: 10 } } });
+    assert.equal(other.data.state.day_start, 420);
+
+    const postpone = (n) =>
+      req("POST", "/api/now/events", { id: UUID(700 + n), kind: "postpone", task_id: "t", title: "t" });
+    for (const n of [1, 2, 3]) assert.equal((await postpone(n)).status, 201);
+    assert.equal((await postpone(4)).data.code, "POSTPONE_LIMIT");
+    const night = await req("GET", "/api/now");
+    assert.equal(night.data.today, "2026-12-23");
+    assert.equal(night.data.postponed_today, 3);
+
+    clock.ms = Date.parse("2026-12-23T21:59:00Z"); // 06:59
+    assert.equal((await req("GET", "/api/now")).data.today, "2026-12-23");
+    clock.ms = Date.parse("2026-12-23T22:00:00Z"); // 07:00
+    const morning = await req("GET", "/api/now");
+    assert.equal(morning.data.today, "2026-12-24");
+    assert.equal(morning.data.postponed_today, 0);
+    assert.equal((await postpone(5)).status, 201);
+  });
+}

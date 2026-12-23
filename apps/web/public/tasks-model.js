@@ -1,5 +1,25 @@
+// Minutes after midnight at which the owner's day begins (0 to 720). Until then it
+// is still "today", while every stored date and time stays the real one.
+let dayStart = 0;
+export const MAX_DAY_START = 720;
+export const getDayStart = () => dayStart;
+export function setDayStart(minutes) {
+  dayStart = Number.isInteger(minutes) && minutes >= 0 && minutes <= MAX_DAY_START ? minutes : 0;
+}
+const early = (time) =>
+  !!time && Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5)) < dayStart;
+const plus = (date, n) => new Date(Date.parse(date) + n * 86400000).toISOString().slice(0, 10);
+// The owner's day a real date and time belongs to, and the way back.
+export const ownDay = (date, time) => (date && early(time) ? plus(date, -1) : date);
+export const realDate = (date, time) => (date && early(time) ? plus(date, 1) : date);
+// Sorts 01:00 after 23:00 while both belong to the same day.
+export const timeKey = (time) =>
+  early(time) ? String(Number(time.slice(0, 2)) + 24) + time.slice(2) : time || "";
+// "Today" with an hour before the day starts means the coming night.
+export const plannedDate = (old, date, time, today = iso()) =>
+  date === today && (!old || old.d !== date || old.time !== time) ? realDate(date, time) : date;
 export function iso(n = 0, now = new Date()) {
-  return new Date(now.getTime() + 9 * 3600000 + n * 86400000)
+  return new Date(now.getTime() + 9 * 3600000 - dayStart * 60000 + n * 86400000)
     .toISOString()
     .slice(0, 10);
 }
@@ -12,7 +32,7 @@ export const at = (s) => {
     const d = at(s);
     return `${d.getMonth() + 1}/${d.getDate()} ${"일월화수목금토"[d.getDay()]}`;
   };
-export const day = (x) => x.d || x.dl;
+export const day = (x) => ownDay(x.d, x.time) || x.dl;
 export function group(x, today = iso()) {
   const d = day(x);
   return !d ? 2 : d < today ? 3 : d === today || x.dl === today ? 0 : 1;
@@ -33,13 +53,13 @@ export const byRank = chain(
     rk,
     (x) => !x.star,
     (x) => day(x) || "9",
-    (x) => x.time || "99",
+    (x) => timeKey(x.time) || "99",
   ),
   sorts = [
     byRank,
     chain(
       (x) => day(x) || "9",
-      (x) => x.time || "99",
+      (x) => timeKey(x.time) || "99",
       rk,
       (x) => !x.star,
     ),
@@ -107,7 +127,7 @@ export function patch(old, x, today = iso()) {
   ]) {
     if (old?.[key] !== x[key]) out[name] = x[key] || empty;
   }
-  if (x.time && !x.d && (out.due_time || out.due_date)) out.due_date = today;
+  if (x.time && !x.d && (out.due_time || out.due_date)) out.due_date = realDate(today, x.time);
   if ("notes" in out) out.notes_changed = true;
   return out;
 }
