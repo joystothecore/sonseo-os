@@ -517,12 +517,12 @@ export function rangeData(today, daysMap, todayStats) {
       }
     }
   }
-  // This month becomes a mountain once it is over; until then only its trees are counted.
-  const { treeCount } = hillData(today, daysMap, todayStats);
+  // This month's mountain rises with every tree and is finished when the month is over.
+  const { treeCount, len } = hillData(today, daysMap, todayStats);
   const hasMonth = (m) => m < currentMonth && monthsWithDone.has(m);
   let mountainCount = 0;
   for (let m = 1; m < currentMonth; m++) if (hasMonth(m)) mountainCount += 1;
-  return { year, currentMonth, hasMonth, mountainCount, treeCount };
+  return { year, currentMonth, hasMonth, mountainCount, treeCount, grown: treeCount / len };
 }
 
 const FIRST_STEPS = [

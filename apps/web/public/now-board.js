@@ -2826,13 +2826,13 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     } else {
       const info = rangeData(today, gardenDays, todayStats);
       const [s, W] = fit(120);
-      show(PX.range(W, info.hasMonth, info.currentMonth), s);
+      show(PX.range(W, info.hasMonth, info.currentMonth, info.grown), s);
       $o("gh").textContent = `${info.year}년 산맥`;
       $o("gp").textContent = gardenError
         ? "지난 기록을 불러오지 못했어요"
         : gardenLoading
           ? "지난 기록을 불러오는 중이에요"
-          : `지금까지 산 ${info.mountainCount}개. ${info.currentMonth}월은 나무 ${info.treeCount}그루를 심었고, 달이 끝나면 산이 돼요`;
+          : [info.mountainCount ? `지금까지 산 ${info.mountainCount}개.` : "", `${info.currentMonth}월 산은 ${info.treeCount ? `나무 ${info.treeCount}그루만큼 자랐어요` : "아직 자라기 전이에요"}`].filter(Boolean).join(" ");
       for (let i = 0; i < 12; i++) {
         lab(String(i + 1), (W / 12.6) * (i + 0.8) * s, sc.clientHeight - 15 * s);
       }
