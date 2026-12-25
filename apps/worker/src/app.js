@@ -493,13 +493,13 @@ export function createWorkerApp(deps = {}) {
 
       // S2-M4-03/04: GET /api/proactive/candidates
       if (pathname === "/proactive/candidates" || pathname === "/api/proactive/candidates") {
-        return await handleProactiveCandidates({ method, requestId, url, store, ownerId });
+        return await handleProactiveCandidates({ method, requestId, url, nowFn, store, ownerId });
       }
 
       // S2-M4-03/04 & Feature B: POST /api/proactive/candidates/:id/review (inline edit + approve -> 1-time approval card)
       const pcndReviewMatch = pathname.match(/^\/(?:api\/)?proactive\/candidates\/([^/]+)\/review$/);
       if (pcndReviewMatch) {
-        return await handleCandidateAction({ method, requestId, pcndReviewMatch, request, nowFn, store, ownerId, core });
+        return await handleCandidateAction({ method, requestId, pcndReviewMatch, request, nowFn, store, ownerId, core, safeAudit });
       }
 
       // =========================================================================

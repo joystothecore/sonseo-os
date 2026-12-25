@@ -493,6 +493,14 @@ export function createCoreEngine({
     }
 
     const appr = resolved.approval;
+    // An approved card only means the write was allowed, so keep how the write itself ended.
+    const recordExecution = async (ok, code) => {
+      try {
+        await approvals.recordApprovalExecution?.({ approvalId, ownerId, execution: { ok, code, at: nowIso } });
+      } catch {
+        // The write is already done. Without a record the result reads as unknown.
+      }
+    };
     let execRes = null;
     if (appr.action_type === "calendar_create" && calendarTasks?.addApprovedEvent) {
       execRes = await calendarTasks.addApprovedEvent({
@@ -523,6 +531,7 @@ export function createCoreEngine({
         approvalId: appr.id
       });
     } else {
+      await recordExecution(false, "WORKSPACE_WRITE_UNAVAILABLE");
       return {
         ok: false,
         status: 500,
@@ -533,6 +542,7 @@ export function createCoreEngine({
       };
     }
 
+    await recordExecution(Boolean(execRes?.ok), String(execRes?.code || "EXECUTION_FAILED"));
     return {
       ok: Boolean(execRes?.ok),
       status: execRes?.ok ? 200 : 400,
@@ -541,6 +551,20 @@ export function createCoreEngine({
       executed: Boolean(execRes?.ok),
       result: execRes
     };
+  }
+
+  // Writes again under the same idempotency key, so Google can recognise an earlier write.
+  async function retryCard({ ownerId, approval }) {
+    const currentMs = now();
+    const reopened = await approvals.reopenApproval({
+      approvalId: approval.id,
+      ownerId,
+      status: approval.status,
+      resolvedAt: approval.resolved_at,
+      expiresAtIso: new Date(currentMs + APPROVAL_TTL_MS).toISOString()
+    });
+    if (!reopened) return { ok: false, status: 409, code: "APPROVAL_CHANGED", executed: false, result: null };
+    return approveCard({ ownerId, approvalId: approval.id });
   }
 
   async function rejectCard({ ownerId, approvalId }) {
@@ -1693,6 +1717,7 @@ export function createCoreEngine({
     createApprovalCard,
     listApprovalCards,
     approveCard,
+    retryCard,
     rejectCard,
     scheduleNotification,
     listNotifications,

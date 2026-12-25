@@ -392,6 +392,25 @@ export function createInMemoryOperationalStore() {
       return { ok: true, status: 200, code: nextStatus === "approved" ? "APPROVAL_APPROVED" : "APPROVAL_REJECTED", approval: structuredClone(item) };
     },
 
+    async recordApprovalExecution({ approvalId, ownerId, execution }) {
+      const item = approvals.get(approvalId);
+      if (item?.owner_id === ownerId) item.payload.execution = structuredClone(execution);
+    },
+
+    async reopenApproval({ approvalId, ownerId, status, resolvedAt, expiresAtIso }) {
+      const item = approvals.get(approvalId);
+      if (item?.owner_id !== ownerId || item.status !== status || item.resolved_at !== resolvedAt) return false;
+      delete item.payload.execution;
+      Object.assign(item, { status: "pending", expires_at: expiresAtIso, resolved_at: null });
+      return true;
+    },
+
+    async listCandidateApprovals({ ownerId }) {
+      return [...(this._proactiveCandidates || new Map()).values()]
+        .filter((c) => c.owner_id === ownerId && approvals.has(c.approved_approval_id))
+        .map((c) => structuredClone(approvals.get(c.approved_approval_id)));
+    },
+
     async createNotification({ ownerId, channel = "telegram", title, body, scheduledAtIso, idempotencyKey, nowIso }) {
       const existingId = notificationByIdem.get(idempotencyKey);
       if (existingId && notifications.has(existingId)) {
@@ -1805,6 +1824,35 @@ export function createD1OperationalStore(db) {
         code: nextStatus === "approved" ? "APPROVAL_APPROVED" : "APPROVAL_REJECTED",
         approval: mapApprovalRow({ ...existing, status: nextStatus, resolved_at: nowIso })
       };
+    },
+
+    async recordApprovalExecution({ approvalId, ownerId, execution }) {
+      await db
+        .prepare("UPDATE approvals SET payload_json = json_set(payload_json, '$.execution', json(?)) WHERE id = ? AND owner_id = ?")
+        .bind(JSON.stringify(execution), approvalId, ownerId)
+        .run();
+    },
+
+    async reopenApproval({ approvalId, ownerId, status, resolvedAt, expiresAtIso }) {
+      const res = await db
+        .prepare(
+          `UPDATE approvals SET status = 'pending', expires_at = ?, resolved_at = NULL, payload_json = json_remove(payload_json, '$.execution')
+           WHERE id = ? AND owner_id = ? AND status = ? AND resolved_at IS ?`
+        )
+        .bind(expiresAtIso, approvalId, ownerId, status, resolvedAt)
+        .run();
+      return Number(res?.meta?.changes ?? 0) === 1;
+    },
+
+    async listCandidateApprovals({ ownerId }) {
+      const res = await db
+        .prepare(
+          `SELECT a.* FROM proactive_candidates c JOIN approvals a ON a.id = c.approved_approval_id AND a.owner_id = c.owner_id
+           WHERE c.owner_id = ? ORDER BY c.created_at DESC LIMIT 100`
+        )
+        .bind(ownerId)
+        .all();
+      return (res?.results || []).map(mapApprovalRow);
     },
 
     async createNotification({ ownerId, channel = "telegram", title, body, scheduledAtIso, idempotencyKey, nowIso }) {

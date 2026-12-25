@@ -3,20 +3,48 @@ import { hasFormulaInjection, hasSecretContent } from "@sonseo/google-bridge";
 import { jsonResponse, readSafeJsonBody } from "../security.js";
 import { HHMM_REGEX, DATE_KST_REGEX } from "../request-helpers.js";
 
-export async function handleProactiveCandidates({ method, requestId, url, store, ownerId }) {
+const SETTLE_MS = 60_000;
+const TASK_REPLAY_MS = 23 * 60 * 60 * 1000;
+
+// Whether an approved candidate really reached Google Tasks or Calendar.
+// `can_retry` is true only while a second write cannot make a duplicate: nothing was
+// written, or Google can still recognise the first write (tasks: 24 hours, events: always).
+export function registrationOf(approval, nowMs) {
+  if (!approval) return { state: "unknown", reason: null, can_retry: false };
+  const { status, action_type, expires_at, resolved_at, payload } = approval;
+  if (status === "pending" && Date.parse(expires_at) > nowMs) return { state: "waiting", reason: null, can_retry: false };
+  if (status !== "approved") {
+    return { state: "none", reason: status === "rejected" ? "cancelled" : "expired", can_retry: true };
+  }
+  const execution = payload?.execution;
+  if (execution?.ok) return { state: "done", reason: null, can_retry: false };
+  if (execution && !/UNCERTAIN|EXECUTION_FAILED/.test(execution.code)) {
+    return { state: "none", reason: "failed", can_retry: true };
+  }
+  const age = nowMs - Date.parse(resolved_at);
+  return {
+    state: "unknown",
+    reason: null,
+    can_retry: age >= SETTLE_MS && (action_type === "calendar_create" || age < TASK_REPLAY_MS)
+  };
+}
+
+export async function handleProactiveCandidates({ method, requestId, url, nowFn, store, ownerId }) {
   if (method !== "GET") {
     return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
   }
   const statusFilter = url.searchParams.get("status") || null;
   const rawCandidates = await store.listProactiveCandidates({ ownerId, reviewStatus: statusFilter });
+  const approvals = new Map((await store.listCandidateApprovals({ ownerId })).map((a) => [a.id, a]));
   const candidates = rawCandidates.map((c) => ({
     ...c,
+    registration: c.review_status === "approved" ? registrationOf(approvals.get(c.approved_approval_id), nowFn()) : null,
     date_needs_confirmation: Boolean(String(c.source_ref_id || "").includes("#confirm_date"))
   }));
   return jsonResponse({ ok: true, candidates, request_id: requestId }, { status: 200, requestId });
 }
 
-export async function handleCandidateAction({ method, requestId, pcndReviewMatch, request, nowFn, store, ownerId, core }) {
+export async function handleCandidateAction({ method, requestId, pcndReviewMatch, request, nowFn, store, ownerId, core, safeAudit }) {
   if (method !== "POST") {
     return jsonResponse({ ok: false, code: "METHOD_NOT_ALLOWED", request_id: requestId }, { status: 405, requestId });
   }
@@ -28,7 +56,7 @@ export async function handleCandidateAction({ method, requestId, pcndReviewMatch
     return jsonResponse({ ok: false, code: parsed.code, request_id: requestId }, { status: parsed.status, requestId });
   }
   const decision = String(parsed.data.decision || "").trim();
-  if (!["approve", "reject"].includes(decision)) {
+  if (!["approve", "reject", "retry"].includes(decision)) {
     return jsonResponse({ ok: false, code: "INVALID_REVIEW_DECISION", request_id: requestId }, { status: 400, requestId });
   }
   const nowMs = nowFn();
@@ -37,6 +65,21 @@ export async function handleCandidateAction({ method, requestId, pcndReviewMatch
   const target = await store.getProactiveCandidate({ candidateId: pcndReviewMatch[1], ownerId });
   if (!target) {
     return jsonResponse({ ok: false, code: "PROACTIVE_CANDIDATE_NOT_FOUND", request_id: requestId }, { status: 404, requestId });
+  }
+  if (decision === "retry") {
+    const approval = (await store.listCandidateApprovals({ ownerId })).find((a) => a.id === target.approved_approval_id);
+    if (target.review_status !== "approved" || !registrationOf(approval, nowMs).can_retry) {
+      return jsonResponse({ ok: false, code: "REGISTRATION_RETRY_UNAVAILABLE", request_id: requestId }, { status: 409, requestId });
+    }
+    const res = await core.retryCard({ ownerId, approval });
+    await safeAudit(store, {
+      layer: "WORKER_API",
+      requestId,
+      action: "APPROVAL_RETRY",
+      decision: res.ok ? "ALLOW" : "DENY",
+      code: res.code
+    });
+    return jsonResponse({ ...res, request_id: requestId }, { status: res.status, requestId });
   }
   if (target.review_status !== "pending") {
     return jsonResponse({ ok: false, code: "PROACTIVE_CANDIDATE_ALREADY_REVIEWED", request_id: requestId }, { status: 409, requestId });

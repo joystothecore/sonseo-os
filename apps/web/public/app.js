@@ -6,7 +6,7 @@ import { mountNow } from "./now-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "46";
+const SCREEN_VERSION = "47";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -3889,37 +3889,68 @@ function renderS2InboxCandidates() {
       if (c.review_status === "approved" && c.approved_approval_id) {
         const execRow = document.createElement("div");
         execRow.className = "btn-row";
-        if (pendingApprovalIds.has(c.approved_approval_id)) {
-          const finalBtn = document.createElement("button");
-          finalBtn.type = "button";
-          finalBtn.className = "btn secondary sm";
-          finalBtn.textContent = "🚀 승인 카드 확정 → 실제 일정·할 일에 등록";
-          finalBtn.addEventListener("click", async () => {
-            finalBtn.disabled = true;
-            const execRes = await apiFetch(`/api/approvals/${encodeURIComponent(c.approved_approval_id)}/approve`, {
-              method: "POST"
-            });
-            if (execRes.ok && execRes.data?.ok) {
-              showToast("✅ 실제 일정·할 일에 안전하게 등록되었습니다!");
-              await syncWithBackend();
-              await loadS2InboxCandidates();
-            } else {
-              showToast(`등록 실패 (${execRes.data?.code || execRes.status})`);
-              finalBtn.disabled = false;
-            }
+        execRow.style.flexWrap = "wrap";
+        // An older Worker sends no registration, and a missing card alone proves nothing.
+        const reg = c.registration || {
+          state: pendingApprovalIds.has(c.approved_approval_id) ? "waiting" : "unknown"
+        };
+        const addTag = (text, ok = false) => {
+          const tag = document.createElement("span");
+          tag.className = ok ? "pill ok" : "pill warn";
+          tag.textContent = text;
+          execRow.appendChild(tag);
+        };
+        const addButton = (text, path, body) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn secondary sm";
+          btn.textContent = text;
+          btn.addEventListener("click", () => {
+            btn.disabled = true;
+            registerS2InboxCandidate(path, body);
           });
-          execRow.appendChild(finalBtn);
+          execRow.appendChild(btn);
+        };
+        if (reg.state === "waiting") {
+          addButton(
+            "🚀 승인 카드 확정 → 실제 일정·할 일에 등록",
+            `/api/approvals/${encodeURIComponent(c.approved_approval_id)}/approve`
+          );
+        } else if (reg.state === "done") {
+          addTag("✅ 일정·할 일 최종 등록 완료", true);
         } else {
-          const doneTag = document.createElement("span");
-          doneTag.className = "pill ok";
-          doneTag.textContent = "✅ 일정·할 일 최종 등록 완료";
-          execRow.appendChild(doneTag);
+          const none = reg.state === "none";
+          const why = { expired: "10분이 지남", cancelled: "취소함", failed: "저장 실패" }[reg.reason];
+          addTag(none ? `⚠️ 등록 안 됨${why ? ` · ${why}` : ""}` : "⚠️ 등록 확인 필요 · 할 일과 캘린더를 봐 주세요");
+          if (reg.can_retry) {
+            addButton(
+              none ? "↻ 다시 등록하기" : "↻ 없으면 등록하기",
+              `/api/proactive/candidates/${encodeURIComponent(c.id)}/review`,
+              { decision: "retry" }
+            );
+          }
         }
         card.appendChild(execRow);
       }
     }
 
     listEl.appendChild(card);
+  }
+}
+
+async function registerS2InboxCandidate(path, body) {
+  let res = null;
+  try {
+    res = await apiFetch(path, { method: "POST", timeoutMs: 20000, ...(body && { body: JSON.stringify(body) }) });
+  } catch {
+    // The answer was lost, so the list below shows what the server knows.
+  }
+  const ok = Boolean(res?.ok && res.data?.ok);
+  showToast(ok ? "✅ 실제 일정·할 일에 안전하게 등록되었습니다!" : "등록을 확인하지 못했어요. 검토함의 표시를 봐 주세요.");
+  try {
+    if (ok) await syncWithBackend();
+  } finally {
+    await loadS2InboxCandidates();
   }
 }
 
