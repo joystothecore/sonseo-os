@@ -24,11 +24,27 @@ test("one swipe-protected task board and the existing chat entry", () => {
 });
 
 test("restart and memory open from another tab and lead back to it", () => {
-  assert.match(app, /TAB_PARENT = \{ recovery: "today", memory: "status" \}/);
+  assert.match(app, /TAB_PARENT = \{ chat: "today", recovery: "today", memory: "status", share: "status", notify: "status" \}/);
   assert.match(html, /id="tab-recovery"[^>]*>\s*<button class="back-link" data-go-tab="today"/);
   assert.match(html, /id="tab-memory"[^>]*>\s*<button class="back-link" data-go-tab="status"/);
-  assert.match(html, /class="card link-row" data-go-tab="memory"/);
+  assert.match(html, /id="tab-share"[^>]*>\s*<button class="back-link" data-go-tab="memory"/);
+  assert.match(html, /id="tab-notify"[^>]*>\s*<button class="back-link" data-go-tab="status"/);
   assert.match(source("now-board.js"), /id="again"[^>]*>자꾸 막힌다면 <b>다시 시작하기/);
+});
+
+test("every button that opens a screen or a window has one to open", () => {
+  const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]));
+  for (const [, tab] of html.matchAll(/data-(?:go-)?tab="([^"]+)"/g)) assert.ok(ids.has(`tab-${tab}`), tab);
+  for (const [, id] of html.matchAll(/data-(?:open|close)-modal="([^"]+)"/g)) assert.ok(ids.has(id), id);
+  // A missing element stops the whole app at the start, unless the code allows for it.
+  for (const [, id] of app.matchAll(/\$\("([^"]+)"\)\.(?!\?)/g)) assert.ok(ids.has(id), id);
+});
+
+test("the chat has no microphone and no AI switch, and says which model costs money", () => {
+  const chat = html.split('<section id="tab-chat"')[1].split("</section>")[0];
+  assert.doesNotMatch(chat, /mic|음성|toggleAiChat/i);
+  assert.match(chat, /Gemini 2\.5 Flash \(유료\)/);
+  assert.match(html, /id="chatSettingsModal"[\s\S]*?id="toggleAiLifeMemories"[\s\S]*?id="chatAiCost"/);
 });
 
 test("the calendar, inbox and memos live in their own tabs", () => {

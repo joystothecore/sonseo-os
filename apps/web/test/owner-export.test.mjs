@@ -52,7 +52,7 @@ test("offline, HTTP errors, timeout and malformed exports never create a file or
     assert.equal(result.blobs, 0);
     assert.equal(result.downloads, 0);
     assert.equal(result.alerts.length, 1);
-    assert.match(result.alerts[0], /실패/);
+    assert.match(result.alerts[0], /받지 못했어요/);
   }
 });
 
@@ -62,7 +62,7 @@ test("verified D1 export downloads once with a 30 second request timeout", async
   assert.equal(result.timeout, 30000);
   assert.equal(result.downloads, 1);
   assert.equal(result.alerts.length, 1);
-  assert.doesNotMatch(result.alerts[0], /실패/);
+  assert.doesNotMatch(result.alerts[0], /받지 못했어요/);
 
   const data18 = { ...data, now_state: [], now_events: [] };
   const file18 = {
@@ -76,7 +76,7 @@ test("verified D1 export downloads once with a 30 second request timeout", async
   file18.envelope_sha256 = digest(file18);
   const res18 = await run(true, { ok: true, data: file18 });
   assert.equal(res18.downloads, 1);
-  assert.doesNotMatch(res18.alerts[0], /실패/);
+  assert.doesNotMatch(res18.alerts[0], /받지 못했어요/);
 
   const data17 = { ...data, now_state: [] };
   const file17 = {
@@ -90,5 +90,5 @@ test("verified D1 export downloads once with a 30 second request timeout", async
   file17.envelope_sha256 = digest(file17);
   const res17 = await run(true, { ok: true, data: file17 });
   assert.equal(res17.downloads, 0);
-  assert.match(res17.alerts[0], /실패/);
+  assert.match(res17.alerts[0], /받지 못했어요/);
 });

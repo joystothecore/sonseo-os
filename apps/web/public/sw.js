@@ -47,7 +47,6 @@ const STATIC_TYPES = new Map([
   ["/assets/icons/dial-off.svg", "image/svg+xml"],
   ["/assets/icons/px-today.svg", "image/svg+xml"],
   ["/assets/icons/px-chat.svg", "image/svg+xml"],
-  ["/assets/icons/px-mic.svg", "image/svg+xml"],
   ["/assets/icons/cake.svg", "image/svg+xml"],
   ["/assets/icons/can.svg", "image/svg+xml"],
   ["/assets/icons/cat.svg", "image/svg+xml"],

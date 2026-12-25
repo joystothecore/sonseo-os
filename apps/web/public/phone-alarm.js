@@ -206,7 +206,7 @@ export function mountPhoneAlarm({ phone = globalThis.SonseoPhone, overlay, line,
           ? "폰에서 꺼짐"
           : "켜기 전";
   }
-  if (entry) entry.querySelector("button").onclick = () => show("set");
+  if (entry) entry.onclick = () => show("set");
 
   let asking = false;
   line.querySelector("button").onclick = () => {

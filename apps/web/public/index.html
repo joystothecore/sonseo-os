@@ -105,27 +105,18 @@
 
         <!-- 대화 -->
         <section id="tab-chat" class="tab-panel" aria-label="대화">
-          <div class="chat-ai-bar" id="chatAiBar">
-            <div class="chat-ai-bar-top">
-              <label class="chat-ai-toggle">
-                <input id="toggleAiChat" type="checkbox" checked />
-                <span>✨ AI 대화</span>
-              </label>
-              <select id="chatAiModelSelect" class="select-input chat-ai-select" aria-label="기본 AI 모델 선택">
-                <option value="openai_api">GPT-4o-mini (기본)</option>
-                <option value="gemini_paid_api">Gemini 2.5 Flash (유료)</option>
-              </select>
-              <span id="chatAiStatusPill" class="pill">확인 중...</span>
-            </div>
-            <div class="chat-ai-bar-sub">
-              <label class="chat-ai-mem-opt">
-                <input id="toggleAiLifeMemories" type="checkbox" checked />
-                <span>🧠 6개 생활 기억 참고 (비밀번호·계좌·카드·API키 자동 차단)</span>
-              </label>
-              <span class="slot-meta">"지피티야 ..." / "제미나이야 ..."로 바로 호출 · 명령어는 항상 ₩0</span>
-            </div>
+          <div class="chat-top">
+            <select id="chatAiModelSelect" aria-label="AI 모델">
+              <option value="openai_api">GPT-4o-mini</option>
+              <option value="gemini_paid_api">Gemini 2.5 Flash (유료)</option>
+            </select>
+            <button id="btnChatSettings" class="text-btn" type="button">설정</button>
           </div>
-          <div id="chatMessages" class="chat-messages"></div>
+          <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+          <form id="chatForm" class="chat-composer" autocomplete="off">
+            <input id="chatInput" type="text" placeholder="예: 내일 오후 3시 치과 예약" aria-label="메시지" enterkeyhint="send" />
+            <button class="cat-btn" type="submit" aria-label="보내기"><img src="/assets/icons/cat.svg" width="48" height="52" alt="" /></button>
+          </form>
         </section>
 
         <!-- 캘린더 -->
@@ -144,33 +135,33 @@
           <article class="card">
             <div class="card-head">
               <div class="micro-label">STEP 1 · 막힘 맥락 이해 (비강압)</div>
-              <label class="chat-ai-toggle" style="font-size:11.5px;">
+              <label class="check">
                 <input id="toggleRecoveryAi" type="checkbox" checked />
-                <span>✨ 클라우드 AI (끄면 ₩0 폴백)</span>
+                <span>클라우드 AI (끄면 ₩0 폴백)</span>
               </label>
             </div>
             <h2 id="recoveryTitle" class="section-title-lg">지금 어떤 부분이 막히고 있나요?</h2>
             <p id="recoveryCheckpoint" class="body-muted">완벽하게 해내지 않아도 괜찮아요. 지금 상태를 고르거나 한 줄로 알려주면, 승인된 기억과 목표를 바탕으로 함께 정리해 드릴게요.</p>
 
-            <div id="recoveryStallChips" class="stall-chip-row" role="group" aria-label="막힘 상황 선택">
-              <button class="stall-chip active" data-stall="lost_purpose" type="button">🧭 목적 상실</button>
-              <button class="stall-chip" data-stall="confidence_drop" type="button">🌧 실패·자신감 저하</button>
-              <button class="stall-chip" data-stall="overwhelmed" type="button">🌫 막막함</button>
-              <button class="stall-chip" data-stall="execution_barrier" type="button">🧱 실행 장벽</button>
-              <button class="stall-chip" data-stall="low_energy" type="button">🪫 에너지 부족</button>
-              <button class="stall-chip" data-stall="other" type="button">💬 기타</button>
+            <div id="recoveryStallChips" class="stall-chip-row two" role="group" aria-label="막힘 상황 선택">
+              <button class="stall-chip active" data-stall="lost_purpose" data-icon="lost_purpose" type="button">목적 상실</button>
+              <button class="stall-chip" data-stall="confidence_drop" data-icon="confidence_drop" type="button">실패·자신감 저하</button>
+              <button class="stall-chip" data-stall="overwhelmed" data-icon="overwhelmed" type="button">막막함</button>
+              <button class="stall-chip" data-stall="execution_barrier" data-icon="execution_barrier" type="button">실행 장벽</button>
+              <button class="stall-chip" data-stall="low_energy" data-icon="low_energy" type="button">에너지 부족</button>
+              <button class="stall-chip" data-stall="other" data-icon="talk" type="button">기타</button>
             </div>
 
-            <div id="recoveryEnergyChips" class="stall-chip-row" role="group" aria-label="현재 컨디션">
-              <button class="stall-chip sm active" data-rec-energy="normal" type="button">컨디션: 보통</button>
-              <button class="stall-chip sm" data-rec-energy="low" type="button">저에너지</button>
-              <button class="stall-chip sm" data-rec-energy="recovery" type="button">회복 우선</button>
+            <div id="recoveryEnergyChips" class="stall-chip-row three" role="group" aria-label="현재 컨디션">
+              <button class="stall-chip active" data-rec-energy="normal" type="button">컨디션: 보통</button>
+              <button class="stall-chip" data-rec-energy="low" type="button">저에너지</button>
+              <button class="stall-chip" data-rec-energy="recovery" type="button">회복 우선</button>
             </div>
 
             <textarea id="recoveryDialogueInput" rows="2" placeholder="(선택) 지금 떠오르는 생각이나 막힌 지점을 편하게 적어주세요..."></textarea>
-            <div class="btn-row">
+            <div class="stack">
               <button id="btnRunRecoveryDialogue" class="btn primary" type="button">기억 바탕 회복 안내 받기</button>
-              <button id="btnRunRecoveryFallback" class="btn outline sm" type="button">🛡 ₩0 AI 없이 바로 보기</button>
+              <button id="btnRunRecoveryFallback" class="btn" data-icon="shield" type="button">₩0 AI 없이 바로 보기</button>
             </div>
           </article>
 
@@ -186,23 +177,23 @@
           <article id="recoveryChoiceCard" class="card hidden">
             <div class="micro-label">STEP 3 · 다음 단계 직접 선택 (강요 없음 · 타이머 생략 가능)</div>
             <p class="body-muted" style="margin:0;">지금 가장 부담 없는 선택 하나만 골라보세요.</p>
-            <div id="recoveryActionGrid" class="stall-chip-row">
-              <button class="stall-chip" data-rec-action="tiny_step" type="button">🌱 아주 작은 첫 행동</button>
-              <button class="stall-chip" data-rec-action="reduce_scope" type="button">✂️ 범위 축소</button>
-              <button class="stall-chip" data-rec-action="rest" type="button">🛌 오늘은 휴식 선택</button>
-              <button class="stall-chip" data-rec-action="reschedule_candidate" type="button">📅 일정 조정 후보</button>
-              <button class="stall-chip" data-rec-action="save_checkpoint" type="button">📌 중단 지점 저장</button>
+            <div id="recoveryActionGrid" class="stall-chip-row two">
+              <button class="stall-chip" data-rec-action="tiny_step" type="button">아주 작은 첫 행동</button>
+              <button class="stall-chip" data-rec-action="reduce_scope" type="button">범위 축소</button>
+              <button class="stall-chip" data-rec-action="rest" type="button">오늘은 휴식 선택</button>
+              <button class="stall-chip" data-rec-action="reschedule_candidate" type="button">일정 조정 후보</button>
+              <button class="stall-chip" data-rec-action="save_checkpoint" type="button">중단 지점 저장</button>
             </div>
-            <input id="recoveryActionNote" type="text" maxlength="200" placeholder="(선택) 선택한 행동이나 중단 지점을 짧게 메모할 수 있어요" />
+            <input id="recoveryActionNote" type="text" maxlength="200" placeholder="(선택) 고른 행동이나 멈춘 곳 메모" />
             <p id="recoveryChosenStatus" class="body-muted" style="margin:0;"></p>
 
             <div class="micro-label" style="margin-top:6px;">STEP 4 · 선택 피드백 (완전 선택 사항)</div>
-            <div class="btn-row" style="flex-wrap:wrap;">
-              <button class="btn outline sm" data-rec-fb="helpful" type="button">👍 도움이 됨</button>
-              <button class="btn outline sm" data-rec-fb="not_helpful" type="button">👎 안 됨</button>
-              <button class="btn outline sm" data-rec-fb="later" type="button">⏭ 나중에</button>
-              <button id="btnSaveRecoveryCandidate" class="btn secondary sm" type="button">+ 대처법을 기억 후보(pending)로 남기기</button>
+            <div class="btn-row">
+              <button class="btn outline sm" data-rec-fb="helpful" type="button">도움이 됨</button>
+              <button class="btn outline sm" data-rec-fb="not_helpful" type="button">안 됨</button>
+              <button class="btn outline sm" data-rec-fb="later" type="button">나중에</button>
             </div>
+            <button id="btnSaveRecoveryCandidate" class="btn" type="button">+ 대처법을 기억 후보로 남기기</button>
             <p id="recoveryFeedbackStatus" class="body-muted" style="margin:0;"></p>
           </article>
 
@@ -212,15 +203,13 @@
             <p id="recoveryReward" class="body-muted"></p>
           </article>
 
-          <article class="card">
-            <button id="btnStartNowFive" class="btn primary full-width" type="button">지금 할 일 5분만 하기</button>
-          </article>
+          <button id="btnStartNowFive" class="btn primary full-width" type="button">지금 할 일 5분만 하기</button>
 
           <article class="card">
             <div class="card-head">
               <div>
                 <div class="micro-label">RECOVERY SESSIONS · 기억 기반 재시작 이력</div>
-                <h3 style="margin:3px 0 0;font-size:14px;">최근 재시작 대화 및 선택 기록</h3>
+                <h3>최근 재시작 대화 및 선택 기록</h3>
               </div>
               <span id="recoverySessionsCount" class="pill">0건</span>
             </div>
@@ -231,333 +220,141 @@
             <div class="card-head">
               <div>
                 <div class="micro-label">TIMER HISTORY · 선택형 타이머 히스토리</div>
-                <h3 style="margin:3px 0 0;font-size:14px;">마이크로타이머 사용 히스토리</h3>
+                <h3>마이크로타이머 사용 히스토리</h3>
               </div>
               <span id="timerHistoryCount" class="pill">0회</span>
             </div>
-            <div id="timerStatsRow" class="timer-stats-row">
-              <div class="timer-stat-box">
-                <span class="micro-label">완료율</span>
-                <strong id="timerStatRate">0%</strong>
-              </div>
-              <div class="timer-stat-box">
-                <span class="micro-label">완료 / 미완료</span>
-                <strong id="timerStatSplit">0 / 0</strong>
-              </div>
-              <div class="timer-stat-box">
-                <span class="micro-label">주요 중단 이유</span>
-                <strong id="timerStatTopReason">-</strong>
-              </div>
-            </div>
+            <div class="kv sub"><small>완료율</small><b id="timerStatRate">0%</b></div>
+            <div class="kv"><small>완료 / 미완료</small><b id="timerStatSplit">0 / 0</b></div>
+            <div class="kv"><small>주요 중단 이유</small><b id="timerStatTopReason">-</b></div>
             <div id="timerHistoryList" class="stack-list"></div>
           </article>
         </section>
 
         <!-- 기억 (상태의 "내 기억"에서 들어옴) -->
-        <section id="tab-memory" class="tab-panel" aria-label="기억">
+        <section id="tab-memory" class="tab-panel" aria-label="내 기억">
           <button class="back-link" data-go-tab="status" type="button">상태로</button>
-          <h2 class="tab-title">내 기억</h2>
-          <form id="memorySearchForm" class="search-bar-form">
-            <span class="search-glyph" aria-hidden="true">🔍</span>
-            <input id="memorySearchInput" type="search" placeholder="확정 기억 키워드 검색 (결과를 팝업으로 열기 · ₩0)" autocomplete="off" />
-            <button class="btn primary sm" type="submit">검색</button>
+          <form id="memorySearchForm" class="field-row">
+            <input id="memorySearchInput" type="search" placeholder="기억 검색" aria-label="기억 검색" autocomplete="off" />
+            <button class="btn primary" type="submit">검색</button>
           </form>
-
           <div class="card">
-            <div class="s2-core-box">
-              <div class="card-head">
-                <span class="micro-label">목표 점검</span>
-              </div>
-              <div class="btn-row" style="flex-wrap:wrap;">
-                <input id="s2GoalCheckInput" type="text" maxlength="200" placeholder="지금 하고 있는 일이나 새로 떠오른 관심사를 적어보세요" />
-                <button id="btnS2GoalCheck" class="btn outline sm" type="button">점검</button>
-                <button id="btnS2GoalSaveIdea" class="btn secondary sm" type="button">아이디어 보관</button>
-              </div>
-              <p id="s2GoalCheckResult" class="body-muted" style="margin:0;"></p>
+            <div class="card-head">
+              <h3>내 기억 <span id="memoryTotalCount">0건</span></h3>
+              <button id="btnOpenMemoryAdd" class="btn" type="button">+ 기억 추가</button>
+            </div>
+            <div id="memoryCategoryGrid" class="rows"></div>
+          </div>
+          <div class="card rows">
+            <button class="row" id="btnPurposeViews" type="button"><span>나의 방향, 목표와 동기</span><small id="purposeCount">0건</small></button>
+            <button class="row" data-open-modal="candidateModal" type="button"><span>승인 대기 후보</span><small id="candidateCount">0건</small></button>
+            <button class="row" data-open-modal="goalCheckModal" type="button"><span>목표 점검, 아이디어 보관</span></button>
+            <button class="row" data-go-tab="share" type="button"><span>AI 앱에 맥락 공유</span></button>
+          </div>
+        </section>
+
+        <!-- AI 앱에 맥락 공유 ("내 기억"에서 들어옴) -->
+        <section id="tab-share" class="tab-panel" aria-label="AI 앱에 맥락 공유">
+          <button class="back-link" data-go-tab="memory" type="button">기억으로</button>
+          <h2 class="tab-title">AI 앱에 맥락 공유</h2>
+          <div class="card">
+            <h3>1. 함께 보낼 기억 고르기</h3>
+            <p class="body-muted">비밀번호, 계좌번호, 카드번호, API 키와 승인하지 않았거나 철회한 기억은 항상 자동으로 빠져요.</p>
+            <div id="m5CategoryChecks" class="check-grid">
+              <label class="check"><input type="checkbox" data-m5-cat="project_dev" checked /> 프로젝트·개발</label>
+              <label class="check"><input type="checkbox" data-m5-cat="profile_preference" checked /> 성향·취향</label>
+              <label class="check"><input type="checkbox" data-m5-cat="work_study_goal" checked /> 업무·학습·목표</label>
+              <label class="check"><input type="checkbox" data-m5-cat="health_medication" checked /> 건강·정신건강·약</label>
+              <label class="check"><input type="checkbox" data-m5-cat="family_relationship" checked /> 가족·인간관계</label>
+              <label class="check"><input type="checkbox" data-m5-cat="finance" checked /> 재정 (일반)</label>
             </div>
           </div>
-
-          <section class="section-block">
-            <div class="section-head">
-              <h3>목적별 기억 교차 보기 (10개 · 단일 정본)</h3>
-              <span id="memoryPurposeConflictBadge" class="pill ok">중복 저장 0건</span>
+          <div class="card">
+            <h3>2. 내 정보 요약 만들기</h3>
+            <p class="body-muted">고른 종류의 승인한 기억과 진행 중인 목표를 최신 요약으로 정리해요.</p>
+            <button id="btnM5GenerateProfile" class="btn" type="button">요약 만들기</button>
+            <div id="m5ProfileSummary" class="m5-preview-box hidden"></div>
+          </div>
+          <div class="card">
+            <h3>3. 확인하고 복사하기</h3>
+            <label class="field">
+              보낼 앱
+              <select id="m5TargetApp">
+                <option value="chatgpt_app">ChatGPT</option>
+                <option value="gemini_app">Gemini</option>
+              </select>
+            </label>
+            <label class="field">
+              이어갈 작업 주제
+              <input id="m5TaskTitle" type="text" placeholder="예: 레포트 목차 잡기" maxlength="140" />
+            </label>
+            <label class="check"><input id="m5IncludeGoals" type="checkbox" checked /> 진행 중인 목표 포함</label>
+            <label class="check"><input id="m5IncludeMemories" type="checkbox" checked /> 고른 종류의 기억 포함</label>
+            <button id="btnM5PreviewPkg" class="btn" type="button">미리보기</button>
+            <button id="btnM5ApproveCopy" class="btn primary" type="button">승인하고 복사</button>
+            <pre id="m5PackagePreview" class="m5-preview-box hidden"></pre>
+            <div class="sub">
+              <div class="kv"><b>보낸 기록</b><small id="m5PkgHistoryCount">0건</small></div>
+              <div id="m5PkgHistoryList" class="stack-list"></div>
             </div>
-            <p class="body-muted" style="margin:0;">목표·동기, 성취·극복, 신체·정신건강 현황, 재정 현황, 재시작 기록 등을 원본 기억·목표·메모에서 복사 없이 바로 꺼내 봅니다.</p>
-            <div id="memoryPurposeGrid" class="purpose-view-grid" role="tablist" aria-label="목적별 기억 보기"></div>
-            <article id="memoryPurposeDetailCard" class="card">
-              <div class="card-head">
-                <h3 id="memoryPurposeTitle">🧭 나의 방향 · 목표와 동기</h3>
-                <span id="memoryPurposeSourcePill" class="pill">D1 goals + MEMORIES</span>
-              </div>
-              <p id="memoryPurposeDesc" class="body-muted" style="margin:0;"></p>
-              <div id="memoryPurposeItems" class="stack-list"></div>
-              <details id="memoryPurposeInferredBox" class="optional-timer-details hidden" style="margin-top:6px;">
-                <summary id="memoryPurposeInferredSummary">⚠️ 미확정 추정 항목 (승인 전 개인화·재시작 미사용)</summary>
-                <div id="memoryPurposeInferredList" class="stack-list" style="margin-top:8px;"></div>
-              </details>
-            </article>
-          </section>
-
-          <section class="section-block">
-            <div class="section-head">
-              <h3>카테고리별 확정 기억 (전체 기억 관리)</h3>
-              <div class="mem-card-actions">
-                <span id="memoryTotalCount" class="pill ok">총 0건 · 아이콘 눌러 열람</span>
-                <button id="btnOpenMemoryAdd" class="btn primary sm" type="button">+ 기억 추가</button>
-              </div>
-            </div>
-            <p class="body-muted" style="margin:0;">원하는 카테고리 아이콘을 누르면 세부 기억 목록이 팝업으로 열리고 바로 수정·철회할 수 있습니다. (비밀번호·계좌번호·카드번호·API키만 영구 차단)</p>
-            <div id="memoryCategoryGrid" class="mem-cat-icon-grid" role="list" aria-label="기억 카테고리 아이콘 목록"></div>
-          </section>
-
-          <section class="section-block">
-            <div class="section-head">
-              <h3>승인 대기 후보 (수정 후 반영 가능)</h3>
-              <span id="candidateCount" class="micro-label accent-rose-text">PENDING: 0</span>
-            </div>
-            <p class="body-muted" style="margin:0;">내용이나 카테고리가 틀렸으면 바로 고친 뒤 [승인 반영]을 누르세요.</p>
-            <div id="candidateList" class="stack-list"></div>
-          </section>
-
-          <!-- M5: Official AI App Context Sharing Test Scenario Panel -->
-          <section class="section-block">
-            <div class="section-head">
-              <h3>M5 · 공식 AI 앱 맥락 공유</h3>
-              <span class="pill">카테고리 선택 · 보안정보 자동 차단</span>
-            </div>
-
-            <article class="card m5-card">
-              <div class="micro-label accent-rose-text">포함할 기억 카테고리 선택 (AI에게 카테고리별로 구분 전달)</div>
-              <p class="body-muted">비밀번호·계좌번호·카드번호·API키·미승인·철회 기억은 항상 자동 차단됩니다. 아래에서 전달할 생활·업무 카테고리를 고르세요.</p>
-              <div id="m5CategoryChecks" class="m5-cat-grid">
-                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="project_dev" checked /> 프로젝트·개발</label>
-                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="profile_preference" checked /> 성향·취향</label>
-                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="work_study_goal" checked /> 업무·학습·목표</label>
-                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="health_medication" checked /> 건강·정신건강·약</label>
-                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="family_relationship" checked /> 가족·인간관계</label>
-                <label class="m5-cat-chip"><input type="checkbox" data-m5-cat="finance" checked /> 재정 (일반)</label>
-              </div>
-            </article>
-
-            <article class="card m5-card">
-              <div class="micro-label accent-rose-text">STEP 1 · M5-01 SHARED PROFILE</div>
-              <p class="body-muted">선택한 카테고리의 승인 기억과 활성 목표로 최신 Shared Profile을 카테고리별로 정리해 생성합니다.</p>
-              <button id="btnM5GenerateProfile" class="btn secondary sm" type="button">Shared Profile 생성·갱신</button>
-              <div id="m5ProfileSummary" class="m5-preview-box hidden"></div>
-            </article>
-
-            <article class="card m5-card">
-              <div class="micro-label accent-rose-text">STEP 2 · M5-02~04 CONTEXT PACKAGE 승인 &amp; 복사</div>
-              <div class="m5-form-grid">
-                <label class="m5-field">
-                  <span class="micro-label">대상 공식 앱</span>
-                  <select id="m5TargetApp" class="select-input">
-                    <option value="chatgpt_app">ChatGPT 공식 앱 (M5-03)</option>
-                    <option value="gemini_app">Gemini 공식 앱 (M5-04)</option>
-                  </select>
-                </label>
-                <label class="m5-field">
-                  <span class="micro-label">이어갈 작업 주제</span>
-                  <input id="m5TaskTitle" type="text" value="M5 공식 AI 앱 맥락 공유 시나리오 테스트" maxlength="140" />
-                </label>
-              </div>
-              <div class="m5-check-row">
-                <label><input id="m5IncludeGoals" type="checkbox" checked /> 활성 목표 포함</label>
-                <label><input id="m5IncludeMemories" type="checkbox" checked /> 선택한 카테고리 기억 포함</label>
-              </div>
-              <div class="btn-row">
-                <button id="btnM5PreviewPkg" class="btn outline" type="button">포함/제외 미리보기</button>
-                <button id="btnM5ApproveCopy" class="btn primary" type="button">승인 &amp; 클립보드 복사</button>
-              </div>
-              <pre id="m5PackagePreview" class="m5-preview-box hidden"></pre>
-              <div class="now-subblock" style="margin-top:4px;">
-                <div class="card-head">
-                  <span class="micro-label">최근 승인·전송 이력 (D1 영구 기록)</span>
-                  <span id="m5PkgHistoryCount" class="pill">0건</span>
-                </div>
-                <div id="m5PkgHistoryList" class="stack-list"></div>
-              </div>
-            </article>
-
-            <article class="card m5-card">
-              <div class="micro-label">STEP 3 · 공식 앱 테스트 시나리오 체크리스트</div>
-              <div class="m5-checklist">
-                <label><input type="checkbox" /> 1. 오늘 탭에서 <strong>M5 테스트 일정</strong> 확인 (또는 승인 카드로 추가)</label>
-                <label><input type="checkbox" /> 2. Step 1에서 <strong>Shared Profile</strong> 생성 후 민감 기억 제외 확인</label>
-                <label><input type="checkbox" /> 3. Step 2에서 <strong>ChatGPT / Gemini 공식 앱</strong>용 Context Package 승인·복사 후 앱에 붙여넣기</label>
-                <label><input type="checkbox" /> 4. 앱에서 받은 작업 요약 2~3줄을 아래 Step 4에 붙여넣어 <strong>기억 후보(pending)</strong>로 환류</label>
-              </div>
-            </article>
-
-            <article class="card m5-card">
-              <div class="micro-label accent-rose-text">STEP 4 · M5-05 작업 결과 기억 후보 환류</div>
-              <p class="body-muted">공식 앱 자체 메모리 직접 수정/자동 동기화는 미지원입니다. 작업 결과는 검토 대기 후보(<code>pending</code>)로만 안전하게 저장됩니다.</p>
-              <form id="m5FeedbackForm" class="config-form" style="margin-top:0">
-                <textarea id="m5FeedbackText" rows="2" placeholder="ChatGPT 또는 Gemini 공식 앱에서 정리한 작업 결과를 붙여넣으세요..."></textarea>
-                <button class="btn primary" type="submit">기억 후보(pending)로 환류</button>
-              </form>
-            </article>
-          </section>
+          </div>
+          <form id="m5FeedbackForm" class="card">
+            <h3>4. 받은 결과 돌려 넣기</h3>
+            <p class="body-muted">AI 앱의 기억은 직접 고칠 수 없어요. 작업 결과는 '승인 대기 후보'로만 저장돼요.</p>
+            <textarea id="m5FeedbackText" rows="2" placeholder="AI 앱이 정리한 작업 결과" aria-label="AI 앱이 정리한 작업 결과"></textarea>
+            <button class="btn primary" type="submit">승인 대기 후보로 저장</button>
+          </form>
         </section>
 
         <!-- TAB 5: 상태 -->
         <section id="tab-status" class="tab-panel" aria-label="상태">
           <h2 class="tab-title">상태</h2>
-          <button class="card link-row" data-go-tab="memory" type="button">내 기억</button>
+          <div id="statusGrid" class="card rows"></div>
+          <div class="card rows">
+            <button class="row" data-open-modal="dayStartModal" type="button"><span>하루 시작 시간</span><small id="dayStartValue">00:00</small></button>
+            <button class="row" data-go-tab="memory" type="button"><span>내 기억</span></button>
+            <button class="row" id="btnWishes" type="button"><span>잊지 말아야 할 본질</span></button>
+            <button class="row" id="alarmSection" type="button" hidden><span>할 일 알림</span><small></small></button>
+            <button class="row" data-go-tab="notify" type="button"><span>알림, 방해 금지</span></button>
+            <button class="row" data-open-modal="telegramModal" type="button"><span>텔레그램 알림</span><small id="tgNotifValue"></small></button>
+            <button class="row" data-open-modal="backupModal" type="button"><span>백업</span></button>
+            <button class="row" data-open-modal="connectModal" type="button"><span>로컬 개발, 수동 연결</span></button>
+          </div>
+        </section>
 
-          <section id="alarmSection" class="section-block" hidden>
-            <div class="section-head">
-              <h3>할 일 알림</h3>
+        <!-- 알림, 방해 금지 (상태에서 들어옴) -->
+        <section id="tab-notify" class="tab-panel" aria-label="알림, 방해 금지">
+          <button class="back-link" data-go-tab="status" type="button">상태로</button>
+          <h2 class="tab-title">알림, 방해 금지</h2>
+          <form id="notifyPrefs" class="card">
+            <div class="check-grid">
+              <label class="field">아침 시작<input id="s2PrefMorning" type="time" value="06:30" /></label>
+              <label class="field">저녁 마무리<input id="s2PrefEvening" type="time" value="21:30" /></label>
+              <label class="field">방해 금지 시작<input id="s2PrefDndStart" type="time" value="22:30" /></label>
+              <label class="field">방해 금지 끝<input id="s2PrefDndEnd" type="time" value="06:30" /></label>
             </div>
-            <button class="card alarm-row" type="button">할 일 시간에 알리기 <small></small></button>
-          </section>
-
-          <section class="section-block">
-            <div class="section-head">
-              <h3>하루 시작 시간</h3>
+            <button class="btn primary" type="submit">저장</button>
+          </form>
+          <div class="card">
+            <div class="card-head">
+              <h3>알림 상태</h3>
+              <button id="btnS2RefreshDelivery" class="btn outline" type="button">다시 확인</button>
             </div>
-            <div class="card" style="word-break: keep-all">
-              <p class="body-muted">이 시각 전까지는 '오늘'이에요. 새벽에도 남은 할 일이 그대로 보여요.</p>
-              <form id="dayStartForm" class="inline-form">
-                <input id="dayStartInput" class="select-input" type="time" max="12:00" value="00:00" required aria-label="하루 시작 시간" />
-                <button class="btn primary sm" type="submit">저장</button>
-              </form>
-              <p class="body-muted">00:00부터 12:00까지 고를 수 있어요. 시간표는 바뀌지 않아요.</p>
+            <div class="kv"><small>다음 예정</small><b id="s2DelivNextTime">확인 중...</b></div>
+            <div class="kv"><small>마지막 발송</small><b id="s2DelivLastSent">확인 중...</b></div>
+            <div class="kv"><small>최근에 건너뜀</small><b id="s2DelivLastSkipped">확인 중...</b></div>
+          </div>
+          <div class="card">
+            <h3>오늘만 바꾸기</h3>
+            <div class="check-grid">
+              <button id="btnS2SnoozeMorningSlot" class="btn outline" type="button">아침 30분 연기</button>
+              <button id="btnS2DismissMorningSlot" class="btn outline" type="button">아침 알림 끄기</button>
+              <button id="btnS2SnoozeEveningSlot" class="btn outline" type="button">저녁 30분 연기</button>
+              <button id="btnS2DismissEveningSlot" class="btn outline" type="button">저녁 알림 끄기</button>
             </div>
-          </section>
-
-          <details id="notifyPrefs" class="card dev-config-details">
-            <summary class="micro-label">알림, 방해 금지</summary>
-            <div class="s2-metrics-grid s2-prefs-grid">
-              <label class="s2-metric-tile">
-                <span class="micro-label">아침 알림</span>
-                <input id="s2PrefMorning" type="time" value="06:30" />
-              </label>
-              <label class="s2-metric-tile">
-                <span class="micro-label">저녁 알림</span>
-                <input id="s2PrefEvening" type="time" value="21:30" />
-              </label>
-              <label class="s2-metric-tile">
-                <span class="micro-label">방해 금지 시작</span>
-                <input id="s2PrefDndStart" type="time" value="22:30" />
-              </label>
-              <label class="s2-metric-tile">
-                <span class="micro-label">방해 금지 끝</span>
-                <input id="s2PrefDndEnd" type="time" value="06:30" />
-              </label>
-            </div>
-            <div class="btn-row" style="flex-wrap:wrap;">
-              <button id="btnS2SavePrefs" class="btn primary sm" type="button">저장</button>
-              <span id="s2PrefStatus" class="body-muted" style="margin:0;">비필수 안내 일 최대 2회</span>
-            </div>
-
-            <div class="s2-core-box" id="s2DeliveryStatusBox">
-              <div class="card-head">
-                <span class="micro-label">알림 보낸 기록</span>
-                <button id="btnS2RefreshDelivery" class="btn outline sm" type="button">↻ 상태 확인</button>
-              </div>
-              <div class="s2-metrics-grid">
-                <div class="s2-metric-tile">
-                  <span class="micro-label">⏰ 다음 예정 시각</span>
-                  <strong id="s2DelivNextTime">확인 중...</strong>
-                </div>
-                <div class="s2-metric-tile">
-                  <span class="micro-label">📨 마지막 발송 결과·시각</span>
-                  <strong id="s2DelivLastSent">아직 발송 기록이 없어요</strong>
-                </div>
-                <div class="s2-metric-tile">
-                  <span class="micro-label">⏭ 최근에 건너뛴 이유</span>
-                  <strong id="s2DelivLastSkipped">건너뛴 기록 없음</strong>
-                </div>
-              </div>
-              <div class="btn-row" style="flex-wrap:wrap;">
-                <button id="btnS2SnoozeMorningSlot" class="btn outline sm" type="button">⏸ 오늘 아침 알림 30분 연기</button>
-                <button id="btnS2DismissMorningSlot" class="btn outline sm" type="button">🔕 오늘 아침 알림 해제</button>
-                <button id="btnS2SnoozeEveningSlot" class="btn outline sm" type="button">⏸ 오늘 저녁 알림 30분 연기</button>
-                <button id="btnS2DismissEveningSlot" class="btn outline sm" type="button">🔕 오늘 저녁 알림 해제</button>
-              </div>
-              <div id="s2DelivRecentList" class="stack-list"></div>
-            </div>
-          </details>
-
-          <section class="section-block">
-            <div class="section-head">
-              <h3>보안 · 비용 가드레일</h3>
-            </div>
-            <div class="card guardrail-card">
-              <div id="statusGrid" class="guardrail-list"></div>
-              <p class="wx-note"><a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo.com</a></p>
-            </div>
-          </section>
-
-          <section class="section-block">
-            <div class="section-head">
-              <h3>텔레그램 실시간 알림 · 일일 브리핑 (M4-04)</h3>
-              <span id="tgNotifBadge" class="pill">확인 중</span>
-            </div>
-            <div class="card">
-              <p class="body-muted">Cloudflare Cron(5분 주기)이 D1 예약 알림과 매일 아침 08:00 일일 브리핑을 본인 텔레그램으로 자동 발송합니다. (₩0)</p>
-              <div class="btn-row">
-                <button id="btnTgTestNotif" class="btn primary sm" type="button">텔레그램 테스트 알림</button>
-                <button id="btnTgBriefingNotif" class="btn secondary sm" type="button">오늘 브리핑 즉시 발송</button>
-              </div>
-              <p id="tgNotifStatusMsg" class="body-muted hidden"></p>
-
-              <form id="scheduleNotifForm" class="inline-form" style="margin-top:4px;">
-                <input id="notifTitleInput" type="text" placeholder="텔레그램 예약 알림 제목 (예: 30분 전 준비)" maxlength="100" />
-                <select id="notifDelaySelect" class="select-input" style="width:96px;flex-shrink:0;">
-                  <option value="5">5분 뒤</option>
-                  <option value="15">15분 뒤</option>
-                  <option value="30">30분 뒤</option>
-                </select>
-                <button class="btn outline sm" type="submit">예약</button>
-              </form>
-
-              <div class="now-subblock" style="margin-top:4px;">
-                <div class="card-head">
-                  <span class="micro-label">예약된 텔레그램 알림 (연기·해제 제어)</span>
-                  <span id="notifCount" class="pill">0건</span>
-                </div>
-                <div id="notifList" class="stack-list"></div>
-              </div>
-            </div>
-          </section>
-
-          <section class="section-block">
-            <div class="section-head">
-              <h3>운영 백업 · 무결성 (M6-04)</h3>
-            </div>
-            <div class="card">
-              <p class="body-muted">D1에 저장된 내 대화·메모·목표·재시작·타이머·공유 프로필·맥락 패키지·알림·하루 계획과 회고·능동형 지원 기록을 JSON으로 저장합니다. Google Tasks, 캘린더, 기억 시트는 포함되지 않습니다. 개인 내용이 담긴 파일이므로 안전하게 보관하세요.</p>
-              <button id="btnDownloadBackup" class="btn secondary sm" type="button">D1 운영 백업 JSON 다운로드</button>
-            </div>
-          </section>
-
-          <details class="card dev-config-details">
-            <summary class="micro-label">로컬 개발 / 수동 연결 설정 (운영 시 자동)</summary>
-            <form id="backendConfigForm" class="config-form">
-              <label>
-                Worker API 주소
-                <input id="apiBaseInput" type="url" value="http://127.0.0.1:8787" />
-              </label>
-              <label>
-                개발용 JWT (메모리 전용 · 저장 안 함)
-                <input id="devJwtInput" type="password" placeholder="선택 입력 (Cloudflare Access 운영 시 자동)" />
-              </label>
-              <button class="btn primary" type="submit">연결 확인 및 동기화</button>
-            </form>
-          </details>
+          </div>
         </section>
       </main>
-
-      <!-- Fixed Chat Input Bar (Visible on Chat tab) -->
-      <form id="chatForm" class="chat-composer hidden" autocomplete="off">
-        <input id="chatInput" type="text" placeholder="메시지 입력 또는 일정 말하기..." />
-        <button id="btnVoice" class="mic-btn" type="button" title="음성 입력 (Web Speech API)" aria-label="음성 입력">
-          <img src="/assets/icons/px-mic.svg" width="18" height="18" alt="" class="px-icon" />
-        </button>
-        <button class="btn primary send-btn" type="submit">전송</button>
-      </form>
 
       <!-- Bottom 5-Tab Navigation (Mobile / Tablet, mirrors Figma Comp / BottomNav) -->
       <nav class="bottom-nav" aria-label="주요 메뉴">
@@ -593,10 +390,7 @@
         </div>
         <div id="dockChatPreview" class="dock-chat-list"></div>
         <form id="dockChatForm" class="dock-composer" autocomplete="off">
-          <input id="dockChatInput" type="text" placeholder="메시지 입력 또는 말하기..." />
-          <button id="dockBtnVoice" class="icon-btn" type="button" aria-label="음성 입력">
-            <img src="/assets/icons/px-mic.svg" width="16" height="16" alt="" class="px-icon" />
-          </button>
+          <input id="dockChatInput" type="text" placeholder="예: 내일 오후 3시 치과 예약" aria-label="메시지" />
           <button class="btn primary sm" type="submit">전송</button>
         </form>
       </div>
@@ -694,81 +488,160 @@
     </div>
   </dialog>
 
-  <!-- Modal: Google Task Edit -->
-
-  <!-- Modal: Memory Category Detail Popup -->
-  <dialog id="memoryCategoryModal" class="modal modal-wide">
-    <div class="modal-card mem-modal-card">
+  <dialog id="dayStartModal" class="modal" aria-labelledby="dayStartModalTitle">
+    <div class="modal-card">
       <div class="modal-head">
-        <div class="mem-modal-title-wrap">
-          <span id="memoryCatModalIcon" class="mem-modal-icon" aria-hidden="true">🗂️</span>
-          <div>
-            <h3 id="memoryCatModalTitle">카테고리 기억</h3>
-            <p id="memoryCatModalSub" class="modal-sub"></p>
-          </div>
-        </div>
-        <div class="mem-modal-head-right">
-          <span id="memoryCatModalCount" class="pill ok">0건</span>
-          <button id="btnCatModalAddMemory" class="btn primary sm" type="button">+ 추가</button>
-          <button class="icon-btn" data-close-modal="memoryCategoryModal" type="button" aria-label="닫기">✕</button>
-        </div>
+        <h3 id="dayStartModalTitle">하루 시작 시간</h3>
+        <button class="icon-btn" data-close-modal="dayStartModal" type="button" aria-label="닫기">✕</button>
       </div>
-      <div class="search-bar-form">
-        <span class="search-glyph" aria-hidden="true">🔍</span>
-        <input id="memoryCatModalFilter" type="search" placeholder="이 팝업 안에서 키워드 필터..." autocomplete="off" />
-      </div>
-      <div id="memoryCatModalList" class="mem-modal-list stack-list"></div>
+      <p class="body-muted">이 시각 전까지는 '오늘'이에요. 새벽에도 남은 할 일이 그대로 보여요.</p>
+      <form id="dayStartForm" class="field-row">
+        <input id="dayStartInput" type="time" max="12:00" value="00:00" required aria-label="하루 시작 시간" />
+        <button class="btn primary" type="submit">저장</button>
+      </form>
+      <p class="body-muted">00:00부터 12:00까지 고를 수 있어요. 시간표는 바뀌지 않아요.</p>
     </div>
   </dialog>
 
-  <!-- Modal: Memory Add (Direct Owner Entry) -->
-  <dialog id="memoryAddModal" class="modal">
+  <dialog id="telegramModal" class="modal" aria-labelledby="telegramModalTitle">
     <div class="modal-card">
       <div class="modal-head">
-        <h3>기억 직접 추가</h3>
-        <button class="icon-btn" data-close-modal="memoryAddModal" type="button" aria-label="닫기">✕</button>
+        <h3 id="telegramModalTitle">텔레그램 알림</h3>
+        <button class="icon-btn" data-close-modal="telegramModal" type="button" aria-label="닫기">✕</button>
       </div>
-      <p class="modal-sub">원하는 카테고리에 기억을 바로 등록할 수 있습니다. (비밀번호·계좌번호·카드번호·API키는 자동 차단)</p>
-      <form id="memoryAddForm" class="stack-list">
-        <label class="m5-field">
-          <span class="micro-label">카테고리</span>
-          <select id="memoryAddCategory" class="select-input">
-            <option value="project_dev">💻 프로젝트 · 개발</option>
-            <option value="profile_preference">✨ 성향 · 취향</option>
-            <option value="work_study_goal">🎯 업무 · 학습 · 목표</option>
-            <option value="health_medication">💊 건강 · 정신건강 · 복용약</option>
-            <option value="family_relationship">🤝 가족 · 인간관계</option>
-            <option value="finance">💰 재정 (일반)</option>
+      <p id="tgNotifBadge" class="state-dot">확인 중</p>
+      <p class="body-muted">예약한 알림과 매일 아침 08:00 브리핑을 내 텔레그램으로 보내요. 비용은 없어요.</p>
+      <button id="btnTgTestNotif" class="btn primary" type="button">텔레그램 테스트 알림</button>
+      <button id="btnTgBriefingNotif" class="btn" type="button">오늘 브리핑 즉시 발송</button>
+      <p id="tgNotifStatusMsg" class="body-muted hidden" role="status"></p>
+      <form id="scheduleNotifForm" class="sub">
+        <input id="notifTitleInput" type="text" placeholder="예약 알림 제목 (예: 30분 전 준비)" aria-label="예약 알림 제목" maxlength="100" />
+        <div class="field-row">
+          <select id="notifDelaySelect" aria-label="언제 보낼까요">
+            <option value="5">5분 뒤</option>
+            <option value="15">15분 뒤</option>
+            <option value="30">30분 뒤</option>
           </select>
-        </label>
-        <label class="m5-field">
-          <span class="micro-label">기억 내용</span>
-          <textarea id="memoryAddValue" rows="4" maxlength="1000" placeholder="예: 아침 식후 처방약 1정 복용 중 / 월 생활비 예산 80만원" required></textarea>
-        </label>
-        <label class="m5-cat-chip">
-          <input id="memoryAddAutoApprove" type="checkbox" checked />
-          바로 확정 기억에 반영 (해제 시 승인 대기 후보로 등록)
-        </label>
-        <div class="btn-row">
-          <button id="btnSubmitMemoryAdd" class="btn primary" type="submit">기억 저장</button>
-          <button class="btn outline" data-close-modal="memoryAddModal" type="button">취소</button>
+          <button class="btn primary" type="submit">예약</button>
         </div>
+      </form>
+      <div class="sub">
+        <b>예약된 텔레그램 알림</b>
+        <small id="notifCount">0건</small>
+        <div id="notifList" class="stack-list"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="backupModal" class="modal" aria-labelledby="backupModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="backupModalTitle">백업</h3>
+        <button class="icon-btn" data-close-modal="backupModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p class="body-muted">앱에 저장된 대화, 메모, 목표, 재시작, 타이머, 공유 요약과 기록, 알림, 하루 계획과 회고를 JSON 파일로 받아요. Google Tasks, 캘린더, 기억 시트는 들어 있지 않아요. 개인 내용이 담긴 파일이니 안전하게 보관하세요.</p>
+      <button id="btnDownloadBackup" class="btn" type="button">백업 파일 내려받기</button>
+    </div>
+  </dialog>
+
+  <dialog id="connectModal" class="modal" aria-labelledby="connectModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="connectModalTitle">로컬 개발, 수동 연결</h3>
+        <button class="icon-btn" data-close-modal="connectModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <form id="backendConfigForm" class="stack">
+        <label class="field">Worker API 주소<input id="apiBaseInput" type="url" value="http://127.0.0.1:8787" /></label>
+        <label class="field">개발용 JWT (저장 안 함)<input id="devJwtInput" type="password" placeholder="선택 입력" autocomplete="off" /></label>
+        <button class="btn primary" type="submit">연결 확인 및 동기화</button>
       </form>
     </div>
   </dialog>
 
-  <!-- Modal: Memory Edit -->
-  <dialog id="memoryEditModal" class="modal">
+  <dialog id="chatSettingsModal" class="modal" aria-labelledby="chatSettingsModalTitle">
     <div class="modal-card">
       <div class="modal-head">
-        <h3>확정 기억 수정</h3>
-        <button class="icon-btn" data-close-modal="memoryEditModal" type="button" aria-label="닫기">✕</button>
+        <h3 id="chatSettingsModalTitle">대화 설정</h3>
+        <button class="icon-btn" data-close-modal="chatSettingsModal" type="button" aria-label="닫기">✕</button>
       </div>
-      <p id="memoryEditMeta" class="modal-sub"></p>
-      <form id="memoryEditForm" class="stack-list">
-        <label class="m5-field">
-          <span class="micro-label">카테고리</span>
-          <select id="memoryEditCategory" class="select-input">
+      <label class="check"><input id="toggleAiLifeMemories" type="checkbox" checked /> <span>내 기억 참고하기<small>비밀번호, 계좌, 카드 번호는 자동으로 막아요</small></span></label>
+      <div class="kv sub"><span>이번 달 AI 비용</span><b id="chatAiCost">확인 중...</b></div>
+      <p id="chatAiState" class="body-muted"></p>
+    </div>
+  </dialog>
+
+  <dialog id="purposeModal" class="modal" aria-labelledby="purposeModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="purposeModalTitle">모아보기</h3>
+        <button class="icon-btn" data-close-modal="purposeModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <select id="purposeSelect" aria-label="모아 볼 것"></select>
+      <p id="memoryPurposeDesc" class="body-muted"></p>
+      <p id="purposeConflicts" class="state-dot hidden"></p>
+      <div id="memoryPurposeItems" class="stack-list"></div>
+      <div id="memoryPurposeInferredBox" class="sub hidden">
+        <b id="memoryPurposeInferredSummary"></b>
+        <div id="memoryPurposeInferredList" class="stack-list"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="candidateModal" class="modal" aria-labelledby="candidateModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="candidateModalTitle">승인 대기 후보</h3>
+        <button class="icon-btn" data-close-modal="candidateModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p class="body-muted">내용이나 카테고리가 틀렸으면 고친 뒤 승인하세요.</p>
+      <div id="candidateList" class="stack-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="goalCheckModal" class="modal" aria-labelledby="goalCheckModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="goalCheckModalTitle">목표 점검, 아이디어</h3>
+        <button class="icon-btn" data-close-modal="goalCheckModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p class="body-muted">목표는 자동으로 바뀌지 않아요.</p>
+      <input id="s2GoalCheckInput" type="text" maxlength="200" placeholder="지금 하는 일이나 새로 떠오른 관심사" aria-label="지금 하는 일이나 새로 떠오른 관심사" />
+      <div class="btn-row">
+        <button id="btnS2GoalCheck" class="btn outline" type="button">점검</button>
+        <button id="btnS2GoalSaveIdea" class="btn primary" type="button">아이디어 보관</button>
+      </div>
+      <p id="s2GoalCheckResult" class="body-muted" role="status"></p>
+    </div>
+  </dialog>
+
+  <dialog id="memoryCategoryModal" class="modal" aria-labelledby="memoryCategoryModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="memoryCatModalIcon" class="mem-icon"></span>
+        <h3 id="memoryCategoryModalTitle">카테고리 기억</h3>
+        <button class="icon-btn" data-close-modal="memoryCategoryModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p id="memoryCatModalSub" class="body-muted"></p>
+      <div class="card-head">
+        <span id="memoryCatModalCount" class="accent-rose-text">0건</span>
+        <button id="btnCatModalAddMemory" class="btn primary" type="button">+ 추가</button>
+      </div>
+      <input id="memoryCatModalFilter" type="search" placeholder="이 안에서 찾기" aria-label="이 안에서 찾기" autocomplete="off" />
+      <div id="memoryCatModalList" class="stack-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="memoryAddModal" class="modal" aria-labelledby="memoryAddModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="memoryAddModalTitle">기억 직접 추가</h3>
+        <button class="icon-btn" data-close-modal="memoryAddModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p class="body-muted">원하는 카테고리에 기억을 바로 등록할 수 있어요. 비밀번호, 계좌번호, 카드번호, API 키는 자동으로 막아요.</p>
+      <form id="memoryAddForm" class="stack">
+        <label class="field">
+          카테고리
+          <select id="memoryAddCategory">
             <option value="project_dev">프로젝트 · 개발</option>
             <option value="profile_preference">성향 · 취향</option>
             <option value="work_study_goal">업무 · 학습 · 목표</option>
@@ -777,13 +650,45 @@
             <option value="finance">재정 (일반)</option>
           </select>
         </label>
-        <label class="m5-field">
-          <span class="micro-label">기억 내용 (비밀번호·계좌번호·카드번호·API키는 자동 차단)</span>
-          <textarea id="memoryEditValue" rows="4" maxlength="1000" required></textarea>
+        <label class="field">
+          기억 내용
+          <textarea id="memoryAddValue" rows="3" maxlength="1000" placeholder="예: 아침보다 저녁에 집중이 잘 됨" required></textarea>
+        </label>
+        <label class="check"><input id="memoryAddAutoApprove" type="checkbox" checked /> <span>바로 확정 기억에 반영<small>끄면 승인 대기 후보로 들어가요</small></span></label>
+        <div class="btn-row">
+          <button id="btnSubmitMemoryAdd" class="btn primary" type="submit">기억 저장</button>
+          <button class="btn" data-close-modal="memoryAddModal" type="button">취소</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="memoryEditModal" class="modal" aria-labelledby="memoryEditModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="memoryEditModalTitle">확정 기억 수정</h3>
+        <button class="icon-btn" data-close-modal="memoryEditModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <p id="memoryEditMeta" class="body-muted"></p>
+      <form id="memoryEditForm" class="stack">
+        <label class="field">
+          카테고리
+          <select id="memoryEditCategory">
+            <option value="project_dev">프로젝트 · 개발</option>
+            <option value="profile_preference">성향 · 취향</option>
+            <option value="work_study_goal">업무 · 학습 · 목표</option>
+            <option value="health_medication">건강 · 정신건강 · 복용약</option>
+            <option value="family_relationship">가족 · 인간관계</option>
+            <option value="finance">재정 (일반)</option>
+          </select>
+        </label>
+        <label class="field">
+          기억 내용 (비밀번호, 계좌번호, 카드번호, API 키는 자동 차단)
+          <textarea id="memoryEditValue" rows="3" maxlength="1000" required></textarea>
         </label>
         <div class="btn-row">
           <button class="btn primary" type="submit">수정 저장</button>
-          <button class="btn outline" data-close-modal="memoryEditModal" type="button">취소</button>
+          <button class="btn" data-close-modal="memoryEditModal" type="button">취소</button>
         </div>
       </form>
     </div>

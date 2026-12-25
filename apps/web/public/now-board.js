@@ -3057,6 +3057,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     },
     startFiveMin,
     openGarden,
+    openWishes,
     dayStats: () => ({ done: getDoneToday(), left: todayTopTasks(tasks.getState().items, todayKst(nowFn())).length }),
     currentTask: () => currentView?.task?.id ?? null,
     onTasksComplete,
