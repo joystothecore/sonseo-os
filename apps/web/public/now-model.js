@@ -365,9 +365,9 @@ export const MAX_WISH_WORDS = 20;
 export const MAX_WISH_WORD = 20;
 
 export const REFRESH_ITEMS = Object.freeze([
-  ["냉수 한 사발 들이키기", '<path d="M5.1 3h13.8l-1.7 16.2a2 2 0 0 1-2 1.8H8.8a2 2 0 0 1-2-1.8zM6 12a5 5 0 0 1 6 0 5 5 0 0 0 6 0"/>'],
-  ["핸드크림 바르기", '<path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'],
-  ["커피 한잔 하기", '<path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/>'],
+  ["냉수 한 사발 들이키기", "water"],
+  ["핸드크림 바르기", "hand"],
+  ["커피 한잔 하기", "tea"],
 ]);
 
 export const CAT_VIDEOS = Object.freeze([

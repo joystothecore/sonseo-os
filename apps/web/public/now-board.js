@@ -3,7 +3,7 @@ import { moment } from "./overdue-model.js";
 import { mountPhoneAlarm, phoneView } from "./phone-alarm.js";
 import { mountReplan } from "./replan-board.js";
 import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from "./tasks-model.js";
-import { plantImage } from "./pixel-ui.js";
+import { artLabel, artNames, artOf, lightRing, plantImage, ringSvg } from "./pixel-ui.js";
 import * as PX from "./pixel-plants.js";
 import { isNight, mountSky } from "./sky.js";
 import { TODAY_CARDS, TODAY_DIALOGS, mountToday } from "./today-board.js";
@@ -63,8 +63,8 @@ import {
   youtubeEmbedUrl,
 } from "./now-model.js";
 
-const TROPHY_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 5H3.5v2A3.8 3.8 0 0 0 7.4 10.8M17 5h3.5v2a3.8 3.8 0 0 1-3.9 3.8M12 14v4M8 21h8M9.5 21c0-2 1-3 2.5-3s2.5 1 2.5 3"/><path d="M7 3h10v6a5 5 0 0 1-10 0z" fill="currentColor"/></svg>';
+const icon = (name, w, h = w) => `<img src="/assets/icons/${name}.svg" width="${w}" height="${h}" alt="" />`;
+const SMALL_RING = { dots: 28, dot: 16 };
 const ICON_SVG = (d) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const CAT_SVG = ICON_SVG(
@@ -145,7 +145,7 @@ export function mountNow({
   <div class="bw">
     <button id="big" type="button"></button>
     <div class="rg xs" id="pr" role="timer" aria-label="남은 노는 시간" hidden>
-      <svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="106"/><circle id="parc" cx="116" cy="116" r="106" pathLength="100" stroke-dasharray="100 200"/></svg>
+      <div id="parc">${ringSvg(SMALL_RING)}</div>
       <b id="pt"></b>
     </div>
   </div>
@@ -162,38 +162,42 @@ export function mountNow({
 <section id="foc" aria-label="하는 중" hidden><div class="fi">
   <div class="nt"><button class="home" id="h1" type="button">처음으로</button><span id="ft"></span></div>
   <div id="tmr" role="timer" aria-label="남은 시간" hidden>
-    <svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="108"/><circle id="arc" cx="116" cy="116" r="108" pathLength="100" stroke-dasharray="100 200"/></svg>
+    <div id="arc"></div>
+    <img data-plant id="tpl" src="/assets/icons/plant-1.svg" width="60" height="75" alt="" />
     <b id="left"></b>
-    <button type="button" class="psb" id="ps1"></button>
+    <button type="button" class="psb pb sub" id="ps1"></button>
+    <small id="cap"></small>
   </div>
-  <p id="pln" hidden><span id="plw"></span><button id="plb" type="button">바꾸기</button><button type="button" class="psb" id="ps2"></button></p>
-  <p id="five" role="status" hidden></p>
+  <p id="kit" hidden>${icon("kit", 34, 30)}5분 응급키트</p>
+  <p id="pln" hidden><span id="plw"></span><button id="plb" class="pb sub" type="button">바꾸기</button><button type="button" class="psb pb sub" id="ps2"></button></p>
   <p id="back" role="status" hidden>하던 일이 여기 있어요. 이어서 하면 돼요.</p>
   <p id="fw"></p>
   <p id="fb" tabindex="-1"></p>
-  <div class="gain" id="g2"></div>
+  <p id="five" class="ec" role="status" hidden>${icon("pill", 24, 26)}<span id="fvt"></span></p>
+  <div id="g2"></div>
   <p id="fm"></p>
   <div id="fl"></div>
-  <form id="jot"><label for="ji">딴생각이 나면 적어 두고 돌아오기</label><div><input id="ji" maxlength="160" autocomplete="off" placeholder="예: 충전기 주문"><button type="submit">할 일로</button><button id="jw" type="button">아이디어로</button></div><p id="js" role="status"></p></form>
-  <button id="fin2" type="button" hidden>${TROPHY_SVG}<span id="f2t">내가 해냄</span></button>
-  <div class="nb"><button id="more" type="button" hidden>5분 더 하기</button><button id="fd" type="button">완료</button><button id="fs" type="button">그만하기</button></div>
+  <form id="jot"><label for="ji">딴생각이 나면 적어 두고 돌아오기</label><div><input id="ji" maxlength="160" autocomplete="off" placeholder="예: 충전기 주문"><button type="submit" class="pb sub">할 일로</button><button id="jw" type="button" class="pb sub">아이디어로</button></div><p id="js" role="status"></p></form>
+  <button id="fin2" type="button" hidden>${icon("trophy", 40, 36)}<span id="f2t">내가 해냄</span></button>
+  <div class="nb"><button id="more" type="button" hidden>5분 더 하기</button><button id="fd" type="button"><img id="fdi" src="/assets/icons/flower.svg" width="38" height="38" alt="" /><span id="fdt">완료</span></button><button id="fs" type="button" class="pb sub">그만하기</button></div>
 </div></section>
 <section id="won" aria-label="얻은 시간" hidden><div class="fi">
-  <div class="nt"><button class="home" id="h2" type="button">처음으로</button><h2>해냈어요</h2></div>
+  <div class="nt"><button class="home" id="h2" type="button">처음으로</button><span>해냈어요</span></div>
+  <div id="wsc" aria-hidden="true"><img data-plant src="/assets/icons/plant-1.svg" width="118" height="147" alt="" /><i id="wsa"></i>${icon("heart", 36, 36)}</div>
   <p id="wa"></p>
   <p id="wb" tabindex="-1"></p>
   <p id="wc"></p>
-  <div class="nb"><button id="wy" type="button">지금 쓰기</button><button id="wk" type="button">모아 두기</button></div>
+  <div class="nb"><button id="wy" type="button">지금 쓰기</button><button id="wk" type="button" class="pb sub">모아 두기</button></div>
   <button id="wu" type="button">완료 되돌리기</button>
 </div></section>
 <section id="aft" aria-label="타이머가 끝난 뒤" hidden><div class="fi" id="ab"></div></section>
 <dialog id="tim" aria-labelledby="timh"><div class="hd"><h2 id="timh">얼마나 할까요?</h2><button type="button" id="timx" aria-label="닫기">✕</button></div><div id="tl" role="radiogroup" aria-labelledby="timh"></div><form class="ask" id="own" hidden><div class="two"><div><label for="ow">몇 분 할까요?</label><input id="ow" type="number" inputmode="numeric" min="1" max="180" required></div><div><label for="or">몇 분 쉴까요?</label><input id="or" type="number" inputmode="numeric" min="1" max="60" required></div></div><button class="go" type="submit">이 시간으로 하기</button></form></dialog>
-<dialog id="no" aria-labelledby="noh"><div class="hd"><h2 id="noh">하기 싫어</h2><button type="button" id="nox" aria-label="닫기">✕</button></div>
+<dialog id="no" aria-labelledby="noh"><div id="ok" aria-hidden="true"><span>괜찮아!</span><img data-plant src="/assets/icons/plant-1.svg" width="84" height="105" alt="" /></div><div class="hd"><h2>${icon("cloud", 34, 28)}<span id="noh">하기 싫어</span></h2><button type="button" id="nox" aria-label="닫기">✕</button></div>
   <div id="pick">
-    <button class="w3" type="button" id="lazy"><b>그냥 귀찮아</b><span>5분 응급처방, 5분만 하고 그만해도 돼요</span></button>
-    <button class="w3" type="button" id="how1"><b>뭐부터 할지 모르겠어</b><span>작은 첫 행동 하나만 알려 줘요</span></button>
-    <button class="w3" type="button" id="want"><b>다른 게 하고 싶어</b><span>끝내고 놀 시간을 걸어 둬요</span></button>
-    <button class="w3" type="button" id="skip"><b>오늘은 안 할래</b><span id="skn"></span></button>
+    <button class="w3" type="button" id="lazy"><i>${icon("drop", 40)}</i><b>그냥 귀찮아</b><span>5분 응급처방, 5분만 하고 그만해도 돼요</span></button>
+    <button class="w3" type="button" id="how1"><i>${icon("plant-3", 40)}</i><b>뭐부터 할지 모르겠어</b><span>작은 첫 행동 하나만 알려 줘요</span></button>
+    <button class="w3" type="button" id="want"><i>${icon("cake", 40)}</i><b>다른 게 하고 싶어</b><span>끝내고 놀 시간을 걸어 둬요</span></button>
+    <button class="w3" type="button" id="skip"><i>${icon("sleep", 40)}</i><b>오늘은 안 할래</b><span id="skn"></span></button>
     <button class="again" type="button" id="again">자꾸 막힌다면 <b>다시 시작하기</b></button>
   </div>
   <form class="ask" id="fsp" hidden>
@@ -209,7 +213,7 @@ export function mountNow({
     <button class="go" id="nog" type="submit"></button><button class="skip" type="button" id="prev">이전으로</button>
   </form>
 </dialog>
-<dialog id="cnt" aria-label="마음 가다듬기"><p id="cq">딴거 생각하지 말고<br>이것만 하자</p><div id="cn" role="timer"></div><p id="cw"></p><button id="cx" type="button">취소</button></dialog>
+<dialog id="cnt" aria-label="마음 가다듬기"><img data-plant src="/assets/icons/plant-1.svg" width="100" height="125" alt="" /><p id="cq">딴거 생각하지 말고<br>이것만 하자</p><div id="cn" role="timer"></div><p id="cw"></p><p id="cdr" aria-hidden="true">${icon("drop", 38).repeat(3)}</p><button id="cx" type="button">취소</button></dialog>
 <dialog id="use" aria-labelledby="ush"><form class="ask" id="usf"><div class="hd"><h2 id="ush">모은 시간</h2><button type="button" id="usx" aria-label="닫기">✕</button></div>
   <label for="ut">뭐 하면서 쓸까요?</label><input id="ut" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="uch"></div>
   <span class="q">얼마나 쓸까요?</span><div class="ch" id="umh"></div><button class="go" id="usg" type="submit"></button>
@@ -254,6 +258,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   let afterKey = "";
   let afterSig = "";
   let plantKey = "";
+  let plantFile = "/assets/icons/plant-1.svg";
   // The phone notice carries the plant as a picture, so it is also painted off screen.
   const plantCanvas = Object.assign(document.createElement("canvas"), { width: 32, height: 42 });
   // What the today tab puts on the card in place of the usual task.
@@ -796,6 +801,9 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     const info = { ...plantText(done, left) };
     if (own.title) info.title = own.title;
     if (own.text) info.subtitle = own.text;
+    plantFile = `/assets/icons/plant-${plantImage(info.stage, info.full)}.svg`;
+    for (const img of ovRoot.querySelectorAll("img[data-plant]"))
+      if (!img.src.endsWith(plantFile)) img.src = plantFile;
     const src = `/assets/icons/plant-${own.stage === 0 ? 1 : plantImage(info.stage, info.full)}.svg`;
     if (!$c("pli").src.endsWith(src)) $c("pli").src = src;
     const key = `${done}/${info.total}`;
@@ -989,7 +997,9 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
         render();
         return;
       }
-      cn.textContent = String(k--);
+      cn.textContent = String(k);
+      [...$o("cdr").children].forEach((d, i) => d.classList.toggle("off", i >= k));
+      k--;
       cn.classList.remove("go");
       void cn.offsetWidth;
       cn.classList.add("go");
@@ -1383,7 +1393,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     const hd = (t, b = "처음으로", i = "ah") =>
       `<div class="nt"><button class="home" data-af="${i}" type="button">${b}</button><span id="at">${t}</span></div>`;
     const rg = (cls = "") =>
-      `<div class="rg ${cls}" role="timer"><svg viewBox="0 0 232 232" aria-hidden="true"><circle class="bg" cx="116" cy="116" r="106"/><circle id="aarc" cx="116" cy="116" r="106" pathLength="100" stroke-dasharray="100 200"/></svg><b id="al">0:00</b></div>`;
+      `<div class="rg ${cls}" role="timer"><div id="aarc">${ringSvg(cls ? SMALL_RING : { dots: 44, dot: 12 })}</div><b id="al">0:00</b></div>`;
     const goButtons = `<div class="en"><button class="ab wn" type="button" data-af="go">레츠고! ${a.min}분 시작</button><button class="ab wh" type="button" data-af="kit">5분 응급키트</button></div>`;
     const left = getPostponeLeft();
 
@@ -1402,19 +1412,19 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     if (a.step === "ask") {
       $o("ab").innerHTML =
         hd(a.early ? "잠깐 멈춤" : `${a.did}분 끝`, a.early ? "하던 일로" : "처음으로", a.early ? "back" : "ah") +
-        (a.early && !a.run?.dur ? "" : rg("")) +
+        (a.early && !a.run?.dur ? "" : `<div class="clk">${rg("")}</div>`) +
         `<div class="aq"><p>${a.early ? "끝내기 전에 확인해요" : `${a.did}분 지났어요`}</p><h3 tabindex="-1">${nm}<br>다 했어요?</h3></div>` +
         `<div class="ad"><p>시간이 더 필요하면</p><div>${[10, 20, 30].map((m) => `<button type="button" data-ad="${m}">+${m}분</button>`).join("")}</div></div>` +
-        `<button class="ab big" style="margin-top:20px" type="button" data-af="yes">${TROPHY_SVG}내가 해냄</button>` +
+        `<button class="ab big" style="margin-top:20px" type="button" data-af="yes">${icon("trophy", 40, 36)}내가 해냄</button>` +
         `<button class="ab gh" type="button" data-af="${a.early ? "back" : "why"}">${a.early ? "아직이에요, 이어서 하기" : "못했음"}</button>`;
     } else if (a.step === "why") {
       $o("ab").innerHTML =
         (a.stop ? hd("잠깐 멈춤", "하던 일로", "back") : hd("못했음")) +
-        `<h3 tabindex="-1" style="margin:24px 0 8px">${a.stop ? "그만두기 전에,<br>뭐 때문이에요?" : "괜찮아요,<br>뭐 때문이었어요?"}</h3>` +
-        `<div role="radiogroup" aria-label="못한 이유">${WHY.map((w, i) => `<button type="button" class="pk" style="min-height:56px" role="radio" data-why="${i}" aria-checked="${a.why === i}"><i></i><span><b>${w}</b></span></button>`).join("")}</div>` +
+        `<div class="hq"><h3 tabindex="-1">${a.stop ? "그만두기 전에,<br>뭐 때문이에요?" : "괜찮아요,<br>뭐 때문이었어요?"}</h3><img src="${plantFile}" width="60" height="75" alt="" /></div>` +
+        `<div role="radiogroup" aria-label="못한 이유">${WHY.map((w, i) => `<button type="button" class="pk" role="radio" data-why="${i}" aria-checked="${a.why === i}"><i></i><span><b>${w}</b></span></button>`).join("")}</div>` +
         `<input class="wi" id="ay" maxlength="80" autocomplete="off" placeholder="직접 적기" aria-label="이유 직접 적기" value="${esc(a.txt || "")}">` +
         `<h4>이제 어떻게 할까요?</h4>` +
-        `<button class="ab pr" style="margin:0" type="button" data-af="how">계속하기</button>` +
+        `<button class="ab pr" type="button" data-af="how">계속하기</button>` +
         `<button class="ab sb" type="button" data-af="late" ${left ? "" : "disabled"}>미루기<span>${left ? `내일로 옮겨요. 오늘 ${left}번 남음` : connected() && !serverAvailable ? "횟수를 확인할 수 없어요" : "오늘은 3번 다 썼어요"}</span></button>` +
         (a.stop ? `<button class="ab qt" type="button" data-af="quit">그만하기</button>` : "");
     } else if (a.step === "how") {
@@ -1431,10 +1441,10 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
         hd("쉬는 중") +
         `<div class="rh2"><h3 tabindex="-1" id="arh">뭐 하고<br>올까요?</h3>${rg("s")}</div>` +
         REFRESH_ITEMS.map(
-          ([label, pathD], i) =>
-            `<button class="it" type="button" data-do="${i}" aria-pressed="${a.doing === i}">${ICON_SVG(pathD)}<span>${label}</span></button>`,
+          ([label, pic], i) =>
+            `<button class="it" type="button" data-do="${i}" aria-pressed="${a.doing === i}">${icon(pic, 40)}<span>${label}</span></button>`,
         ).join("") +
-        `<button class="it" type="button" data-af="cat">${CAT_SVG}<span>고양이 영상 보기<small>누를 때마다 다른 영상 하나</small></span></button>` +
+        `<button class="it" type="button" data-af="cat">${icon("cat", 40)}<span>고양이 영상 보기<small>누를 때마다 다른 영상 하나</small></span></button>` +
         goButtons;
     } else if (a.step === "cat") {
       $o("ab").innerHTML =
@@ -1449,6 +1459,30 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       $o("aft").scrollTop = 0;
       $o("ab").querySelector("h3,.home")?.focus({ preventScroll: true });
     }
+  }
+
+  // A flower for every ten minutes, or a heart for each of the five.
+  function drawRunRing(R, left) {
+    const each = R.five ? 60_000 : 600_000;
+    const all = Math.floor(R.dur / each);
+    const key = `${R.five ? "five" : "run"}:${R.dur}`;
+    const host = $o("arc");
+    if (host.dataset.key !== key) {
+      host.dataset.key = key;
+      host.innerHTML = ringSvg({
+        dots: R.five ? 25 : 50,
+        dot: R.five ? 8 : 6,
+        mark: R.five ? "heart" : "flower",
+        marks: Array.from({ length: all }, (_, i) => ((i + 1) * each) / R.dur),
+      });
+    }
+    const past = Math.max(0, R.dur - left);
+    lightRing(host.firstChild, past / R.dur);
+    const n = Math.floor(past / each);
+    const text = R.five
+      ? n ? `${n}분 회복했어` : "1분마다 하트가 켜져"
+      : n ? `꽃 ${n}송이 피었어` : all ? "10분마다 꽃이 피어" : "";
+    if ($o("cap").textContent !== text) $o("cap").textContent = text;
   }
 
   function pauseButton(button, shown, paused) {
@@ -1484,6 +1518,8 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     const first = showingFirst(run, now);
     const big = first ? run.fa.t : title;
     const over = run.five && timerFinished(run, now);
+    const pic = `/assets/icons/${run.five ? "heart" : "flower"}.svg`;
+    if (!$o("fdi").src.endsWith(pic)) $o("fdi").src = pic;
     const put = (id, text) => {
       const node = $o(id);
       if (node.textContent !== text) node.textContent = text;
@@ -1495,8 +1531,8 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     $o("fb").classList.toggle("long", big.length > 18);
     if ($o("g2").hidden !== first) $o("g2").hidden = first;
     if ($o("five").hidden !== !run.five) $o("five").hidden = !run.five;
-    put("fd", first ? "했어요" : view.step && view.remainingSteps > 1 ? "완료하고 다음 단계" : "완료");
-    put("five", over ? "5분 해냈어요. 여기서 그만해도 돼요."
+    put("fdt", first ? "했어요" : view.step && view.remainingSteps > 1 ? "완료하고 다음 단계" : "완료");
+    put("fvt", over ? "5분 해냈어요. 여기서 그만해도 돼요."
       : run.hz ? "멈춰 있어요. 돌아오면 이어서 해요."
       : first ? "이것만 하면 시작한 거예요."
       : run.st ? "시작했어요! 이대로 조금만 더 해요." : "이 5분만 하면 돼요.");
@@ -1540,10 +1576,11 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       pauseButton($o("ps2"), !clocked, R.hz);
       if (clocked) {
         $o("left").textContent = mmss(ms);
-        $o("arc").style.strokeDashoffset = String(100 - (ms / (R.dur || 1)) * 100);
-        $o("arc").style.opacity = ms ? "1" : "0";
+        drawRunRing(R, ms);
       }
       $o("pln").hidden = Boolean(R.five);
+      $o("kit").hidden = !R.five || over;
+      $o("foc").classList.toggle("five", Boolean(R.five));
       $o("plw").textContent = R.min ? `${R.min}분 하는 중` : L.plan.w ? planLabel(L.plan) : "시간 없이 하는 중";
       $o("more").hidden = !over;
       $o("fin2").hidden = !over;
@@ -1571,14 +1608,13 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
         queueStateChange(["timer"]);
       }
       if (!a.peek) {
-        const c = $o("aarc");
-        if (c && a.step === "ask" && a.early && a.run?.dur) {
-          c.style.strokeDashoffset = String(100 - (a.run.left / a.run.dur) * 100);
-          c.style.opacity = "1";
-          $o("al").textContent = mmss(a.run.left);
-        } else if (c) {
-          c.style.strokeDashoffset = String(100 - (a.end ? (ms / (a.dur || 1)) * 100 : 0));
-          c.style.opacity = ms ? "1" : "0";
+        const ring = $o("aarc")?.firstChild;
+        if (ring && a.step === "ask") {
+          const early = a.early && a.run?.dur;
+          lightRing(ring, early ? a.run.left / a.run.dur : 1);
+          $o("al").textContent = mmss(early ? a.run.left : 0);
+        } else if (ring) {
+          lightRing(ring, a.end ? ms / (a.dur || 1) : 0);
           $o("al").textContent = mmss(ms);
         }
         const at = $o("at");
@@ -1607,8 +1643,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     if (p?.end) {
       const ms = Math.max(0, p.end - now);
       $c("pt").textContent = mmss(ms);
-      $c("parc").style.strokeDashoffset = String(100 - (ms / (p.dur || 1)) * 100);
-      $c("parc").style.opacity = ms ? "1" : "0";
+      lightRing($c("parc").firstChild, ms / (p.dur || 1));
       if (!ms) {
         $c("sub").textContent = "노는 시간이 끝났어요.";
         if (!p.rung) {
@@ -1744,6 +1779,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     const greet = !front && mode === "normal" && (back || rp.greet);
     if (mode !== "normal") $c("rps").hidden = true;
     $c("now").classList.toggle("bk", greet);
+    $c("now").classList.toggle("pl", Boolean(L.timer.play));
     $c("nd").textContent = greet ? "" : formatHeaderDate(today);
     $c("wti").src = `/assets/icons/${weather !== "sun" ? `weather-${weather}` : isNight(now) ? "moon" : "sun"}.svg`;
     const view = pickCurrent({
@@ -1917,14 +1953,11 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
 
     // Focus overlay
     const showFoc = Boolean(L.timer.run && x?.id === L.timer.run.id && !L.timer.peek);
+    if (!showFoc) editing = null;
     $o("foc").hidden = !showFoc;
     if (showFoc) {
       focusText(L.timer.run, nowFn());
-      const rw = L.rewards[x.id] || DEFAULT_REWARD;
-      const wishText = pickWish(L.wishes, x.t);
-      $o("g2").innerHTML =
-        `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>` +
-        (wishText ? `<p><b>잊지 말아야 할 본질</b>${esc(wishText)}</p>` : "");
+      drawRunCards(x, step);
       $o("fm").textContent = stripHttpUrls(x.m || "");
       $o("fl").innerHTML = safeHttpUrls(x.m || "")
         .map(
@@ -1940,6 +1973,8 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     if (w) {
       $o("wa").textContent = w.done;
       $o("wb").textContent = `${w.t} ${hm(w.m)} 확보!`;
+      const art = picture(w.t, 64);
+      if ($o("wsa").innerHTML !== art) $o("wsa").innerHTML = art;
       const b = getBank();
       $o("wc").textContent = [w.why, b > w.m ? `모은 시간은 모두 ${hm(b)}` : ""]
         .filter(Boolean)
@@ -1958,6 +1993,123 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     lockBackground(anyOverlay || rp.open || reviewing || setting);
     tick();
   }
+
+  // ---- What waits at the end, and why it matters: both can be changed on the spot ----
+  let editing = null; // { kind: "rw" | "ws", id, from, t, m, art }
+  let cardsKey = "";
+  // Pictures stay on this device, under the text they belong to.
+  const pictures = readLocal("sonseo.art.v1", {});
+  const picture = (text, size) => artOf(text, pictures[text], size);
+
+  function drawRunCards(x, step) {
+    if (editing && editing.id !== x.id) editing = null;
+    const rw = L.rewards[x.id] || DEFAULT_REWARD;
+    const wish = pickWish(L.wishes, x.t);
+    const key = JSON.stringify([x.id, Boolean(step), rw.t, rw.m, wish, editing, pictures[rw.t], pictures[wish]]);
+    // Rebuilding while typing would break Korean composition.
+    if (editing?.typing || key === cardsKey) return;
+    cardsKey = key;
+    const card = (kind, label, text, art, reward) =>
+      editing?.kind === kind
+        ? editForm(kind, label)
+        : `<button type="button" class="ec" data-edit="${kind}" aria-label="${label}, ${esc(text)}, 고치기"><i>${picture(art, 36)}</i><span><small>${label}</small><b class="${reward ? "rw" : ""}">${esc(text)}</b></span><em>고치기</em></button>`;
+    $o("g2").innerHTML =
+      card("rw", step ? "단계를 모두 끝내면" : "끝내면", `${rw.t} ${hm(rw.m)}`, rw.t, true) +
+      (wish
+        ? card("ws", "잊지 말아야 할 본질", wish, wish)
+        : `<button type="button" class="tx" data-edit="new">잊지 말아야 할 본질 적기</button>`);
+  }
+
+  function editForm(kind, label) {
+    const e = editing;
+    const mins = [...new Set([15, 30, 60, e.m])].sort((a, b) => a - b);
+    const cell = (value, inner, name) =>
+      `<button type="button" data-art="${value}" aria-pressed="${e.art === value}" aria-label="${name}">${inner}</button>`;
+    const photo = e.art.startsWith("data:");
+    return (
+      `<form class="ef" data-kind="${kind}"><label for="eft">${label}</label><input id="eft" class="in" maxlength="${kind === "rw" ? 40 : 80}" autocomplete="off" value="${esc(e.t)}">` +
+      (kind === "rw"
+        ? `<div class="ch mins">${mins.map((m) => optBtn("min", m, hm(m), m === e.m)).join("")}</div>`
+        : "") +
+      `<span class="q">그림</span><div class="ag">${cell("", `<small>자동</small>`, "글에 맞는 그림")}${artNames.map((n) => cell(n, artOf("", n, 32), artLabel(n))).join("")}<label aria-label="사진으로 만들기"${photo ? ' class="on"' : ""}>${photo ? artOf("", e.art, 32) : "<small>사진</small>"}<input id="efp" type="file" accept="image/*"></label></div>` +
+      `<div class="er"><button type="button" class="pb sub" data-edit="off">취소</button><button type="submit" class="pb">저장</button></div></form>`
+    );
+  }
+
+  // Reduces a photo to 22 by 22 dots here, so the photo itself goes nowhere.
+  async function dotPhoto(file) {
+    const image = await createImageBitmap(file);
+    const side = Math.min(image.width, image.height);
+    const canvas = Object.assign(document.createElement("canvas"), { width: 22, height: 22 });
+    canvas.getContext("2d").drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 22, 22);
+    return canvas.toDataURL("image/png");
+  }
+
+  function redrawCards() {
+    if (editing) editing.typing = false;
+    render();
+  }
+  $o("g2").onclick = (e) => {
+    const b = e.target.closest("button");
+    const x = currentView?.task;
+    if (!b || !x) return;
+    const d = b.dataset;
+    if (d.edit === "new") return openWishes();
+    if (d.edit === "off") {
+      editing = null;
+      return render();
+    }
+    if (d.edit) {
+      const rw = L.rewards[x.id] || DEFAULT_REWARD;
+      const t = d.edit === "rw" ? rw.t : pickWish(L.wishes, x.t);
+      editing = { kind: d.edit, id: x.id, from: t, t, m: rw.m, art: pictures[t] || "" };
+      redrawCards();
+      $o("eft").focus();
+      return;
+    }
+    if (!editing) return;
+    if (d.min) editing.m = Number(d.min);
+    else if (d.art !== undefined) editing.art = d.art;
+    else return;
+    redrawCards();
+  };
+  $o("g2").oninput = (e) => {
+    if (e.target.id !== "eft" || !editing) return;
+    editing.t = e.target.value;
+    editing.typing = true;
+  };
+  $o("g2").onchange = async (e) => {
+    const file = e.target.id === "efp" && e.target.files[0];
+    const target = editing;
+    if (!file || !target) return;
+    try {
+      target.art = await dotPhoto(file);
+    } catch {
+      return say("이 사진은 열 수 없어요");
+    }
+    if (editing === target) redrawCards();
+  };
+  $o("g2").onsubmit = (e) => {
+    e.preventDefault();
+    const c = editing;
+    const t = c?.t.replace(/\s+/g, " ").trim();
+    if (!t) return $o("eft")?.focus();
+    editing = null;
+    if (c.art) pictures[t] = c.art;
+    else delete pictures[t];
+    writeLocal("sonseo.art.v1", pictures);
+    if (c.kind === "rw") {
+      L.rewards[c.id] = { t, m: c.m };
+      L.wants = learnWant(L.wants, t);
+      queueStateChange(["rewards", "wants"]);
+    } else if (t !== c.from) {
+      wishBase = L.wishes.map((w) => w.t);
+      L.wishes = cleanWishes(L.wishes.map((w) => (w.t === c.from ? { ...w, t } : w)));
+      queueStateChange(["wishes"]);
+    }
+    render();
+    $o("g2").querySelector(`[data-edit="${c.kind}"]`)?.focus();
+  };
 
   // Event wiring
   $c("fin").onclick = () => {
@@ -2256,6 +2408,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       a.doing = a.doing === Number(d.do) ? null : Number(d.do);
       queueStateChange(["timer"]);
       renderAfter();
+      tick();
       $o("ab").querySelector(`[data-do="${d.do}"]`)?.focus();
       return;
     }
