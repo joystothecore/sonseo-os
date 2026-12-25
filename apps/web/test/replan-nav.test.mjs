@@ -18,7 +18,7 @@ test("phone navigation matches swipe order and desktop retains chat", () => {
 test("one swipe-protected task board and the existing chat entry", () => {
   assert.equal(html.match(/id="googleTasksCard"/g).length, 1);
   assert.match(html, /id="tab-tasks"[^>]*>\s*<section id="googleTasksCard" data-no-swipe="true"/);
-  assert.match(source("now-board.js"), /aria-label="대화 열기"[^>]*>\s*<img src="\/assets\/icons\/px-chat.svg"/);
+  assert.match(source("now-board.js"), /aria-label="대화 열기"[^>]*>\s*<img src="\/assets\/icons\/cat.svg"/);
   assert.match(app, /onNavigateChat: .*switchTab\("chat"/);
   assert.match(html, /id="tab-chat"/);
 });

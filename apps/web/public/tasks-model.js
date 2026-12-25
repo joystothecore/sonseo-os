@@ -12,6 +12,16 @@ const plus = (date, n) => new Date(Date.parse(date) + n * 86400000).toISOString(
 // The owner's day a real date and time belongs to, and the way back.
 export const ownDay = (date, time) => (date && early(time) ? plus(date, -1) : date);
 export const realDate = (date, time) => (date && early(time) ? plus(date, 1) : date);
+// Days the owner spent resting. What was planned for one shows up on the next day that
+// was not, so resting never turns a task into an overdue one. Stored dates stay as they are.
+let restDays = new Set();
+export function setRestDays(days = []) {
+  restDays = new Set(days);
+}
+const afterRest = (date) => {
+  while (restDays.has(date)) date = plus(date, 1);
+  return date;
+};
 // Sorts 01:00 after 23:00 while both belong to the same day.
 export const timeKey = (time) =>
   early(time) ? String(Number(time.slice(0, 2)) + 24) + time.slice(2) : time || "";
@@ -56,7 +66,7 @@ export const at = (s) => {
     const d = at(s);
     return `${d.getMonth() + 1}/${d.getDate()} ${"일월화수목금토"[d.getDay()]}`;
   };
-export const day = (x) => ownDay(x.d, x.time) || x.dl;
+export const day = (x) => afterRest(ownDay(x.d, x.time)) || x.dl;
 export function group(x, today = iso()) {
   const d = day(x);
   return !d ? 2 : d < today ? 3 : d === today || x.dl === today ? 0 : 1;

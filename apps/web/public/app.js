@@ -6,7 +6,7 @@ import { mountNow } from "./now-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "48";
+const SCREEN_VERSION = "49";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -84,12 +84,6 @@ function getMonthRangeKst(ymd) {
   return { year: y, month: m, start: first, end: last, gridDays };
 }
 
-const ENERGY_COPY = {
-  normal: "오늘은 핵심 1개만 끝내도 충분해요",
-  low: "저에너지 모드 · 5분 워밍업 1개만 가볍게 해봐요",
-  rest: "휴식 모드 · 오늘은 회복이 가장 중요한 일정이에요"
-};
-
 const MEMORY_CATEGORIES_META = [
   { id: "project_dev", icon: "💻", label: "프로젝트 · 개발", shortLabel: "프로젝트·개발", desc: "진행 중인 개발·기술 스택" },
   { id: "profile_preference", icon: "✨", label: "성향 · 취향", shortLabel: "성향·취향", desc: "선호·생활 스타일·습관" },
@@ -115,7 +109,6 @@ const state = {
   scheduleLoading: false,
   googleTasks: [],
   selectedEvent: null,
-  nowActiveEventId: null,
   memosByEvent: {},
   savedMemos: [],
   memoArchiveFilter: "",
@@ -238,9 +231,7 @@ function applyEnergyMode(mode) {
   document.querySelectorAll(".energy-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.energy === mode);
   });
-  if (!state.liveConnected) {
-    $("heroHeadline").textContent = ENERGY_COPY[mode] || ENERGY_COPY.normal;
-  }
+  tasks.setEnergy(mode);
 }
 
 async function apiFetch(path, opts = {}) {
@@ -289,6 +280,7 @@ function switchTab(tabName, direction = null) {
   });
   $("chatForm").classList.toggle("hidden", tabName !== "chat");
   if (tabName === "today") nowCard?.showToday();
+  if (tabName !== "tasks") tasks.setEnergy(state.energyMode);
   if (tabName === "calendar" && state.calendarView === "day") scrollTimetableToNow(false);
   if (tabName === "memo") {
     openMemoArchive();
@@ -613,7 +605,6 @@ function renderTimetable() {
   const nowMin = getCurrentKstMinutes();
   const isToday = state.selectedDateKst === getTodayKstString();
   const activeEvt = findNowActiveEvent(nowMin);
-  state.nowActiveEventId = activeEvt?.id || null;
   const dayEvents = getEventsForDate(state.selectedDateKst);
 
   // 1. Render all 24 hours (00:00 ~ 23:00)
@@ -746,84 +737,30 @@ function layoutOverlappingEvents(events) {
     btn.addEventListener("click", () => handleTimetableItemClick(evt));
     container.appendChild(btn);
   }
-
-  renderNowPanel(activeEvt, nowMin);
 }
 
-function renderNowPanel(activeEvt, nowMin) {
-  const titleEl = $("nowPanelTitle");
-  const metaEl = $("nowPanelMeta");
-  const bodyEl = $("nowPanelBody");
-  const emptyEl = $("nowEmptyAction");
-  const detailBtn = $("btnNowOpenDetail");
-
-  // With no event going on the sheet would only cover the button of the task on the now card.
-  $("nowEventPanel").classList.toggle("hidden", !activeEvt);
-
-  if (!activeEvt) {
-    titleEl.textContent = `현재 시각(${formatHHMMFromMinutes(nowMin)}) 진행 중인 일정 없음`;
-    metaEl.textContent = "현재 시간에 일정이 있으면 밝은 보라색 글로우와 함께 이곳에 하위 태스크·메모 칸이 자동으로 열립니다.";
-    bodyEl.classList.add("hidden");
-    detailBtn.classList.add("hidden");
-    emptyEl.classList.remove("hidden");
-    return;
-  }
-
-  titleEl.textContent = activeEvt.summary;
-  metaEl.textContent = `${activeEvt.start} ~ ${activeEvt.end}${activeEvt.location ? ` · 📍 ${activeEvt.location}` : ""} · 진행 중`;
-  bodyEl.classList.remove("hidden");
-  detailBtn.classList.remove("hidden");
-  emptyEl.classList.add("hidden");
-
-  // Sub-tasks for NOW event
-  const todos = (state.subTodosByEvent[activeEvt.id] ||= []);
-  $("nowTodoCount").textContent = `${todos.length}/5`;
-  const todoBox = $("nowTodoList");
-  todoBox.innerHTML = "";
-  if (todos.length === 0) {
-    todoBox.innerHTML = `<div class="item-row">하위 태스크가 없습니다. 아래에서 추가해 보세요.</div>`;
-  } else {
-    todos.forEach((todo, idx) => {
-      const row = document.createElement("div");
-      row.className = "item-row";
-      row.innerHTML = `
-        <label style="display:flex;align-items:center;gap:8px;flex:1;cursor:pointer;">
-          <input type="checkbox" ${todo.done ? "checked" : ""} />
-          <span style="${todo.done ? "text-decoration:line-through;opacity:0.6" : ""}">${escapeHtml(todo.text)}</span>
-        </label>
-        <button class="btn outline sm" type="button">삭제</button>
-      `;
-      row.querySelector("input").addEventListener("change", (e) => {
-        todo.done = e.target.checked;
-        renderTimetable();
-      });
-      row.querySelector("button").addEventListener("click", () => {
-        todos.splice(idx, 1);
-        renderTimetable();
-      });
-      todoBox.appendChild(row);
-    });
-  }
-
-  // Memos for NOW event (combine local + persisted D1 schedule memos)
-  const prefix = `[${activeEvt.summary}] `;
-  const persistedForEvt = (state.savedMemos || [])
+function eventMemos(evt) {
+  const prefix = `[${evt.summary}] `;
+  const persisted = (state.savedMemos || [])
     .filter((m) => String(m.content || "").startsWith(prefix))
     .map((m) => ({
       text: String(m.content).slice(prefix.length),
       at: m.created_at ? new Date(m.created_at).toTimeString().slice(0, 5) : ""
     }));
-  const localForEvt = state.memosByEvent[activeEvt.id] || [];
-  const seenMemoText = new Set();
-  const memos = [...localForEvt, ...persistedForEvt].filter((item) => {
+  const seen = new Set();
+  return [...(state.memosByEvent[evt.id] || []), ...persisted].filter((item) => {
     const key = `${item.text}::${item.at}`;
-    if (seenMemoText.has(key)) return false;
-    seenMemoText.add(key);
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
+}
+
+function renderEventMemos() {
+  if (!state.selectedEvent) return;
   const memoBox = $("nowMemoList");
   memoBox.innerHTML = "";
-  for (const m of memos) {
+  for (const m of eventMemos(state.selectedEvent)) {
     const row = document.createElement("div");
     row.className = "item-row";
     row.innerHTML = `<span>${escapeHtml(m.text)}</span><span class="micro-label">${escapeHtml(m.at)}</span>`;
@@ -834,11 +771,8 @@ function renderNowPanel(activeEvt, nowMin) {
 function renderApprovals() {
   const list = $("approvalList");
   $("approvalCount").textContent = `${state.approvals.length}건`;
+  $("approvalCard").classList.toggle("hidden", !state.approvals.length);
   list.innerHTML = "";
-  if (state.approvals.length === 0) {
-    list.innerHTML = `<div class="item-row">승인 대기 중인 요청이 없습니다.</div>`;
-    return;
-  }
   for (const appr of state.approvals) {
     const row = document.createElement("div");
     row.className = "item-row";
@@ -891,6 +825,8 @@ function openEventModal(evt) {
   $("checkinSituation").value = "";
   $("reschedulePreview").classList.add("hidden");
   renderSubTodos();
+  $("nowMemoInput").value = "";
+  renderEventMemos();
   $("eventModal").showModal();
 }
 
@@ -977,7 +913,7 @@ async function submitMemo(input, event = null) {
     }
     state.savedMemos.unshift({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
     input.value = "";
-    if (event) renderTimetable();
+    if (event) renderEventMemos();
     else renderMemoArchive();
     showToast("합성 데모: 메모가 저장되었습니다.");
     return;
@@ -1869,19 +1805,14 @@ async function loadWeather() {
     const code = Number(data.current?.weather_code ?? 0);
     const isRain = code >= 51;
     const isCloudy = code >= 2 && code < 51;
-    $("weatherIcon").textContent = isRain ? "비" : isCloudy ? "흐림" : "맑음";
-    $("weatherTemp").textContent = `${temp}°C`;
-    nowCard?.setWeather(`${$("weatherIcon").textContent} ${temp}°`);
+    nowCard?.setWeather(isRain ? "rain" : isCloudy ? "cloud" : "sun");
     const days = (data.daily?.time || []).map(
       (d, i) => `<div class="item-row"><span>${escapeHtml(d)}</span><strong>${Math.round(data.daily.temperature_2m_min[i])}° / ${Math.round(data.daily.temperature_2m_max[i])}°</strong></div>`
     );
     $("weatherDetailBody").innerHTML =
       `<div class="item-row"><span>서울 현재 기온</span><strong>${temp}°C</strong></div>` + days.join("");
   } catch {
-    $("weatherIcon").textContent = "맑음";
-    $("weatherTemp").textContent = "12°C";
-    nowCard?.setWeather("");
-    $("weatherDetailBody").innerHTML = `<div class="item-row">오프라인/합성 폴백: 서울 맑음 12°C (Open-Meteo 무료 API)</div>`;
+    $("weatherDetailBody").innerHTML = `<div class="item-row">날씨를 불러오지 못했어요.</div>`;
   }
 }
 
@@ -1930,16 +1861,7 @@ async function syncWithBackend() {
     renderChatAiControls();
 
     const brief = await apiFetch("/api/briefing");
-    if (brief.ok) {
-      $("headerDate").textContent = `${brief.data.date_kst} · DAY ESSENCE`;
-      $("heroHeadline").textContent = brief.data.headline;
-      if (brief.data.goals?.[0]) {
-        $("heroGoal").textContent = `본질 목표: ${brief.data.goals[0].title}`;
-      }
-      if (brief.data.paused_recovery) {
-        state.recovery = brief.data.paused_recovery;
-      }
-    }
+    if (brief.ok && brief.data.paused_recovery) state.recovery = brief.data.paused_recovery;
 
     const appr = await apiFetch("/api/approvals?status=pending");
     if (appr.ok) state.approvals = appr.data.items || [];
@@ -2046,14 +1968,15 @@ function wireEvents() {
   $("btnGarden").addEventListener("click", () => nowCard?.openGarden());
 
   document.querySelectorAll(".energy-btn").forEach((btn) => {
-    btn.addEventListener("click", () => applyEnergyMode(btn.dataset.energy));
+    btn.addEventListener("click", () => {
+      if (btn.dataset.energy !== state.energyMode) switchTab("today");
+      nowCard.askEnergy(btn.dataset.energy);
+    });
   });
 
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.closeModal).close());
   });
-
-  $("weatherChip").addEventListener("click", () => $("weatherModal").showModal());
 
   $("subTodoForm").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -2299,8 +2222,6 @@ function wireEvents() {
     });
   }
 
-  $("btnOpenMemoArchive")?.addEventListener("click", () => switchTab("memo"));
-  $("btnOpenMemoArchiveInline")?.addEventListener("click", () => switchTab("memo"));
   $("memoArchiveFilter")?.addEventListener("input", (e) => {
     state.memoArchiveFilter = e.target.value || "";
     renderMemoArchive();
@@ -2775,97 +2696,9 @@ function wireEvents() {
     }
   });
 
-  function setNowMinimized(minimized) {
-    const panel = $("nowEventPanel");
-    const toggleBtn = $("btnNowToggleMin");
-    if (!panel) return;
-    panel.classList.toggle("minimized", minimized);
-    if (toggleBtn) toggleBtn.textContent = minimized ? "⌃" : "⌄";
-  }
-
-  $("btnNowToggleMin")?.addEventListener("click", () => {
-    const isMin = $("nowEventPanel")?.classList.contains("minimized");
-    setNowMinimized(!isMin);
-  });
-
-  $("nowDragHandle")?.addEventListener("click", () => {
-    const isMin = $("nowEventPanel")?.classList.contains("minimized");
-    setNowMinimized(!isMin);
-  });
-
-  // Drag down on NOW sheet handle/header to minimize, drag up to expand
-  const nowPanelEl = $("nowEventPanel");
-  if (nowPanelEl) {
-    let nowTouchY = 0;
-    nowPanelEl.addEventListener(
-      "touchstart",
-      (e) => {
-        if (e.touches.length !== 1) return;
-        nowTouchY = e.touches[0].clientY;
-      },
-      { passive: true }
-    );
-    nowPanelEl.addEventListener(
-      "touchend",
-      (e) => {
-        if (e.changedTouches.length !== 1) return;
-        const dy = e.changedTouches[0].clientY - nowTouchY;
-        if (dy > 36) setNowMinimized(true);
-        else if (dy < -36) setNowMinimized(false);
-      },
-      { passive: true }
-    );
-  }
-
-  $("btnNowOpenDetail")?.addEventListener("click", () => {
-    const active = state.events.find((e) => e.id === state.nowActiveEventId);
-    if (active) openEventModal(active);
-  });
-
-  $("nowTodoForm")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const activeId = state.nowActiveEventId;
-    if (!activeId) return;
-    const text = $("nowTodoInput").value.trim();
-    if (!text) return;
-    const list = (state.subTodosByEvent[activeId] ||= []);
-    if (list.length >= 5) {
-      showToast("하위 태스크는 최대 5개까지 추가할 수 있습니다.");
-      return;
-    }
-    list.push({ text, done: false });
-    $("nowTodoInput").value = "";
-    renderTimetable();
-  });
-
   $("nowMemoForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const active = state.events.find((ev) => ev.id === state.nowActiveEventId);
-    if (!active) return;
-    await submitMemo($("nowMemoInput"), active);
-  });
-
-  $("btnAddNowTestEvent")?.addEventListener("click", () => {
-    const nowMin = getCurrentKstMinutes();
-    const startMin = Math.floor(nowMin / 30) * 30;
-    const endMin = Math.min(1439, startMin + 60);
-    const id = `evt_now_${Date.now()}`;
-    state.events.push({
-      id,
-      start: formatHHMMFromMinutes(startMin),
-      end: formatHHMMFromMinutes(endMin),
-      summary: "디자인 수정 & SONSEO OS 점검",
-      category: "work",
-      isFocus: false,
-      location: null
-    });
-    state.subTodosByEvent[id] = [
-      { text: "24시간 타임테이블 보라색 NOW 글로우 확인", done: false },
-      { text: "모바일 좌우 스와이프 탭 전환 확인", done: false }
-    ];
-    renderTimetable();
-    scrollTimetableToNow(true);
-    showToast("현재 시각 테스트 일정을 추가했습니다!");
+    if (state.selectedEvent) await submitMemo($("nowMemoInput"), state.selectedEvent);
   });
 
   // Mobile horizontal swipe between tabs with slide transition
@@ -3261,16 +3094,7 @@ function wireM3PurposeAndRecovery() {
 
 /* ==================== Stage 2 Daily Life Cycle UI (S2-M1~M3 + Option A) ==================== */
 const S2_STATE = {
-  subTab: "morning",
-  cycle: null,
-  coreTasks: [],
   prefs: null,
-  proposal: null,
-  prevRef: null,
-  dismissedChargeSuggest: false,
-  eveningComparison: null,
-  eveningUserMap: {},
-  eveningLoadedReviewId: null,
   inboxCandidates: [],
   deliveryStatus: null
 };
@@ -3288,288 +3112,12 @@ function s2CreateMetricTile(label, value) {
   return box;
 }
 
-function renderS2Morning() {
-  const beforeBox = $("s2BeforeStartBox");
-  const afterBox = $("s2AfterStartBox");
-  const meterBox = $("s2MeterBox");
-  const prevBanner = $("s2PrevRefBanner");
-  if (!beforeBox || !afterBox) return;
-
-  const prev = S2_STATE.prevRef;
-  if (prevBanner) {
-    const handoffText = String(prev?.next_day_handoff_note || "").trim();
-    const fallbackNote = String(prev?.incomplete_reason || "").trim();
-    if (prev && !prev.already_skipped && (handoffText || fallbackNote)) {
-      prevBanner.classList.remove("hidden");
-      if ($("s2PrevRefTitle")) {
-        $("s2PrevRefTitle").textContent = handoffText
-          ? `📌 전날(${prev.kst_date}) 남긴 내일 첫 행동`
-          : `📌 이전 리뷰(${prev.kst_date}) 참고 메모`;
-      }
-      if ($("s2PrevRefBadge")) {
-        $("s2PrevRefBadge").textContent = prev.already_imported ? "✓ 오늘 후보로 가져옴" : "자동 이월 아님";
-      }
-      if ($("s2PrevRefText")) {
-        $("s2PrevRefText").textContent = handoffText || fallbackNote;
-      }
-      if ($("s2PrevRefActions")) {
-        $("s2PrevRefActions").classList.toggle("hidden", !handoffText || Boolean(prev.already_imported));
-      }
-    } else {
-      prevBanner.classList.add("hidden");
-    }
-  }
-
-  const cycle = S2_STATE.cycle;
-  const isStarted = Boolean(cycle && cycle.status === "started");
-  const hasCoreCandidate = Array.isArray(S2_STATE.coreTasks) && S2_STATE.coreTasks.length > 0;
-  beforeBox.classList.toggle("hidden", isStarted);
-  afterBox.classList.toggle("hidden", !isStarted && !hasCoreCandidate);
-  if (meterBox) meterBox.classList.toggle("hidden", !isStarted);
-  if ($("s2MotivationStrip")) $("s2MotivationStrip").classList.toggle("hidden", !isStarted);
-  if (!isStarted && !hasCoreCandidate) return;
-
-  if (isStarted) {
-    const startHhmm = cycle.morning_started_at
-      ? new Date(Date.parse(cycle.morning_started_at) + 9 * 3600 * 1000).toISOString().slice(11, 16)
-      : "06:30";
-    if ($("s2StartedAtLabel")) {
-      $("s2StartedAtLabel").textContent = cycle.is_late_start
-        ? `🕑 ${startHhmm} 기점으로 시작됨`
-        : `☀️ ${startHhmm} 정시 출발`;
-    }
-    const avail = Number(cycle.available_minutes || 0);
-    const h = Math.floor(avail / 60);
-    const m = avail % 60;
-    if ($("s2RemainTimeLabel")) {
-      $("s2RemainTimeLabel").textContent = `가용 여유 ${h > 0 ? `${h}시간 ` : ""}${m}분`;
-    }
-
-    const [sh, sm] = startHhmm.split(":").map(Number);
-    const startMin = (Number.isFinite(sh) ? sh : 6) * 60 + (Number.isFinite(sm) ? sm : 30);
-    const passedPct = Math.max(0, Math.min(100, Math.round(((startMin - 390) / 900) * 100)));
-    if ($("s2MeterPassed")) $("s2MeterPassed").style.width = `${passedPct}%`;
-    if ($("s2MeterAvail")) $("s2MeterAvail").style.width = `${100 - passedPct}%`;
-
-    const chipsEl = $("s2MorningChips");
-    if (chipsEl) {
-      chipsEl.innerHTML = "";
-      const chipTexts = [
-        cycle.morning_analysis_mode === "cloud_ai" ? "✨ 클라우드 AI (일 1회)" : "🛡 ₩0 규칙 폴백",
-        `⚡ 충돌 ${(cycle.conflicts || []).length}건`,
-        cycle.data_freshness?.health_status?.note ? `🩺 ${cycle.data_freshness.health_status.note}` : null
-      ].filter(Boolean);
-      for (const txt of chipTexts) {
-        const p = document.createElement("span");
-        p.className = "pill";
-        p.textContent = txt;
-        chipsEl.appendChild(p);
-      }
-    }
-    if ($("s2MotivationStrip")) {
-      $("s2MotivationStrip").textContent = cycle.motivation_note || "";
-      $("s2MotivationStrip").classList.toggle("fallback", cycle.morning_analysis_mode !== "cloud_ai");
-    }
-  }
-
-  const ct = S2_STATE.coreTasks[0] || null;
-  if (ct) {
-    if ($("s2CoreTitle")) $("s2CoreTitle").textContent = ct.title || "오늘의 핵심 행동";
-    if ($("s2CoreSourceBadge")) {
-      const apprLabel = ct.approval_status === "approved" ? "✓ 승인됨" : ct.approval_status === "deferred" ? "⏸ 보류됨" : "승인 대기";
-      $("s2CoreSourceBadge").textContent = `🔗 ${ct.source_kind || "candidate"} · ${apprLabel}`;
-    }
-    if ($("s2CoreWhyBanner")) $("s2CoreWhyBanner").textContent = `🧭 ${ct.selection_reason || "오늘 가장 중요한 1단계"}`;
-    if ($("s2CoreSlot")) $("s2CoreSlot").textContent = ct.start_time_kst || "-";
-    if ($("s2CoreDur")) $("s2CoreDur").textContent = `${ct.estimated_minutes || 30}분${ct.is_lite_mode ? " (초경량)" : ""}`;
-    if ($("s2CoreDone")) $("s2CoreDone").textContent = ct.done_criteria || "사용자 직접 확인";
-
-    const stepsEl = $("s2CoreStepsList");
-    if (stepsEl) {
-      stepsEl.innerHTML = "";
-      (ct.steps || []).forEach((stItem, idx) => {
-        const row = document.createElement("div");
-        row.className = "list-item";
-        const head = document.createElement("div");
-        head.className = "card-head";
-        const t = document.createElement("span");
-        t.textContent = `${idx + 1}. ${stItem.text || ""}`;
-        const d = document.createElement("span");
-        d.className = "pill";
-        d.textContent = `${stItem.minutes || 10}분`;
-        head.appendChild(t);
-        head.appendChild(d);
-        row.appendChild(head);
-        stepsEl.appendChild(row);
-      });
-    }
-    if ($("s2ExecStatusBadge")) $("s2ExecStatusBadge").textContent = ct.execution_status || "pending";
-  }
-}
-
-async function decideS2Handoff(decision) {
-  const res = await apiFetch("/api/daily/handoff/decision", {
-    method: "POST",
-    body: JSON.stringify({ decision })
-  });
-  if (!res.ok || !res.data?.ok) {
-    return showToast("전날 첫 행동 처리에 실패했습니다.");
-  }
-  await loadS2Today();
-  if (decision === "import") {
-    showToast(res.data.reused ? "이미 오늘 후보로 가져온 항목입니다." : "📥 오늘 핵심 행동 후보로 가져왔습니다! 승인 버튼을 눌러 확정해 보세요.");
-  } else {
-    showToast("⏭ 전날 첫 행동을 오늘은 건너뛰었습니다.");
-  }
-}
-
-function renderS2Daytime() {
-  const prop = S2_STATE.proposal || {
-    energy_mode: "normal",
-    workload_pct: 100,
-    rest_buffer_minutes: 10,
-    strategy: "핵심 1개 유지",
-    banner: "오늘의 기본 페이스 · 예정된 Core Task와 휴식 여유를 그대로 유지합니다.",
-    suggest_charge_day: false
-  };
-
-  document.querySelectorAll("#s2PaceSegs .s2-seg-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.s2Energy === prop.energy_mode);
-  });
-
-  const suggestCard = $("s2ChargeSuggestCard");
-  if (suggestCard) {
-    suggestCard.classList.toggle(
-      "hidden",
-      !(prop.suggest_charge_day && prop.energy_mode !== "recovery" && !S2_STATE.dismissedChargeSuggest)
-    );
-  }
-
-  const metricsEl = $("s2DaytimeMetrics");
-  if (metricsEl) {
-    metricsEl.innerHTML = "";
-    metricsEl.appendChild(s2CreateMetricTile("📊 제안 업무량", `${prop.workload_pct ?? 100}%`));
-    metricsEl.appendChild(s2CreateMetricTile("☕ 휴식 버퍼", `+${prop.rest_buffer_minutes ?? 10}분`));
-    metricsEl.appendChild(s2CreateMetricTile("🎯 적용 전략", prop.strategy || "핵심 1개 유지"));
-  }
-
-  if ($("s2DaytimeBanner")) $("s2DaytimeBanner").textContent = prop.banner || "";
-
-  const step2Box = $("s2ChargeStep2Box");
-  if (step2Box) {
-    step2Box.innerHTML = "";
-    if (prop.energy_mode === "low") {
-      step2Box.classList.remove("hidden");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "s2-charge-link";
-      const s1 = document.createElement("span");
-      s1.textContent = "🔋 오늘은 에너지를 더 아끼고 싶다면 (충전 데이)";
-      const s2 = document.createElement("span");
-      s2.textContent = "›";
-      btn.appendChild(s1);
-      btn.appendChild(s2);
-      btn.addEventListener("click", () => updateS2Condition("recovery"));
-      step2Box.appendChild(btn);
-    } else if (prop.energy_mode === "recovery") {
-      step2Box.classList.remove("hidden");
-      const row = document.createElement("div");
-      row.className = "card-head";
-      const pill = document.createElement("span");
-      pill.className = "pill";
-      pill.textContent = "🔋 충전 데이 사용 중 (무승인 일정 변경 0건)";
-      const back = document.createElement("button");
-      back.type = "button";
-      back.className = "btn outline sm";
-      back.textContent = "☀️ 기본 페이스로 복귀";
-      back.addEventListener("click", () => updateS2Condition("normal"));
-      row.appendChild(pill);
-      row.appendChild(back);
-      step2Box.appendChild(row);
-    } else {
-      step2Box.classList.add("hidden");
-    }
-  }
-}
-
-async function loadS2Evening() {
-  const res = await apiFetch("/api/daily/evening");
-  if (!res.ok || !res.data?.ok) return;
-  S2_STATE.eveningComparison = res.data.comparison || { items: [], summary: { completed: 0, deferred_or_paused: 0, unverified: 0 } };
-  const review = res.data.review;
-  renderS2Evening(review, true);
-}
-
-function renderS2Evening(review = null, syncInputs = false) {
-  const comp = S2_STATE.eveningComparison || { items: [], summary: { completed: 0, deferred_or_paused: 0, unverified: 0 } };
-  const sumEl = $("s2EveningSummaryGrid");
-  if (sumEl) {
-    sumEl.innerHTML = "";
-    sumEl.appendChild(s2CreateMetricTile("✅ 확인 완료", `${comp.summary.completed || 0}건`));
-    sumEl.appendChild(s2CreateMetricTile("⏸ 보류·중단", `${comp.summary.deferred_or_paused || 0}건`));
-    sumEl.appendChild(s2CreateMetricTile("❔ 미확인", `${comp.summary.unverified || 0}건`));
-  }
-
-  if (syncInputs && review) {
-    if ($("s2EveningAchieve")) $("s2EveningAchieve").value = review.achievements_text || "";
-    if ($("s2EveningNextAction")) $("s2EveningNextAction").value = review.next_day_handoff_note || "";
-  }
-
-  const listEl = $("s2EveningItemsList");
-  if (listEl) {
-    listEl.innerHTML = "";
-    const order = ["completed", "deferred", "unverified"];
-    const labels = { completed: "확인 완료 ✓", deferred: "보류 ⏸", paused: "중단 ⏸", unverified: "미확인 ?" };
-    for (const item of comp.items || []) {
-      const curStatus = S2_STATE.eveningUserMap[item.id] || item.status || "unverified";
-      const row = document.createElement("div");
-      row.className = "list-item";
-      row.style.cursor = "pointer";
-      const head = document.createElement("div");
-      head.className = "card-head";
-      const t = document.createElement("span");
-      t.textContent = item.title || "";
-      const b = document.createElement("span");
-      b.className = "pill";
-      b.textContent = labels[curStatus] || curStatus;
-      head.appendChild(t);
-      head.appendChild(b);
-      row.appendChild(head);
-      row.addEventListener("click", () => {
-        const next = order[(order.indexOf(curStatus) + 1) % order.length];
-        S2_STATE.eveningUserMap[item.id] = next;
-        item.status = next;
-        comp.summary = {
-          completed: comp.items.filter((i) => i.status === "completed").length,
-          deferred_or_paused: comp.items.filter((i) => i.status === "deferred" || i.status === "paused").length,
-          unverified: comp.items.filter((i) => i.status === "unverified").length
-        };
-        renderS2Evening(review, false);
-      });
-      listEl.appendChild(row);
-    }
-  }
-
-  const strip = $("s2GoodnightStrip");
-  if (strip && review?.goodnight_message) {
-    strip.classList.remove("hidden");
-    strip.textContent = review.goodnight_message;
-    strip.classList.toggle("fallback", review.goodnight_mode !== "cloud_ai");
-  }
-}
-
-async function loadS2Today() {
-  if (!$("s2DailyLifecycleCard")) return;
+async function loadS2Prefs() {
   const res = await apiFetch("/api/daily/today");
   if (!res.ok || !res.data?.ok) return;
   S2_STATE.prefs = res.data.prefs || null;
-  S2_STATE.cycle = res.data.cycle || null;
-  S2_STATE.coreTasks = res.data.core_tasks || [];
-  S2_STATE.proposal = res.data.adaptive_proposal || null;
-  S2_STATE.prevRef = res.data.previous_review_reference || null;
 
   if (S2_STATE.prefs) {
-    if ($("s2LifecycleModePill")) $("s2LifecycleModePill").textContent = `${S2_STATE.prefs.morning_time_kst || "06:30"} 기준`;
     if ($("s2PrefMorning")) $("s2PrefMorning").value = S2_STATE.prefs.morning_time_kst || "06:30";
     if ($("s2PrefEvening")) $("s2PrefEvening").value = S2_STATE.prefs.evening_time_kst || "21:30";
     if ($("s2PrefDndStart")) $("s2PrefDndStart").value = S2_STATE.prefs.dnd_start_kst || "22:30";
@@ -3580,70 +3128,6 @@ async function loadS2Today() {
       $("s2InboxEmailScopeBadge").textContent = emailOn ? "✉️ 메일 범위 켜짐" : "메일 기본 꺼짐";
     }
   }
-
-  renderS2Morning();
-  renderS2Daytime();
-}
-
-async function startS2Morning(useAi = true) {
-  const res = await apiFetch("/api/daily/morning/start", {
-    method: "POST",
-    body: JSON.stringify({ use_ai: useAi })
-  });
-  if (!res.ok || !res.data?.ok) {
-    showToast("아침 시작 계획을 불러오지 못했습니다.");
-    return;
-  }
-  S2_STATE.cycle = res.data.cycle;
-  S2_STATE.coreTasks = res.data.core_tasks || [];
-  renderS2Morning();
-  showToast(res.data.reused ? "오늘 이미 시작된 계획을 불러왔습니다." : "☀️ 오늘 하루 시작 계획이 준비되었습니다!");
-}
-
-async function decideS2CoreTask(decision) {
-  const ct = S2_STATE.coreTasks[0];
-  if (!ct?.id) return showToast("먼저 [오늘 하루 시작!] 또는 [후보 가져오기]를 눌러주세요.");
-  const res = await apiFetch(`/api/daily/core-task/${ct.id}/decision`, {
-    method: "POST",
-    body: JSON.stringify({ decision, expected_updated_at: ct.updated_at })
-  });
-  if (res.status === 409) {
-    showToast("다른 기기에서 변경한 내용이 있습니다. 최신 상태를 확인한 뒤 다시 시도해 주세요.");
-    return loadS2Today();
-  }
-  if (!res.ok || !res.data?.ok) return showToast("처리에 실패했습니다.");
-  S2_STATE.coreTasks[0] = res.data.task;
-  renderS2Morning();
-  showToast(decision === "reduce" ? "🪶 10분 초경량 버전으로 축소했습니다!" : decision === "approve" ? "✅ 핵심 행동으로 승인되었습니다!" : "⏸ 오늘 핵심 행동을 보류했습니다.");
-}
-
-async function updateS2CoreStatus(executionStatus) {
-  const ct = S2_STATE.coreTasks[0];
-  if (!ct?.id) return showToast("먼저 [오늘 하루 시작!]을 눌러주세요.");
-  const res = await apiFetch(`/api/daily/core-task/${ct.id}/status`, {
-    method: "POST",
-    body: JSON.stringify({ execution_status: executionStatus, user_confirmed: true, expected_updated_at: ct.updated_at })
-  });
-  if (res.status === 409) {
-    showToast("다른 기기에서 변경한 내용이 있습니다. 최신 상태를 확인한 뒤 다시 시도해 주세요.");
-    return loadS2Today();
-  }
-  if (!res.ok || !res.data?.ok) return showToast("상태 저장에 실패했습니다.");
-  S2_STATE.coreTasks[0] = res.data.task;
-  renderS2Morning();
-  showToast(`수행 상태 확인됨: ${executionStatus}`);
-}
-
-async function updateS2Condition(energyMode) {
-  const res = await apiFetch("/api/daily/condition", {
-    method: "POST",
-    body: JSON.stringify({ energy_mode: energyMode })
-  });
-  if (!res.ok || !res.data?.ok) return showToast("컨디션 변경에 실패했습니다.");
-  S2_STATE.cycle = res.data.cycle;
-  S2_STATE.proposal = res.data.proposal;
-  renderS2Daytime();
-  showToast(`페이스 전환: ${res.data.proposal?.ui_label || energyMode}`);
 }
 
 async function runS2GoalCheck(saveAsIdea = false) {
@@ -3662,38 +3146,6 @@ async function runS2GoalCheck(saveAsIdea = false) {
   if (saveAsIdea) showToast("💡 D1 메모함에 아이디어를 안전 보관했습니다!");
 }
 
-async function submitS2EveningReview(status = "completed") {
-  const achEl = $("s2EveningAchieve");
-  const nextEl = $("s2EveningNextAction");
-  const candEl = $("s2EveningCandidateInput");
-  const payload = {
-    status,
-    user_confirmed_map: S2_STATE.eveningUserMap,
-    use_ai: status === "completed"
-  };
-  if (achEl) payload.achievements_text = String(achEl.value || "").trim();
-  if (nextEl) payload.next_day_handoff_note = String(nextEl.value || "").trim();
-  if (candEl && String(candEl.value || "").trim()) {
-    payload.memory_candidate_text = String(candEl.value || "").trim();
-  }
-
-  const res = await apiFetch("/api/daily/evening/review", {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
-  if (!res.ok || !res.data?.ok) return showToast("저녁 리뷰 저장에 실패했습니다.");
-  if (res.data.safety_override) {
-    if ($("s2GoodnightStrip")) {
-      $("s2GoodnightStrip").classList.remove("hidden");
-      $("s2GoodnightStrip").textContent = res.data.guidance_text || "";
-    }
-    return;
-  }
-  renderS2Evening(res.data.review, true);
-  showToast(status === "skipped" ? "⏭ 오늘 리뷰를 건너뛰었습니다 (정상 처리)." : "🌙 오늘 해낸 일과 내일 첫 행동이 저장되었습니다!");
-  if (payload.memory_candidate_text) loadMemoryPurposeView(M3_STATE.purposeView);
-}
-
 async function loadS2PatternSummary(period = "weekly") {
   const res = await apiFetch(`/api/daily/patterns?period=${encodeURIComponent(period)}`);
   if (!res.ok || !res.data?.ok || !res.data.pattern) {
@@ -3704,9 +3156,8 @@ async function loadS2PatternSummary(period = "weekly") {
   const grid = $("s2PatternMetrics");
   if (grid) {
     grid.innerHTML = "";
-    grid.appendChild(s2CreateMetricTile("📅 기록 일수", `${p.metrics?.recorded_days ?? 0}/${p.window_days}일`));
-    grid.appendChild(s2CreateMetricTile("☀️ 아침 시작", `${p.metrics?.morning_started_days ?? 0}일`));
-    grid.appendChild(s2CreateMetricTile("🌙 저녁 리뷰", `${p.metrics?.evening_completed_days ?? 0}일`));
+    grid.appendChild(s2CreateMetricTile("기록한 날", `${p.metrics?.recorded_days ?? 0}/${p.window_days}일`));
+    grid.appendChild(s2CreateMetricTile("하루 마무리", `${p.metrics?.evening_completed_days ?? 0}일`));
   }
   if ($("s2PatternInsight")) {
     $("s2PatternInsight").textContent = `${p.gentle_insight || ""} · ${p.non_diagnostic_notice || ""}`;
@@ -4102,7 +3553,6 @@ async function saveS2Prefs() {
   });
   if (!res.ok || !res.data?.ok) return showToast("설정 저장에 실패했습니다.");
   S2_STATE.prefs = res.data.prefs;
-  if ($("s2LifecycleModePill")) $("s2LifecycleModePill").textContent = `${S2_STATE.prefs.morning_time_kst} 기준`;
   if ($("s2InboxEmailScopeBadge")) {
     $("s2InboxEmailScopeBadge").textContent = emailOn ? "✉️ 메일 범위 켜짐" : "메일 기본 꺼짐";
   }
@@ -4111,53 +3561,11 @@ async function saveS2Prefs() {
 }
 
 function wireS2DailyLifecycle() {
-  const panelMap = {
-    morning: ["s2PanelMorning", "☀️ 오늘 하루 시작"],
-    daytime: ["s2PanelDaytime", "⚡ 일상 지원 (안 A)"],
-    evening: ["s2PanelEvening", "🌙 수고했어, 오늘도"],
-    prefs: ["s2PanelPrefs", "🔔 알림·DND · 발송 상태"]
-  };
-  document.querySelectorAll("#s2SubTabs .s2-subtab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const t = btn.dataset.s2Tab || "morning";
-      S2_STATE.subTab = t;
-      document.querySelectorAll("#s2SubTabs .s2-subtab").forEach((b) => {
-        b.classList.toggle("active", b.dataset.s2Tab === t);
-        b.setAttribute("aria-selected", b.dataset.s2Tab === t ? "true" : "false");
-      });
-      for (const [k, [id, heading]] of Object.entries(panelMap)) {
-        $(id)?.classList.toggle("hidden", k !== t);
-        if (k === t && $("s2PanelHeading")) $("s2PanelHeading").textContent = heading;
-      }
-      if (t === "evening") loadS2Evening();
-      if (t === "prefs") loadS2DeliveryStatus();
-    });
+  $("notifyPrefs").addEventListener("toggle", (e) => {
+    if (e.target.open) loadS2DeliveryStatus();
   });
-
-  $("btnS2StartMorning")?.addEventListener("click", () => startS2Morning(true));
-  $("btnS2StartMorningFallback")?.addEventListener("click", () => startS2Morning(false));
-  $("btnS2ImportHandoff")?.addEventListener("click", () => decideS2Handoff("import"));
-  $("btnS2SkipHandoff")?.addEventListener("click", () => decideS2Handoff("skip"));
-  $("btnS2ApproveCore")?.addEventListener("click", () => decideS2CoreTask("approve"));
-  $("btnS2ReduceCore")?.addEventListener("click", () => decideS2CoreTask("reduce"));
-  $("btnS2DeferCore")?.addEventListener("click", () => decideS2CoreTask("defer"));
-  $("btnS2ExecDone")?.addEventListener("click", () => updateS2CoreStatus("completed"));
-  $("btnS2ExecPause")?.addEventListener("click", () => updateS2CoreStatus("paused"));
-  $("btnS2GoRecovery")?.addEventListener("click", () => switchTab("recovery"));
-
-  document.querySelectorAll("#s2PaceSegs .s2-seg-btn").forEach((btn) => {
-    btn.addEventListener("click", () => updateS2Condition(btn.dataset.s2Energy || "normal"));
-  });
-  $("btnS2AcceptCharge")?.addEventListener("click", () => updateS2Condition("recovery"));
-  $("btnS2DismissCharge")?.addEventListener("click", () => {
-    S2_STATE.dismissedChargeSuggest = true;
-    renderS2Daytime();
-  });
-
   $("btnS2GoalCheck")?.addEventListener("click", () => runS2GoalCheck(false));
   $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
-  $("btnS2SaveEvening")?.addEventListener("click", () => submitS2EveningReview("completed"));
-  $("btnS2SkipEvening")?.addEventListener("click", () => submitS2EveningReview("skipped"));
   $("btnS2PatternWeekly")?.addEventListener("click", () => loadS2PatternSummary("weekly"));
   $("btnS2PatternMonthly")?.addEventListener("click", () => loadS2PatternSummary("monthly"));
 
@@ -4193,6 +3601,19 @@ nowCard = mountNow({
   onNavigateToday: () => switchTab("today"),
   onNavigateTasks: () => switchTab("tasks"),
   onNavigateRecovery: () => switchTab("recovery"),
+  onNavigateCalendar: () => switchTab("calendar"),
+  onNavigateMemo: () => {
+    switchTab("memo");
+    $("memoArchiveAddInput").focus();
+  },
+  onOpenWeather: () => $("weatherModal").showModal(),
+  onOpenEvent: (evt) => openEventModal(evt),
+  onEnergy: applyEnergyMode,
+  eventNote: (evt) => {
+    const left = (state.subTodosByEvent[evt.id] || []).filter((t) => !t.done).length;
+    return `할 일 ${left}개, 메모 ${eventMemos(evt).length}개`;
+  },
+  demoEvents: () => state.events,
   onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
   onDayStart: (minutes) => { $("dayStartInput").value = formatHHMMFromMinutes(minutes); }
 });
@@ -4232,7 +3653,7 @@ loadWeather();
 syncWithBackend().then(() => {
   loadMemoryPurposeView("direction");
   loadRecoverySessions();
-  loadS2Today();
+  loadS2Prefs();
 });
 setInterval(() => {
   if (state.calendarView === "day") renderTimetable();

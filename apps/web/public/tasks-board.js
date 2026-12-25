@@ -20,8 +20,10 @@ import {
   lengthChoices,
   openSubtasks,
   pickedLength,
+  taskLength,
 } from "./tasks-model.js";
-import { hm } from "./now-model.js";
+import { hm, todayKst } from "./now-model.js";
+import { lightTasks } from "./today-model.js";
 import { targets } from "./overdue-model.js";
 export const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -138,7 +140,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   root.innerHTML = `<link rel="stylesheet" href="/tasks.css"><main><div class="top"><h1><button id="home">할 일</button></h1><button id="add" aria-label="할 일 추가"><svg viewBox="0 0 18 18"><path d="M9 2v14M2 9h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button></div>
 <div class="dial" id="dial" role="tablist" aria-label="보기">
 <div id="lbs"></div><button id="push">PUSH</button></div><div class="base"></div>
-<div class="sw" id="sw" role="radiogroup" aria-label="정렬"><i id="th"></i><button role="radio" id="s0">우선순위순</button><button role="radio" id="s1">시간순</button><button role="radio" id="s2">최근 추가순</button></div><div id="notice" role="status"></div><div id="list"></div></main>
+<div class="sw" id="sw" role="radiogroup" aria-label="정렬"><i id="th"></i><button role="radio" id="s0">우선순위순</button><button role="radio" id="s1">시간순</button><button role="radio" id="s2">최근 추가순</button></div><div id="notice" role="status"></div><div id="list"></div><div id="soft" hidden><p id="sfp"></p><div id="sfl"></div><button type="button" id="sfb"></button></div></main>
 <div id="toast" role="status" hidden><span></span><button>되돌리기</button></div>
 <dialog id="dlg"><form id="form"><div class="hd"><h2 id="dt">할 일 추가</h2><button type="button" id="x" aria-label="닫기">✕</button></div>
 <div class="tt"><input id="title" aria-label="제목" placeholder="할 일 제목" required  autocomplete="off"><button type="button" id="star" aria-label="별표"><svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5l-5.9 3.1 1.2-6.5L2.5 9.5l6.6-.9z"/></svg></button></div>
@@ -351,6 +353,36 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     S.chk = S.chk.filter((id) => find(id) && !find(id).arc);
     refresh();
   }
+  // Low energy shows only short tasks and rest shows none, until the owner asks to see
+  // everything. Leaving the tab brings the short view back.
+  let energy = "normal";
+  let showAll = false;
+  function drawSoft() {
+    const soft = energy !== "normal" && !showAll;
+    root.querySelector("main").classList.toggle("soft", soft);
+    $("soft").hidden = !soft;
+    if (!soft) return;
+    const rest = energy === "rest";
+    const rows = rest ? [] : lightTasks(S, todayKst());
+    $("sfp").textContent = rest
+      ? "쉬는 날이라 할 일은 접어 뒀어요. 못 한 일로 세지 않아요."
+      : rows.length
+        ? "30분 안에 끝나는 것만 골랐어요"
+        : "30분 안에 끝나는 일은 없어요";
+    $("sfl").hidden = !rows.length;
+    $("sfl").innerHTML = rows
+      .map((x) => `<button type="button" class="sr" data-id="${esc(x.id)}"><b>${taskLength(x, S.chk)}분</b><i></i><span>${esc(x.t)}</span></button>`)
+      .join("");
+    $("sfb").textContent = rest ? "그래도 볼래" : "전체 보기";
+  }
+  $("sfl").onclick = (e) => {
+    const b = e.target.closest("[data-id]");
+    if (b) open(find(b.dataset.id));
+  };
+  $("sfb").onclick = () => {
+    showAll = true;
+    draw();
+  };
   function writable() {
     if (blocked || liveMode !== connected()) {
       say("연결 상태를 확인해 주세요.");
@@ -630,6 +662,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       } catch {}
     };
   function draw() {
+    drawSoft();
     const G = [0, 1, 2, 3].map((g) => live().filter((x) => grp(x) == g));
     N.forEach((t, i) => {
       const b = $("t" + i);
@@ -1129,13 +1162,14 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   document.addEventListener("visibilitychange", midnight);
   turn(0);
   refresh();
-  function addNoDate(title) {
+  // Without a date unless one is given.
+  function addNoDate(title, date = "") {
     const clean = String(title || "").trim();
     if (!clean) return Promise.resolve({ ok: false, code: "INVALID_TITLE" });
     if (!writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
     const x = {
       t: clean,
-      d: "",
+      d: date,
       time: "",
       dl: "",
       m: "",
@@ -1262,6 +1296,12 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   }
   return {
     load,
+    setEnergy(mode) {
+      if (energy === mode && !showAll) return;
+      energy = mode;
+      showAll = false;
+      drawSoft();
+    },
     connectionChecked() { checkedConnection = true; notify(); },
     replan: {
       find, resolve, refresh, enqueue,
@@ -1285,6 +1325,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     showList(tab) {
       S.box = false;
       S.tab = tab;
+      showAll = true;
       draw();
       turn(-ring.indexOf(tab) * 72);
     },

@@ -3,7 +3,10 @@ import { moment } from "./overdue-model.js";
 import { mountPhoneAlarm, phoneView } from "./phone-alarm.js";
 import { mountReplan } from "./replan-board.js";
 import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from "./tasks-model.js";
+import { plantImage } from "./pixel-ui.js";
 import * as PX from "./pixel-plants.js";
+import { isNight, mountSky } from "./sky.js";
+import { TODAY_CARDS, TODAY_DIALOGS, mountToday } from "./today-board.js";
 import {
   CAT_VIDEOS,
   DEFAULT_PLAN,
@@ -85,11 +88,17 @@ export function mountNow({
   tasks,
   api: rawApi,
   connected: isConnected,
-  getWeather = () => "",
   onNavigateChat = () => {},
   onNavigateToday = () => {},
   onNavigateTasks = () => {},
   onNavigateRecovery = () => {},
+  onNavigateCalendar = () => {},
+  onNavigateMemo = () => {},
+  onOpenWeather = () => {},
+  onOpenEvent = () => {},
+  onEnergy = () => {},
+  eventNote = () => "",
+  demoEvents = () => [],
   onFiveEnd = () => {},
   onDayStart = () => {},
   lockBackground = (locked) => {
@@ -120,14 +129,16 @@ export function mountNow({
 
   cardRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="now" aria-label="지금 할 일">
+  <div id="win" aria-hidden="true"><div><canvas id="sky" width="192" height="344"></canvas><i id="frm"></i></div><u id="shd"></u></div>
   <div class="nt"><h2 id="nh">지금</h2><span id="ndw">
+    <button type="button" id="wth" aria-label="날씨 보기"><img id="wti" src="/assets/icons/sun.svg" width="20" height="20" alt="" /></button>
     <span id="nd"></span>
     <button type="button" id="openChat" aria-label="대화 열기">
-      <img src="/assets/icons/px-chat.svg" width="20" height="20" alt="" />
+      <img src="/assets/icons/cat.svg" width="22" height="22" alt="" />
     </button>
   </span></div>
   <button id="pl" type="button" aria-label="오늘의 식물, 정원 보기">
-    <canvas id="plc" width="32" height="42"></canvas>
+    <img id="pli" src="/assets/icons/plant-1.svg" width="60" height="75" alt="" />
     <span><span id="plg">오늘 식물</span><b id="plt"></b><span id="pls"></span></span>
   </button>
   <p id="why"></p>
@@ -140,12 +151,12 @@ export function mountNow({
   </div>
   <p id="sub"></p>
   <div class="gain" id="g1"></div>
-  <div class="nb"><button id="fin" type="button">실행하기</button><button id="other" type="button" hidden>다른 일</button></div>
+  <div class="nb"><button id="fin" type="button"><img id="fic" src="/assets/icons/can.svg" width="86" height="36" alt="" /><span id="fit">실행하기</span></button><button id="other" type="button" hidden>다른 일</button></div>
   <div class="low"><button id="hate" type="button" hidden>하기 싫어</button><button id="bank" type="button" hidden></button></div>
-</section><div id="til" hidden>
+  <div id="til" hidden>
   <button type="button" data-go="0"><svg viewBox="0 0 20 20" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 3.75H2.5V6.25H5zM17.5 3.75H7.5V6.25H17.5zM5 8.75H2.5V11.25H5zM17.5 8.75H7.5V11.25H17.5zM5 13.75H2.5V16.25H5zM17.5 13.75H7.5V16.25H17.5z"/></svg><span id="ti0"></span></button>
   <button type="button" data-go="3"><svg viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM0 1h1v1h-1zM7 1h1v1h-1zM0 2h1v1h-1zM3 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM0 6h1v1h-1zM7 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1z"/></svg><span id="ti3"></span></button>
-</div><div id="alr" hidden><span>제시간에 알려 줄까요?</span><button type="button">알림 켜기</button></div><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>`;
+</div></section><div id="alr" hidden><span>제시간에 알려 줄까요?</span><button type="button">알림 켜기</button></div><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>${TODAY_CARDS}`;
 
   ovRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="foc" aria-label="하는 중" hidden><div class="fi">
@@ -204,11 +215,11 @@ export function mountNow({
   <span class="q">얼마나 쓸까요?</span><div class="ch" id="umh"></div><button class="go" id="usg" type="submit"></button>
 </form></dialog>
 <dialog id="gar" aria-labelledby="gh"><div class="pg"><div class="ph"><button class="home" id="h4" type="button">처음으로</button><div class="pt3" id="gt" role="tablist"></div><h2 id="gh"></h2><p id="gp"></p><button id="wkb" type="button"></button></div><div id="sc"></div></div></dialog>
-<dialog id="wis" aria-labelledby="wih"><form class="pg" id="wif"><button class="home" id="h5" type="button">처음으로</button><h2 id="wih" style="margin-top:14px">내가 바라는 것</h2><p class="ld">할 일마다 내용에 맞는 문구가 보여요.<br>한 번만 적어 두면 돼요.</p><div id="wl"></div><p class="tip"><b>이렇게 골라요</b>할 일 제목에 '기출'이 있으면 '기출'을 적어 둔 문구가 나와요. 맞는 단어가 없으면 문구를 비워 둬요.</p><button class="go" id="wis2" type="submit">저장</button></form></dialog>
+<dialog id="wis" aria-labelledby="wih"><form class="pg" id="wif"><button class="home" id="h5" type="button">처음으로</button><h2 id="wih" style="margin-top:14px">잊지 말아야 할 본질</h2><p class="ld">할 일마다 내용에 맞는 문구가 보여요.<br>한 번만 적어 두면 돼요.</p><div id="wl"></div><p class="tip"><b>이렇게 골라요</b>할 일 제목에 '기출'이 있으면 '기출'을 적어 둔 문구가 나와요. 맞는 단어가 없으면 문구를 비워 둬요.</p><button class="go" id="wis2" type="submit">저장</button></form></dialog>
 <section id="rp" data-no-swipe="true" aria-label="오늘 다시 짜기" hidden><div class="fi" id="rb"></div></section>
 <section id="as" data-no-swipe="true" aria-label="할 일 알림" hidden><div class="fi" id="asb"></div></section>
 <section id="ov" data-no-swipe="true" aria-label="밀린 일 하나씩 고르기" hidden><div class="fi" id="ob"></div></section>
-<div id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>`;
+${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>`;
 
   const storageKey = () =>
     connected() ? "sonseo.now.live.v1" : "sonseo.now.demo.v1";
@@ -237,12 +248,18 @@ export function mountNow({
   let flushing = false;
   const sentEvents = new Map();
   let flushTimer = null;
-  let weatherText = getWeather() || "";
+  let weather = "sun";
   let currentKey = "";
   let currentView = null;
   let afterKey = "";
   let afterSig = "";
   let plantKey = "";
+  // The phone notice carries the plant as a picture, so it is also painted off screen.
+  const plantCanvas = Object.assign(document.createElement("canvas"), { width: 32, height: 42 });
+  // What the today tab puts on the card in place of the usual task.
+  let instead = null;
+  // The cat video of a rest day. It belongs to no task and is not stored.
+  let lounge = null;
   let awayAt = 0;
   // When the app was last opened, while the greeting for a long absence is due.
   let lastSeen = null;
@@ -770,15 +787,23 @@ export function mountNow({
     }
   }
 
-  function renderPlant(done, left) {
-    const info = plantText(done, left);
+  function finText(text, can = false) {
+    $c("fit").textContent = text;
+    $c("fic").hidden = !can;
+  }
+
+  function renderPlant(done, left, own = {}) {
+    const info = { ...plantText(done, left) };
+    if (own.title) info.title = own.title;
+    if (own.text) info.subtitle = own.text;
+    const src = `/assets/icons/plant-${own.stage === 0 ? 1 : plantImage(info.stage, info.full)}.svg`;
+    if (!$c("pli").src.endsWith(src)) $c("pli").src = src;
     const key = `${done}/${info.total}`;
     if (plantKey !== key) {
       plantKey = key;
       const sprite = PX.sprite(info.stage, info.full, 1);
-      const canvas = $c("plc");
-      canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
-      paintCanvas(canvas, sprite);
+      plantCanvas.getContext("2d")?.clearRect(0, 0, 32, 42);
+      paintCanvas(plantCanvas, sprite);
     }
     $c("plt").textContent = info.title;
     $c("pls").textContent = info.subtitle;
@@ -890,7 +915,7 @@ export function mountNow({
   }
 
   function onYoutubeMessage(e) {
-    const a = L.timer.aft;
+    const a = L.timer.aft || lounge;
     if (!a || a.step !== "cat" || !videoIframe) return;
     if (e.origin === "https://www.youtube-nocookie.com" && e.source === videoIframe.contentWindow) {
       clearInterval(videoListenTimer);
@@ -916,7 +941,7 @@ export function mountNow({
       a.vid = next;
       videoIframe = null;
       videoFailed = false;
-      queueStateChange(["timer"]);
+      if (a !== lounge) queueStateChange(["timer"]);
       renderCatBox(a);
     }
   }
@@ -1303,8 +1328,35 @@ export function mountNow({
     }
   }
 
+  function openLounge() {
+    readyAudio();
+    lounge = { step: "cat", vid: nextVideoIndex(lounge?.vid) };
+    videoTried = new Set([lounge.vid]);
+    videoFailed = false;
+    videoActive = true;
+    videoStatusText = "영상이 끝나면 여기서 멈춰요.";
+    videoIframe = null;
+    $o("aft").dataset.s = "cat";
+    $o("ab").innerHTML =
+      `<div class="nt"><button class="home" data-af="shut" type="button">처음으로</button><span></span></div>` +
+      `<div id="vd"></div><p class="vp" id="vp"></p>` +
+      `<div class="en"><button class="ab sb" type="button" data-af="next">다른 영상 보기</button></div>`;
+    renderCatBox(lounge);
+    render();
+    $o("ab").querySelector(".home").focus({ preventScroll: true });
+  }
+  function closeLounge() {
+    lounge = null;
+    stopCatVideo();
+    render();
+  }
+
   function renderAfter() {
     const a = L.timer.aft;
+    if (!a && lounge) {
+      $o("aft").hidden = false;
+      return;
+    }
     $o("aft").hidden = !a || Boolean(a.peek);
     if (!a || a.peek) {
       if (!a) stopCatVideo();
@@ -1504,7 +1556,7 @@ export function mountNow({
       if (L.timer.peek && !L.timer.won) {
         $c("nh").textContent = R.hz ? "멈춤" : "하는 중";
         $c("why").textContent = !clocked ? tLabel : over ? "5분 해냈어요" : `${mmss(ms)} 남음`;
-        $c("fin").textContent = R.hz ? "이어서 하기" : "하던 일로 돌아가기";
+        finText(R.hz ? "이어서 하기" : "하던 일로 돌아가기");
         $c("other").hidden = true;
         $c("hate").hidden = true;
       }
@@ -1545,7 +1597,7 @@ export function mountNow({
           : ms
             ? `${mmss(ms)} 남음`
             : "다 쉬었어요";
-        $c("fin").textContent = "보던 화면으로 돌아가기";
+        finText("보던 화면으로 돌아가기");
         $c("other").hidden = true;
         $c("hate").hidden = true;
       }
@@ -1585,9 +1637,34 @@ export function mountNow({
       render();
     },
   });
+  let front = null;
+  const daily = mountToday({
+    card: $c, overlay: $o, tasks, api, connected, nowFn, storage, say, buzz, render, overdue,
+    onEnergy, onNavigateCalendar, onNavigateMemo, onOpenEvent, eventNote, demoEvents,
+    view: () => currentView,
+    start(id) {
+      pass = pass.filter((p) => p !== id);
+      front = null;
+      beginRun(id);
+    },
+    async bringForward(id, today) {
+      const task = tasks.replan.find(id);
+      if (!task) return;
+      if (!task.d || !runsToday(task, today)) {
+        const r = await tasks.setDueDate(id, today);
+        if (!r.ok) return say("오늘로 옮기지 못했어요");
+      }
+      pass = pass.filter((p) => p !== id);
+      front = id;
+      render();
+      scrollTo(0, 0);
+      $c("fin").focus({ preventScroll: true });
+    },
+  });
+  const sky = mountSky({ canvas: $c("sky"), frame: $c("frm"), shade: $c("shd"), nowFn });
+  $c("wth").onclick = () => onOpenWeather();
   // A tapped notice brings its task to the front; "go" starts it as well.
   let called = null;
-  let front = null;
   async function answer(action) {
     called = action;
     const loaded = () => {
@@ -1633,6 +1710,7 @@ export function mountNow({
     queueStateChange(["timer"]);
     render();
     scrollTo(0, 0);
+    lounge = null;
     if (!same) $c("big").focus({ preventScroll: true });
   }
   const alarm = mountPhoneAlarm({ overlay: $o, line: $c("alr"), say, buzz, render, act: answer });
@@ -1661,9 +1739,13 @@ export function mountNow({
     const rp = replan.sync(tState, today, inUse || back);
     // Days away come first, then today's tasks whose time has passed.
     // A task called up by its notice stays in front until the app is left.
-    const greet = !front && (back || rp.greet);
+    // Low energy and rest days ask for nothing that was missed.
+    const mode = daily.mode();
+    const greet = !front && mode === "normal" && (back || rp.greet);
+    if (mode !== "normal") $c("rps").hidden = true;
     $c("now").classList.toggle("bk", greet);
-    $c("nd").textContent = greet ? weatherText : formatHeaderDate(today, weatherText);
+    $c("nd").textContent = greet ? "" : formatHeaderDate(today);
+    $c("wti").src = `/assets/icons/${weather !== "sun" ? `weather-${weather}` : isNight(now) ? "moon" : "sun"}.svg`;
     const view = pickCurrent({
       items: tState.items,
       chk: tState.chk,
@@ -1679,13 +1761,25 @@ export function mountNow({
 
     const todayLeft = todayTopTasks(tState.items, today).length;
     const todayDone = getDoneToday();
-    renderPlant(todayDone, todayLeft);
-
     const reviewing = overdue.sync(inUse || rp.open);
     ovRoot.host.toggleAttribute("data-overdue", reviewing);
     const x = view.task;
     const step = view.step;
     const later = view.later;
+    daily.update({
+      greet,
+      busy: inUse,
+      done: todayDone,
+      chosen: Boolean(front),
+      ready: !unavailableTasks && (!connected() || tState.liveMode),
+    });
+    instead =
+      unavailableTasks || greet || inUse || front
+        ? null
+        : daily.card({ task: x, title: step?.t ?? x?.t, left: todayLeft, done: todayDone });
+    renderPlant(todayDone, todayLeft, instead?.plant);
+    $c("other").textContent = "다른 일";
+    $c("hate").textContent = "하기 싫어";
     const didMin = x && L.timer.ms[x.id] ? Math.floor(L.timer.ms[x.id] / 60_000) : -1;
 
     if (unavailableTasks) {
@@ -1700,7 +1794,7 @@ export function mountNow({
         ? "마지막 목록으로 대기 중이에요. 연결이 돌아오면 다시 불러올게요."
         : "잠시만 기다려 주세요.";
       $c("g1").innerHTML = "";
-      $c("fin").textContent = "다시 불러오기";
+      finText("다시 불러오기");
       $c("other").hidden = true;
       $c("hate").hidden = true;
     } else {
@@ -1734,20 +1828,34 @@ export function mountNow({
           : view.totalSteps && !view.remainingSteps
             ? "단계를 모두 끝냈어요. 완료를 누르면 마무리돼요."
             : stripHttpUrls(x.m || "");
-      const rw = x ? L.rewards[x.id] : null;
       const wishText = x ? pickWish(L.wishes, x.t) : "";
       $c("g1").innerHTML = x
-        ? (rw
-            ? `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>`
-            : "") +
-          (wishText
-            ? `<button type="button" id="wg"><b>내가 바라는 것</b>${esc(wishText)}</button>`
-            : `<button type="button" id="wg" class="lk">이 일로 바라는 것 적기</button>`)
+        ? `<button type="button" id="wg"${wishText ? "" : ' class="lk"'}>${esc(wishText) || "잊지 말아야 할 본질 적기"}</button>`
         : "";
       if (x && $c("g1").innerHTML) $c("sub").textContent = "";
-      $c("fin").textContent = !x ? "할 일 추가" : didMin >= 0 ? "이어서 하기" : "실행하기";
+      finText(!x ? "할 일 추가" : didMin >= 0 ? "이어서 하기" : "실행하기", Boolean(x));
       $c("other").hidden = view.queue.length < 2;
       $c("hate").hidden = !x || Boolean(L.timer.run);
+    }
+
+    if (instead) {
+      if (instead.head) $c("nh").textContent = instead.head;
+      if (instead.big) {
+        $c("why").textContent = instead.why;
+        $c("big").textContent = instead.big;
+        $c("big").className = instead.big.length > 18 ? "long" : "";
+        $c("big").disabled = instead.fin[1] !== "five";
+        $c("big").setAttribute("aria-label", instead.big);
+        $c("sub").textContent = instead.line;
+        $c("g1").innerHTML = "";
+        finText(instead.fin[0], Boolean(instead.water));
+      }
+      for (const id of ["other", "hate"]) {
+        const own = instead[id];
+        if (own) $c(id).textContent = own[0];
+        if (own || own === null) $c(id).hidden = !own;
+      }
+      if (mode === "rest") $c("hate").hidden = true;
     }
 
     const bank = getBank();
@@ -1776,7 +1884,7 @@ export function mountNow({
             ? `오늘 ${hm(rp.left)} 남았어요`
             : "&nbsp;");
       $c("g1").innerHTML = "";
-      $c("fin").textContent = "다시 시작";
+      finText("다시 시작");
       $c("other").hidden = $c("hate").hidden = $c("bank").hidden = true;
       $c("ti0").textContent = "오늘 할 일" + (back ? ` ${count(0)}` : "");
       $c("ti3").textContent = "지난 할 일" + (back ? ` ${count(3)}` : "");
@@ -1793,7 +1901,7 @@ export function mountNow({
       $c("big").disabled = true;
       $c("sub").textContent = "마음 편히 놀아요. 해내고 얻은 시간이에요.";
       $c("g1").innerHTML = "";
-      $c("fin").textContent = "다 놀았어요";
+      finText("다 놀았어요");
       $c("other").hidden = true;
       $c("hate").hidden = true;
     }
@@ -1816,7 +1924,7 @@ export function mountNow({
       const wishText = pickWish(L.wishes, x.t);
       $o("g2").innerHTML =
         `<p><b>${step ? "단계를 모두 끝내면" : "끝내면"}</b>${esc(rw.t)} ${hm(rw.m)}</p>` +
-        (wishText ? `<p><b>내가 바라는 것</b>${esc(wishText)}</p>` : "");
+        (wishText ? `<p><b>잊지 말아야 할 본질</b>${esc(wishText)}</p>` : "");
       $o("fm").textContent = stripHttpUrls(x.m || "");
       $o("fl").innerHTML = safeHttpUrls(x.m || "")
         .map(
@@ -1840,10 +1948,10 @@ export function mountNow({
 
     renderAfter();
     const anyOverlay =
-      showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek);
+      showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek) || Boolean(lounge);
     const ready = connected() && tState.liveMode && !unavailableTasks;
     const setting = alarm.sync(
-      ready && alarm.on ? phoneView(tState, L.timer, $c("plc").toDataURL(), today) : null,
+      ready && alarm.on ? phoneView(tState, L.timer, plantCanvas.toDataURL(), today) : null,
       ready && !inUse && !greet,
     );
     ovRoot.host.toggleAttribute("data-alarm", setting);
@@ -1889,6 +1997,10 @@ export function mountNow({
       return;
     }
     L.timer.peek = false;
+    const own = instead?.fin?.[1];
+    if (own === "cat") return openLounge();
+    if (own === "five") return startFiveMin(currentView.task.id);
+    if (own && own !== "add") return own();
     if (!currentView?.task) {
       tasks.edit?.(null);
       return;
@@ -1898,6 +2010,7 @@ export function mountNow({
   };
 
   $c("other").onclick = () => {
+    if (instead?.other) return instead.other[1]();
     if (!currentView?.task) return;
     pass.push(currentView.task.id);
     L.timer.last = front = null;
@@ -2122,6 +2235,7 @@ export function mountNow({
 
   $o("ab").onclick = (e) => {
     const b = e.target.closest("button");
+    if (b && lounge && !L.timer.aft) return b.dataset.af === "next" ? openLounge() : closeLounge();
     if (!b || !L.timer.aft) return;
     ovRoot.activeElement?.blur?.();
     const a = L.timer.aft;
@@ -2302,6 +2416,7 @@ export function mountNow({
 
   let firstTarget;
   $c("hate").onclick = () => {
+    if (instead?.hate) return instead.hate[1]();
     const x = currentView?.task;
     if (!x) return;
     const left = getPostponeLeft();
@@ -2711,6 +2826,7 @@ export function mountNow({
       serverDoneToday = 0;
       serverPostponed = 0;
       refreshFromServer();
+      daily.load();
     }
     render();
   }, 60_000);
@@ -2726,6 +2842,7 @@ export function mountNow({
     }
     visit();
     refreshFromServer();
+    daily.load();
   });
 
   // An app left open counts as opened again on the first touch of another day.
@@ -2752,19 +2869,23 @@ export function mountNow({
   return {
     saveDayStart,
     showToday: render,
+    askEnergy: daily.ask,
     refresh() {
       visit();
+      daily.load();
       return refreshFromServer();
     },
     startFiveMin,
     openGarden,
     onTasksComplete,
-    setWeather(w) {
-      weatherText = w || "";
+    setWeather(kind) {
+      weather = kind;
       render();
     },
     destroy() {
       replan.destroy();
+      daily.destroy();
+      sky.destroy();
       clearInterval(interval);
       clearInterval(minuteInterval);
       clearTimeout(countdownTimer);

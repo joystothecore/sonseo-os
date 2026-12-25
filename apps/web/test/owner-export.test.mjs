@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 
 const src = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-const handler = src.slice(src.indexOf('$("btnDownloadBackup")'), src.indexOf("function setNowMinimized"));
+const handler = src.slice(src.indexOf('$("btnDownloadBackup")'), src.indexOf('$("nowMemoForm")'));
 const data = Object.fromEntries("sessions messages memos goals recovery_tasks recovery_sessions timer_sessions shared_profiles context_packages notifications proactive_prefs daily_cycles daily_core_tasks daily_reviews proactive_events proactive_candidates".split(" ").map(t => [t, []]));
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const file = { ok: true, schema_version: "sonseo-os-backup-v2", storage: "cloudflare_d1",

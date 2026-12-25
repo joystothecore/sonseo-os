@@ -405,25 +405,28 @@ h2 {
 #toast {
   position: fixed;
   left: 50%;
-  bottom: 20px;
+  width: max-content;
+  bottom: calc(86px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
-  background: var(--ink);
-  color: var(--card);
+  max-width: calc(100% - 32px);
+  background: var(--p-outline);
+  color: var(--p-text);
+  outline: 2px solid var(--p-accent-soft);
+  font: 400 15px/1.4 var(--font-button);
   border-radius: 0;
   padding: 4px 8px 4px 18px;
   display: flex;
   gap: 10px;
   align-items: center;
-  white-space: nowrap;
 }
 #toast[hidden] {
   display: none;
 }
 #toast button {
+  flex: none;
   min-height: 44px;
   padding: 0 10px;
-  font-weight: 700;
-  text-decoration: underline;
+  color: var(--p-reward);
 }
 dialog {
   width: min(100% - 24px, 430px);
@@ -758,4 +761,58 @@ dialog {
 ::placeholder {
   color: var(--mute);
   opacity: 1;
+}
+
+/* Low energy and rest */
+main.soft > :not(.top, #soft, #notice) {
+  display: none;
+}
+#soft[hidden],
+#sfl[hidden] {
+  display: none;
+}
+#sfp {
+  margin: 4px 0 14px;
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--mute);
+}
+#sfl {
+  margin: 3px 3px 17px;
+  padding: 8px 14px;
+  background: var(--p-card);
+  box-shadow: var(--card-shadow);
+}
+.sr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  text-align: start;
+}
+.sr b {
+  flex: none;
+  width: 48px;
+  font: 400 14px/1.35 var(--font-title);
+  color: var(--mute);
+}
+.sr i {
+  flex: none;
+  width: 4px;
+  height: 30px;
+  background: var(--p-leaf);
+}
+.sr span {
+  flex: 1;
+  font: 400 16px/1.35 var(--font-button);
+  overflow-wrap: anywhere;
+}
+#sfb {
+  width: calc(100% - 6px);
+  min-height: 48px;
+  margin: 3px;
+  background: var(--p-select);
+  box-shadow: var(--card-shadow), inset 0 -4px 0 var(--p-deep);
+  font: 400 16px/1.35 var(--font-button);
 }
