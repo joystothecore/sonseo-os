@@ -1,12 +1,12 @@
 import { mountTasks } from "./tasks-board.js";
 import { mountNow } from "./now-board.js";
 /**
- * SONSEO OS — Dust Mist Mobile & PC PWA Client (Figma Design System + M0-05 v2)
+ * SONSEO OS mobile and PC PWA client
  * Same-origin `/api/*` via Cloudflare Pages Functions Service Binding on *.pages.dev,
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "47";
+const SCREEN_VERSION = "48";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -104,7 +104,6 @@ const MEMORY_CATEGORY_LABEL_MAP = Object.fromEntries(MEMORY_CATEGORIES_META.map(
 const state = {
   apiBase: DEFAULT_API_BASE,
   devJwt: "", // Memory-only (never persisted)
-  theme: "light", // "light" (Dust Mist) | "dark" (Purple Dark)
   energyMode: "normal", // "normal" | "low" | "rest"
   liveConnected: false,
   sessionId: null,
@@ -234,24 +233,6 @@ function showToast(msg) {
   showToast._t = setTimeout(() => el.classList.add("hidden"), 2600);
 }
 
-function applyTheme(nextTheme) {
-  const mode = nextTheme === "dark" ? "dark" : "light";
-  state.theme = mode;
-  document.documentElement.setAttribute("data-theme", mode);
-  const meta = $("metaThemeColor");
-  if (meta) meta.setAttribute("content", mode === "dark" ? "#211c2d" : "#e2e3e9");
-
-  document.querySelectorAll("[data-theme-choice]").forEach((tile) => {
-    const isAct = tile.dataset.themeChoice === mode;
-    tile.classList.toggle("active", isAct);
-  });
-
-  const sideName = $("sidebarThemeName");
-  if (sideName) {
-    sideName.textContent = mode === "dark" ? "🌙 Purple Dark (Active)" : "☀️ Dust Mist Light (Active)";
-  }
-}
-
 function applyEnergyMode(mode) {
   state.energyMode = mode;
   document.querySelectorAll(".energy-btn").forEach((btn) => {
@@ -278,7 +259,9 @@ async function apiFetch(path, opts = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
-const TAB_ORDER = ["today", "tasks", "recovery", "memory", "status"];
+const TAB_ORDER = ["today", "tasks", "calendar", "memo", "status"];
+// Screens without their own place in the menu light up the tab they open from.
+const TAB_PARENT = { recovery: "today", memory: "status" };
 const HOUR_HEIGHT_PX = 56;
 
 function switchTab(tabName, direction = null) {
@@ -302,10 +285,15 @@ function switchTab(tabName, direction = null) {
     }
   });
   document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tabName);
+    b.classList.toggle("active", b.dataset.tab === (TAB_PARENT[tabName] ?? tabName));
   });
   $("chatForm").classList.toggle("hidden", tabName !== "chat");
   if (tabName === "today") nowCard?.showToday();
+  if (tabName === "calendar" && state.calendarView === "day") scrollTimetableToNow(false);
+  if (tabName === "memo") {
+    openMemoArchive();
+    loadS2InboxCandidates();
+  }
 }
 
 function parseHHMMToMinutes(hhmm, fallback = 540) {
@@ -400,7 +388,7 @@ function getCurrentCalendarPeriod() {
     start: sel,
     end: sel,
     label: `${sel} (${getWeekdayKo(sel)})${isToday ? " · 오늘" : ""}`,
-    title: isToday ? "오늘의 24시간 타임테이블" : "일간 24시간 타임테이블"
+    title: isToday ? "오늘 시간표" : "하루 시간표"
   };
 }
 
@@ -769,6 +757,9 @@ function renderNowPanel(activeEvt, nowMin) {
   const emptyEl = $("nowEmptyAction");
   const detailBtn = $("btnNowOpenDetail");
 
+  // With no event going on the sheet would only cover the button of the task on the now card.
+  $("nowEventPanel").classList.toggle("hidden", !activeEvt);
+
   if (!activeEvt) {
     titleEl.textContent = `현재 시각(${formatHHMMFromMinutes(nowMin)}) 진행 중인 일정 없음`;
     metaEl.textContent = "현재 시간에 일정이 있으면 밝은 보라색 글로우와 함께 이곳에 하위 태스크·메모 칸이 자동으로 열립니다.";
@@ -987,7 +978,7 @@ async function submitMemo(input, event = null) {
     state.savedMemos.unshift({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
     input.value = "";
     if (event) renderTimetable();
-    else renderMemoArchiveModal();
+    else renderMemoArchive();
     showToast("합성 데모: 메모가 저장되었습니다.");
     return;
   }
@@ -1022,18 +1013,18 @@ async function submitMemo(input, event = null) {
 
 async function loadSavedMemos() {
   if (!state.liveConnected) {
-    renderMemoArchiveModal();
+    renderMemoArchive();
     return true;
   }
   const res = await apiFetch("/api/memos").catch(() => null);
   if (!res?.ok || !Array.isArray(res.data?.items)) return false;
   state.savedMemos = res.data.items;
   renderTimetable();
-  if ($("memoArchiveModal")?.open) renderMemoArchiveModal();
+  if (state.activeTab === "memo") renderMemoArchive();
   return true;
 }
 
-function renderMemoArchiveModal() {
+function renderMemoArchive() {
   const listEl = $("memoArchiveList");
   if (!listEl) return;
   const q = String(state.memoArchiveFilter || "").trim().toLowerCase();
@@ -1068,12 +1059,10 @@ function renderMemoArchiveModal() {
   }
 }
 
-async function openMemoArchiveModal() {
+async function openMemoArchive() {
   state.memoArchiveFilter = "";
   if ($("memoArchiveFilter")) $("memoArchiveFilter").value = "";
-  renderMemoArchiveModal();
-  const dlg = $("memoArchiveModal");
-  if (dlg && !dlg.open) dlg.showModal();
+  renderMemoArchive();
   if (!(await loadSavedMemos())) showToast("메모 목록을 새로 불러오지 못했습니다.");
 }
 
@@ -2051,20 +2040,10 @@ function wireEvents() {
   document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
-
-  document.querySelectorAll("[data-theme-choice]").forEach((tile) => {
-    tile.addEventListener("click", () => {
-      applyTheme(tile.dataset.themeChoice);
-      showToast(tile.dataset.themeChoice === "dark" ? "Purple Dark 테마 적용" : "Dust Mist Light 테마 적용");
-    });
+  document.querySelectorAll("[data-go-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
   });
-
-  $("topThemeBtn")?.addEventListener("click", () => {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-  });
-  $("sidebarThemeToggle")?.addEventListener("click", () => {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-  });
+  $("btnGarden").addEventListener("click", () => nowCard?.openGarden());
 
   document.querySelectorAll(".energy-btn").forEach((btn) => {
     btn.addEventListener("click", () => applyEnergyMode(btn.dataset.energy));
@@ -2314,17 +2293,17 @@ function wireEvents() {
     }
   });
 
-  for (const modalId of ["memoArchiveModal", "memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
+  for (const modalId of ["memoryCategoryModal", "memoryAddModal", "memoryEditModal"]) {
     $(modalId)?.addEventListener("click", (e) => {
       if (e.target === $(modalId)) $(modalId).close();
     });
   }
 
-  $("btnOpenMemoArchive")?.addEventListener("click", () => openMemoArchiveModal());
-  $("btnOpenMemoArchiveInline")?.addEventListener("click", () => openMemoArchiveModal());
+  $("btnOpenMemoArchive")?.addEventListener("click", () => switchTab("memo"));
+  $("btnOpenMemoArchiveInline")?.addEventListener("click", () => switchTab("memo"));
   $("memoArchiveFilter")?.addEventListener("input", (e) => {
     state.memoArchiveFilter = e.target.value || "";
-    renderMemoArchiveModal();
+    renderMemoArchive();
   });
   $("memoArchiveAddForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2527,7 +2506,7 @@ function wireEvents() {
         `- 작업 주제: ${taskTitle}\n` +
         `- 포함 카테고리: ${catNames} (비밀번호·계좌번호·카드번호·API키·미승인·철회 기억 자동 차단)\n` +
         `${includeGoals ? "- 활성 목표: AI 의존 없이 안정적으로 작동하는 개인 비서 구축\n" : ""}` +
-        `${includeMemories ? "- [카테고리별 승인 기억] Dust Mist UI(Light+Purple Dark) + 생활 지원 카테고리 반영\n" : ""}` +
+        `${includeMemories ? "- [카테고리별 승인 기억] 보라 화면 + 생활 지원 카테고리 반영\n" : ""}` +
         `\n[요청]\n위 승인된 카테고리별 맥락을 참고해서 작업을 이어서 도와줘. 끝나면 핵심 결정 사항 2~3줄로 요약해 줘.`;
       box.textContent = `${approved ? "✅ 소유자 승인 완료 (테스트)" : "👀 미리보기 (승인 전)"}\n────────────────────\n${copyText}`;
       box.classList.remove("hidden");
@@ -4136,7 +4115,6 @@ function wireS2DailyLifecycle() {
     morning: ["s2PanelMorning", "☀️ 오늘 하루 시작"],
     daytime: ["s2PanelDaytime", "⚡ 일상 지원 (안 A)"],
     evening: ["s2PanelEvening", "🌙 수고했어, 오늘도"],
-    inbox: ["s2PanelInbox", "📋 상담 후 할 일 검토함"],
     prefs: ["s2PanelPrefs", "🔔 알림·DND · 발송 상태"]
   };
   document.querySelectorAll("#s2SubTabs .s2-subtab").forEach((btn) => {
@@ -4152,7 +4130,6 @@ function wireS2DailyLifecycle() {
         if (k === t && $("s2PanelHeading")) $("s2PanelHeading").textContent = heading;
       }
       if (t === "evening") loadS2Evening();
-      if (t === "inbox") loadS2InboxCandidates();
       if (t === "prefs") loadS2DeliveryStatus();
     });
   });
@@ -4215,6 +4192,7 @@ nowCard = mountNow({
   onNavigateChat: () => switchTab("chat", "right"),
   onNavigateToday: () => switchTab("today"),
   onNavigateTasks: () => switchTab("tasks"),
+  onNavigateRecovery: () => switchTab("recovery"),
   onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
   onDayStart: (minutes) => { $("dayStartInput").value = formatHHMMFromMinutes(minutes); }
 });
@@ -4235,7 +4213,6 @@ $("dayStartForm").addEventListener("submit", async (e) => {
     button.disabled = false;
   }
 });
-applyTheme("light");
 wireEvents();
 wireM3PurposeAndRecovery();
 wireS2DailyLifecycle();

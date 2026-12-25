@@ -89,6 +89,7 @@ export function mountNow({
   onNavigateChat = () => {},
   onNavigateToday = () => {},
   onNavigateTasks = () => {},
+  onNavigateRecovery = () => {},
   onFiveEnd = () => {},
   onDayStart = () => {},
   lockBackground = (locked) => {
@@ -182,6 +183,7 @@ export function mountNow({
     <button class="w3" type="button" id="how1"><b>뭐부터 할지 모르겠어</b><span>작은 첫 행동 하나만 알려 줘요</span></button>
     <button class="w3" type="button" id="want"><b>다른 게 하고 싶어</b><span>끝내고 놀 시간을 걸어 둬요</span></button>
     <button class="w3" type="button" id="skip"><b>오늘은 안 할래</b><span id="skn"></span></button>
+    <button class="again" type="button" id="again">자꾸 막힌다면 <b>다시 시작하기</b></button>
   </div>
   <form class="ask" id="fsp" hidden>
     <p class="fq" id="fsq"></p>
@@ -2332,6 +2334,10 @@ export function mountNow({
     $o("pick").hidden = false;
     $o("want").focus();
   };
+  $o("again").onclick = () => {
+    $o("no").close();
+    onNavigateRecovery();
+  };
   $o("lazy").onclick = () => {
     $o("no").close();
     startFiveMin(firstTarget.id);
@@ -2563,7 +2569,7 @@ export function mountNow({
   }
 
   $c("openChat").onclick = () => onNavigateChat();
-  $c("pl").onclick = () => {
+  const openGarden = $c("pl").onclick = () => {
     gardenView = 0;
     gardenPrev = 0;
     $o("gar").showModal();
@@ -2751,6 +2757,7 @@ export function mountNow({
       return refreshFromServer();
     },
     startFiveMin,
+    openGarden,
     onTasksComplete,
     setWeather(w) {
       weatherText = w || "";

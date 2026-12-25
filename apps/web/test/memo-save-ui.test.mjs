@@ -8,15 +8,15 @@ function loadWebMemoHandlers() {
   const appPath = path.resolve("apps/web/public/app.js");
   const src = fs.readFileSync(appPath, "utf8");
   const start1 = src.indexOf("const memoAttempts = new WeakMap();");
-  const end1 = src.indexOf("function renderMemoArchiveModal()");
-  const start2 = src.indexOf("async function openMemoArchiveModal()");
+  const end1 = src.indexOf("function renderMemoArchive()");
+  const start2 = src.indexOf("async function openMemoArchive()");
   const end2 = src.indexOf("function renderChatAiControls(");
   assert.ok(start1 > 0 && end1 > start1 && start2 > 0 && end2 > start2, "memo handler slices must exist in apps/web/public/app.js");
 
   const snippet = [
     src.slice(start1, end1),
     src.slice(start2, end2),
-    "globalThis.__exports = { submitMemo, loadSavedMemos, openMemoArchiveModal, setHadLive: v => { hadLiveConnection = v; } };"
+    "globalThis.__exports = { submitMemo, loadSavedMemos, openMemoArchive, setHadLive: v => { hadLiveConnection = v; } };"
   ].join("\n");
 
   let fetchImpl = async () => ({ ok: true, status: 200, data: { items: [] } });
@@ -25,9 +25,7 @@ function loadWebMemoHandlers() {
   let archiveRenders = 0;
   let uuidSeq = 0;
   const state = { liveConnected: true, savedMemos: [] };
-  const elements = {
-    memoArchiveModal: { open: false, showModal() { this.open = true; } }
-  };
+  const elements = {};
 
   const ctx = {
     state,
@@ -35,7 +33,7 @@ function loadWebMemoHandlers() {
     $: (id) => elements[id] || null,
     showToast: (msg) => toasts.push(msg),
     renderTimetable: () => { timetableRenders += 1; },
-    renderMemoArchiveModal: () => { archiveRenders += 1; },
+    renderMemoArchive: () => { archiveRenders += 1; },
     apiFetch: (...args) => fetchImpl(...args),
     WeakMap,
     Date,
@@ -126,10 +124,10 @@ test("N-02: submitMemo preserves input, reuses idempotency key on retry, guards 
   assert.equal(offlineInput.value, "offline draft");
   assert.deepEqual(h.toasts, ["연결이 끊겨 메모를 저장하지 못했습니다. 연결 후 다시 시도해 주세요."]);
 
-  // 4. openMemoArchiveModal notifies on GET failure
+  // 4. openMemoArchive notifies on GET failure
   h.toasts.length = 0;
   h.state.liveConnected = true;
   h.setFetch(async () => ({ ok: false, status: 401, data: { ok: false, code: "AUTH_TOKEN_EXPIRED" } }));
-  await h.openMemoArchiveModal();
+  await h.openMemoArchive();
   assert.deepEqual(h.toasts, ["메모 목록을 새로 불러오지 못했습니다."]);
 });

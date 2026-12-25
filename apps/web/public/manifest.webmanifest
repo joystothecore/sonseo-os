@@ -4,8 +4,8 @@
   "description": "Owner-controlled Personal Assistant & Unified Memory OS",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#e2e3e9",
-  "theme_color": "#e2e3e9",
+  "background_color": "#3b2f4e",
+  "theme_color": "#332844",
   "lang": "ko",
   "icons": [
     { "src": "/assets/icons/app-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

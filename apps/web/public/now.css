@@ -1,26 +1,26 @@
 :host {
   display: block;
-  --card: var(--bg-surface, #fafafc);
-  --sub: var(--bg-sub, #ececf2);
-  --line: var(--border-default, #c4c3cf);
-  --ink: var(--text-primary, #2b1d20);
-  --mute: var(--text-muted, #584a5d);
-  --acc: var(--accent-primary, #b85a70);
-  --plum: var(--accent-secondary, #5c4e77);
-  --rose: #a3455b;
-  --on: #ffffff;
-  --warn: #8f5a0c;
-  --now-bg: #5c4e77;
-  --foc-bg: #5c4e77;
-  --won-bg: #a3455b;
-  --pk-on-ink: #ffffff;
-  --rest-bg: #f6d3da;
-  --rest-ink: #2b1d20;
-  --rest-ring: #a3455b;
-  --it-bg: #fafafc;
-  --it-acc: #a3455b;
+  --card: var(--p-bg);
+  --sub: var(--p-deep);
+  --line: var(--p-line);
+  --ink: var(--p-text);
+  --mute: var(--p-text-sub);
+  --acc: var(--p-accent);
+  --plum: var(--p-accent);
+  --rose: var(--p-accent-soft);
+  --on: var(--p-outline);
+  --warn: var(--p-reward);
+  --now-bg: var(--p-card);
+  --foc-bg: var(--p-bg);
+  --won-bg: var(--p-bg);
+  --pk-on-ink: var(--p-outline);
+  --rest-bg: var(--p-card);
+  --rest-ink: var(--p-text);
+  --rest-ring: var(--p-accent-soft);
+  --it-bg: var(--p-select);
+  --it-acc: var(--p-accent-soft);
   --sc-filter: none;
-  color-scheme: light;
+  color-scheme: dark;
 }
 * {
   box-sizing: border-box;
@@ -28,7 +28,7 @@
 }
 :host {
   color: var(--ink);
-  font: 16px/1.5 "Pretendard Variable", Pretendard, system-ui, sans-serif;
+  font: 16px/1.5 var(--font-body);
   word-break: keep-all;
 }
 button,
@@ -49,7 +49,7 @@ button {
   outline-offset: 2px;
 }
 h2 {
-  font: 700 25px/1.2 var(--font-display, "Cafe24ProUp", Pretendard, sans-serif);
+  font: 400 28px/1.25 var(--font-title);
   margin: 0;
 }
 canvas {
@@ -63,15 +63,15 @@ canvas {
   max-width: 692px;
   margin: 0 auto 14px;
   background: var(--f);
-  color: #fff;
-  border-radius: 20px;
+  color: var(--p-text);
+  border-radius: 0;
   padding: 20px;
   display: flex;
   flex-direction: column;
   min-height: 326px;
 }
 #now h2 {
-  color: #fff;
+  color: var(--p-text);
 }
 #now > .nt {
   align-items: center;
@@ -85,8 +85,8 @@ canvas {
 #openChat {
   width: 44px;
   height: 44px;
-  border-radius: 14px;
-  background: #ffffff24;
+  border-radius: 0;
+  background: var(--p-select);
   display: grid;
   place-items: center;
   flex: none;
@@ -100,7 +100,7 @@ canvas {
   align-items: baseline;
   gap: 12px;
   font-size: 15px;
-  color: #e6dff0;
+  color: var(--p-text-sub);
 }
 #pl {
   display: flex;
@@ -125,14 +125,14 @@ canvas {
   font-size: 15px;
   line-height: 23px;
   font-weight: 600;
-  color: #e6dff0;
+  color: var(--p-text-sub);
 }
 #why {
   margin: 30px 0 0;
   font-size: 16px;
   font-weight: 650;
   line-height: 24px;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 #why:empty ~ .bw #big {
   margin-top: 26px;
@@ -169,7 +169,7 @@ canvas {
   margin: 8px 0 0;
   font-size: 16px;
   line-height: 24px;
-  color: #e6dff0;
+  color: var(--p-text-sub);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -187,17 +187,17 @@ canvas {
 }
 .nb button {
   min-height: 60px;
-  border-radius: 16px;
+  border-radius: 0;
   font-size: 17px;
   font-weight: 700;
   padding: 0 20px;
 }
 #fin {
   flex: 1;
-  background: #fafafc;
-  color: #2b1d20;
+  background: var(--acc);
+  color: var(--on);
   font-size: 20px;
-  box-shadow: 0 4px 0 #0000003d;
+  box-shadow: 0 4px 0 var(--p-accent-deep);
   transition: transform 0.1s, box-shadow 0.1s;
 }
 #fin:active {
@@ -209,13 +209,13 @@ canvas {
   cursor: default;
 }
 #other {
-  color: #fff;
+  color: var(--p-text);
 }
 .nb [hidden] {
   display: none;
 }
 #now :focus-visible {
-  outline-color: #fff;
+  outline-color: var(--p-text);
 }
 #now.in #why,
 #now.in #big,
@@ -265,7 +265,7 @@ canvas {
   font-size: 14px;
   line-height: 20px;
   font-weight: 650;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 #now .gain {
   margin-top: 6px;
@@ -283,7 +283,7 @@ canvas {
   min-height: 44px;
   font-size: 15px;
   font-weight: 650;
-  color: #e6dff0;
+  color: var(--p-text-sub);
   text-decoration: underline;
   text-underline-offset: 4px;
 }
@@ -300,7 +300,7 @@ canvas {
   inset: 0;
   z-index: 40;
   background: var(--foc-bg);
-  color: #fff;
+  color: var(--p-text);
   overflow-y: auto;
 }
 #foc[hidden] {
@@ -315,7 +315,7 @@ canvas {
   flex-direction: column;
 }
 #foc h2 {
-  color: #fff;
+  color: var(--p-text);
 }
 #fw {
   margin: auto 0 0;
@@ -323,7 +323,7 @@ canvas {
   font-size: 17px;
   font-weight: 650;
   line-height: 26px;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 #fb {
   margin: 6px 0 0;
@@ -342,7 +342,7 @@ canvas {
   margin: 14px 0 0;
   font-size: 16px;
   line-height: 25px;
-  color: #e6dff0;
+  color: var(--p-text-sub);
   white-space: pre-line;
 }
 #fl a {
@@ -351,18 +351,18 @@ canvas {
   margin: 12px 8px 0 0;
   min-height: 48px;
   padding: 0 18px;
-  border: 1.5px solid #ffffff80;
-  border-radius: 14px;
+  border: 1.5px solid var(--p-line);
+  border-radius: 0;
   font-weight: 650;
-  color: #fff;
+  color: var(--p-text);
   text-decoration: none;
 }
 #back {
   margin: 16px 0 0;
   font-size: 16px;
   font-weight: 650;
-  background: #ffffff1f;
-  border-radius: 14px;
+  background: var(--p-select);
+  border-radius: 0;
   padding: 12px 16px;
 }
 #fw:empty,
@@ -381,12 +381,12 @@ canvas {
 #jot label {
   display: block;
   font-size: 15px;
-  color: #e6dff0;
+  color: var(--p-text-sub);
   margin-bottom: 6px;
 }
 #jot div {
   display: flex;
-  border-bottom: 2px solid #ffffff80;
+  border-bottom: 2px solid var(--p-line);
 }
 #jot input {
   flex: 1;
@@ -397,10 +397,10 @@ canvas {
   outline: 0;
 }
 #jot input::placeholder {
-  color: #cfc4de;
+  color: var(--p-text-sub);
 }
 #jot div:focus-within {
-  border-color: #fff;
+  border-color: var(--p-text);
 }
 #jot button {
   min-height: 48px;
@@ -411,7 +411,7 @@ canvas {
   min-height: 24px;
   margin: 6px 0 0;
   font-size: 15px;
-  color: #e6dff0;
+  color: var(--p-text-sub);
 }
 #foc .nb {
   margin: 0;
@@ -419,13 +419,13 @@ canvas {
 }
 #fd {
   flex: 1;
-  background: #fafafc;
-  color: #2b1d20;
+  background: var(--acc);
+  color: var(--on);
   font-size: 20px !important;
-  box-shadow: 0 4px 0 #0000003d;
+  box-shadow: 0 4px 0 var(--p-accent-deep);
 }
 #foc :focus-visible {
-  outline-color: #fff;
+  outline-color: var(--p-text);
 }
 #foc input:focus-visible {
   outline: 0;
@@ -436,7 +436,7 @@ canvas {
   padding-right: 12px;
   font-size: 16px;
   font-weight: 650;
-  color: #fff;
+  color: var(--p-text);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -461,16 +461,16 @@ canvas {
   z-index: 45;
   overflow-y: auto;
   background: var(--won-bg);
-  color: #fff;
+  color: var(--p-text);
 }
 #won[hidden] {
   display: none;
 }
 #won h2 {
-  color: #fff;
+  color: var(--p-text);
 }
 #won :focus-visible {
-  outline-color: #fff;
+  outline-color: var(--p-text);
 }
 #wb:focus {
   outline: 0;
@@ -499,10 +499,10 @@ canvas {
 }
 #wy {
   flex: 1;
-  background: #fafafc;
-  color: #2b1d20;
+  background: var(--acc);
+  color: var(--on);
   font-size: 20px !important;
-  box-shadow: 0 4px 0 #0000003d;
+  box-shadow: 0 4px 0 var(--p-accent-deep);
 }
 #won .nb {
   margin: 0;
@@ -536,7 +536,7 @@ canvas {
 }
 #aft[data-s="ask"] {
   background: var(--foc-bg);
-  color: #fff;
+  color: var(--p-text);
 }
 #aft h3 {
   margin: 0;
@@ -562,7 +562,7 @@ canvas {
   margin: 0 0 8px;
   font-size: 17px;
   font-weight: 700;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 .ad {
   margin: 26px 0 0;
@@ -572,7 +572,7 @@ canvas {
   font-size: 16px;
   font-weight: 650;
   text-align: center;
-  color: #e6dff0;
+  color: var(--p-text-sub);
 }
 .ad div {
   display: grid;
@@ -581,8 +581,8 @@ canvas {
 }
 .ad button {
   min-height: 52px;
-  border-radius: 14px;
-  border: 1.5px solid #ffffff80;
+  border-radius: 0;
+  border: 1.5px solid var(--p-line);
   font-size: 17px;
   font-weight: 700;
 }
@@ -590,7 +590,7 @@ canvas {
   width: 100%;
   min-height: 60px;
   margin-top: 12px;
-  border-radius: 16px;
+  border-radius: 0;
   font-size: 20px;
   font-weight: 700;
   padding: 8px 14px;
@@ -600,7 +600,7 @@ canvas {
   color: var(--on);
 }
 .ab.gh {
-  background: #ffffff1f;
+  background: var(--p-select);
 }
 .ab.sb {
   background: var(--sub);
@@ -633,17 +633,17 @@ canvas {
   gap: 12px;
   min-height: 76px;
   margin-top: 20px;
-  border-radius: 18px;
-  background: #f6d3da;
-  color: #2b1d20;
+  border-radius: 0;
+  background: var(--acc);
+  color: var(--on);
   font-size: 24px;
   font-weight: 800;
-  box-shadow: 0 5px 0 #0000003d;
+  box-shadow: 0 5px 0 var(--p-accent-deep);
 }
 .ab.big svg {
   width: 36px;
   height: 36px;
-  color: #a3455b;
+  color: var(--on);
 }
 .wi {
   width: 100%;
@@ -668,7 +668,7 @@ canvas {
 }
 .mn button {
   min-height: 48px;
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--sub);
   font-size: 17px;
   font-weight: 700;
@@ -678,7 +678,7 @@ canvas {
   color: var(--pk-on-ink);
 }
 #aft[data-s="ask"] :focus-visible {
-  outline-color: #fff;
+  outline-color: var(--p-text);
 }
 #aft .wi:focus-visible {
   outline: 0;
@@ -709,10 +709,10 @@ canvas {
   stroke-width: 12;
 }
 #tmr .bg {
-  stroke: #ffffff26;
+  stroke: var(--p-line);
 }
 #arc {
-  stroke: #f6d3da;
+  stroke: var(--p-reward);
   stroke-linecap: round;
   transition: stroke-dashoffset 0.5s linear;
 }
@@ -721,7 +721,7 @@ canvas {
   inset: 0;
   display: grid;
   place-items: center;
-  font-size: 66px;
+  font-size: 54px;
   font-weight: 800;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
@@ -741,7 +741,7 @@ canvas {
 }
 #more {
   flex: 1;
-  border: 1.5px solid #ffffff80;
+  border: 1.5px solid var(--p-line);
 }
 #jot[hidden] {
   display: none;
@@ -764,12 +764,12 @@ canvas {
   width: 100%;
   min-height: 72px;
   margin-top: 14px;
-  border-radius: 18px;
-  background: #f6d3da;
-  color: #2b1d20;
+  border-radius: 0;
+  background: var(--acc);
+  color: var(--on);
   font-size: 24px;
   font-weight: 800;
-  box-shadow: 0 5px 0 #0000003d;
+  box-shadow: 0 5px 0 var(--p-accent-deep);
   transition: transform 0.1s, box-shadow 0.1s;
 }
 #fin2:active {
@@ -779,7 +779,7 @@ canvas {
 #fin2 svg {
   width: 36px;
   height: 36px;
-  color: #a3455b;
+  color: var(--on);
   flex: none;
 }
 #five {
@@ -788,7 +788,7 @@ canvas {
   font-size: 17px;
   line-height: 26px;
   font-weight: 650;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 #five[hidden],
 #pick[hidden],
@@ -807,7 +807,7 @@ canvas {
   margin: 14px 0 0;
   font-size: 17px;
   font-weight: 650;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 #pln[hidden] {
   display: none;
@@ -815,9 +815,9 @@ canvas {
 #pln button {
   min-height: 44px;
   padding: 0 16px;
-  border-radius: 12px;
-  background: #ffffff24;
-  color: #fff;
+  border-radius: 0;
+  background: var(--p-select);
+  color: var(--p-text);
   font-size: 15px;
   font-weight: 700;
 }
@@ -842,7 +842,7 @@ canvas {
 .rg circle {
   fill: none;
   stroke-width: 12;
-  stroke: #f6d3da;
+  stroke: var(--p-reward);
 }
 .rg .bg {
   opacity: 0.18;
@@ -852,7 +852,7 @@ canvas {
   inset: 0;
   display: grid;
   place-items: center;
-  font-size: 66px;
+  font-size: 54px;
   font-weight: 800;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
@@ -877,13 +877,13 @@ dialog {
   width: min(100% - 24px, 430px);
   max-height: 94dvh;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 0;
   background: var(--card);
   color: var(--ink);
   padding: 18px 20px 20px;
 }
 dialog::backdrop {
-  background: #1a1424a6;
+  background: #1e1030b3;
 }
 .hd {
   display: flex;
@@ -905,7 +905,7 @@ dialog::backdrop {
 .ch button {
   min-height: 38px;
   padding: 0 9px;
-  border-radius: 9px;
+  border-radius: 0;
   background: var(--sub);
   font-size: 14px;
   font-weight: 600;
@@ -1016,7 +1016,7 @@ dialog::backdrop {
   width: 100%;
   min-height: 56px;
   margin-top: 22px;
-  border-radius: 14px;
+  border-radius: 0;
   background: var(--acc);
   color: var(--on);
   font-size: 18px;
@@ -1095,7 +1095,7 @@ dialog::backdrop {
   border-radius: 0;
   padding: 24px;
   background: var(--foc-bg);
-  color: #fff;
+  color: var(--p-text);
   text-align: center;
 }
 #cnt[open] {
@@ -1104,7 +1104,7 @@ dialog::backdrop {
   align-items: center;
 }
 #cnt :focus-visible {
-  outline-color: #fff;
+  outline-color: var(--p-text);
 }
 #cq {
   margin: auto 0 0;
@@ -1117,7 +1117,7 @@ dialog::backdrop {
   font-size: 150px;
   line-height: 1.25;
   font-weight: 800;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
   font-variant-numeric: tabular-nums;
 }
 #cn.go {
@@ -1135,7 +1135,7 @@ dialog::backdrop {
   padding: 0 20px;
   font-size: 16px;
   font-weight: 650;
-  color: #e6dff0;
+  color: var(--p-text-sub);
   text-decoration: underline;
   text-underline-offset: 4px;
 }
@@ -1148,7 +1148,7 @@ dialog::backdrop {
   transform: translateX(-50%);
   background: var(--ink);
   color: var(--card);
-  border-radius: 12px;
+  border-radius: 0;
   padding: 4px 8px 4px 18px;
   display: flex;
   gap: 10px;
@@ -1181,9 +1181,9 @@ dialog::backdrop {
   text-align: start;
   margin: 24px 0 0;
   padding: 22px;
-  border-radius: 20px;
-  background: #f6d3da;
-  color: #2b1d20;
+  border-radius: 0;
+  background: var(--acc);
+  color: var(--on);
 }
 .rf span {
   flex: 1;
@@ -1230,7 +1230,7 @@ dialog::backdrop {
   min-height: 62px;
   margin-bottom: 10px;
   padding: 10px 18px;
-  border-radius: 16px;
+  border-radius: 0;
   background: var(--it-bg);
   text-align: start;
   font-size: 18px;
@@ -1264,12 +1264,12 @@ dialog::backdrop {
   padding-top: 20px;
 }
 .ab.wn {
-  background: #a3455b;
-  color: #fff;
+  background: var(--acc);
+  color: var(--on);
 }
 .ab.wh {
-  background: #fafafc;
-  color: #2b1d20;
+  background: var(--acc);
+  color: var(--on);
   font-size: 18px;
 }
 #vd {
@@ -1277,9 +1277,9 @@ dialog::backdrop {
   aspect-ratio: 9 / 16;
   max-height: 62vh;
   margin: 18px auto 12px;
-  border-radius: 20px;
-  background: #2b1d20;
-  color: #fff;
+  border-radius: 0;
+  background: var(--p-deep);
+  color: var(--p-text);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1303,11 +1303,11 @@ dialog::backdrop {
 #vd svg {
   width: 84px;
   height: 84px;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 #vd small {
   font-size: 14px;
-  color: #e6dff0;
+  color: var(--p-text-sub);
 }
 .vp {
   margin: 0;
@@ -1327,7 +1327,7 @@ dialog::backdrop {
 .gain .lk {
   font-size: 15px;
   font-weight: 600;
-  color: #e6dff0;
+  color: var(--p-text-sub);
   text-decoration: underline;
   text-underline-offset: 4px;
   min-height: 44px;
@@ -1365,7 +1365,7 @@ dialog::backdrop {
 }
 .ph h2,
 #wis h2 {
-  font: 800 30px/1.3 "Pretendard Variable", Pretendard, system-ui, sans-serif;
+  font: 400 30px/1.3 var(--font-title);
 }
 .ph p {
   margin: 4px 0 0;
@@ -1411,11 +1411,11 @@ dialog::backdrop {
   transform: translateX(-50%);
   font-size: 16px;
   line-height: 22px;
-  color: #2b1d20;
+  color: var(--on);
   white-space: nowrap;
 }
 #sc.y b {
-  color: #fff;
+  color: var(--p-text);
 }
 #wkb {
   min-height: 44px;
@@ -1476,7 +1476,7 @@ dialog::backdrop {
 .wc button {
   min-height: 40px;
   padding: 0 12px;
-  border-radius: 10px;
+  border-radius: 0;
   background: var(--sub);
   color: var(--rose);
   font-size: 15px;
@@ -1498,7 +1498,7 @@ dialog::backdrop {
 }
 .tip {
   background: var(--sub);
-  border-radius: 16px;
+  border-radius: 0;
   padding: 16px 18px;
   font-size: 16px;
   line-height: 25px;
@@ -1514,7 +1514,7 @@ dialog::backdrop {
   width: 100%;
   min-height: 58px;
   flex: none;
-  border-radius: 16px;
+  border-radius: 0;
   background: var(--acc);
   color: var(--on);
   font-size: 19px;
@@ -1531,7 +1531,7 @@ dialog::backdrop {
   margin: 0 auto 14px;
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 0;
 }
 #rps {
   display: flex;
@@ -1689,7 +1689,7 @@ dialog::backdrop {
   display: none;
 }
 :is(#rp, #ov, #as) h3 {
-  font-family: "Pretendard Variable", Pretendard, system-ui, sans-serif;
+  font-family: var(--font-body);
   font-weight: 800;
   overflow-wrap: anywhere;
 }
@@ -1716,7 +1716,7 @@ dialog::backdrop {
   gap: 6px;
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 0;
   font-size: 16px;
   font-weight: 700;
 }
@@ -1733,7 +1733,7 @@ dialog::backdrop {
   font-size: 15px;
   line-height: 21px;
   font-weight: 700;
-  color: #f6d3da;
+  color: var(--p-accent-soft);
 }
 .bk #plg {
   display: block;
@@ -1755,7 +1755,7 @@ dialog::backdrop {
   font-size: 20px;
   line-height: 30px;
   font-weight: 700;
-  color: #fff;
+  color: var(--p-text);
 }
 .od {
   margin: 22px 0 0;
@@ -1866,9 +1866,9 @@ dialog::backdrop {
   gap: 8px;
   min-height: 44px;
   padding: 0 16px;
-  border-radius: 22px;
-  background: #ffffff24;
-  color: #fff;
+  border-radius: 0;
+  background: var(--p-select);
+  color: var(--p-text);
   font-size: 16px;
   font-weight: 700;
   white-space: nowrap;
@@ -1890,8 +1890,8 @@ dialog::backdrop {
   transform: translateX(-50%);
 }
 .hz .psb {
-  background: #f6d3da !important;
-  color: #2b1d20 !important;
+  background: var(--acc) !important;
+  color: var(--on) !important;
 }
 .hz #arc {
   opacity: 0.4 !important;
@@ -1947,12 +1947,12 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: 58px 58px;
   padding: 3px;
-  border-radius: 13px;
+  border-radius: 0;
   background: var(--sub);
 }
 .tg2 button {
   min-height: 44px;
-  border-radius: 10px;
+  border-radius: 0;
   font-size: 16px;
   font-weight: 600;
   color: var(--mute);
@@ -1984,7 +1984,7 @@ dialog::backdrop {
   padding: 6px 18px;
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 0;
   font-size: 16px;
   font-weight: 600;
 }
@@ -2048,7 +2048,7 @@ dialog::backdrop {
 .ar.wn2 {
   background: var(--sub);
   border: 0;
-  border-radius: 14px;
+  border-radius: 0;
   padding: 10px 16px;
   margin-top: 12px;
   color: var(--rose);
@@ -2056,7 +2056,7 @@ dialog::backdrop {
 .tg {
   width: 56px;
   height: 32px;
-  border-radius: 16px;
+  border-radius: 0;
   background: var(--mute);
   position: relative;
   flex: none;
@@ -2069,7 +2069,7 @@ dialog::backdrop {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--p-text);
   transition: transform 0.15s;
 }
 [aria-checked="true"] > .tg {
@@ -2110,4 +2110,33 @@ dialog::backdrop {
   content: counter(n);
   font-weight: 800;
   color: var(--rose);
+}
+
+/* Purple theme parts shared by the card and the overlays. */
+#big, #fb, #wb, #cn, #aft h3, #aft h4, #fsv b, #pick .w3 b, #fin, #fin2, #fd, #wy, .ab, .go {
+  font-family: var(--font-title);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+#now {
+  margin: 3px 3px 17px;
+  box-shadow: var(--card-shadow);
+}
+dialog {
+  border: 3px solid var(--p-accent-soft);
+}
+#pick .again {
+  width: 100%;
+  min-height: 48px;
+  border-top: 2px solid var(--line);
+  color: var(--mute);
+}
+#pick .again b {
+  display: inline;
+  font-size: 16px;
+  color: var(--rose);
+}
+::placeholder {
+  color: var(--mute);
+  opacity: 1;
 }

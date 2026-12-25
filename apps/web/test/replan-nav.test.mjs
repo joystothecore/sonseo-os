@@ -1,18 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 
 const source = name => readFileSync(new URL("../public/" + name, import.meta.url), "utf8");
 const html = source("index.html");
 const app = source("app.js");
-const mobile = ["today", "tasks", "recovery", "memory", "status"];
+const mobile = ["today", "tasks", "calendar", "memo", "status"];
 const tabs = cls => [...html.matchAll(new RegExp('class="' + cls + '(?: active)?" data-tab="([^"]+)"', "g"))].map(m => m[1]);
 
 test("phone navigation matches swipe order and desktop retains chat", () => {
   assert.deepEqual(tabs("nav-btn"), mobile);
   assert.deepEqual(tabs("side-nav-btn"), ["today", "tasks", "chat", ...mobile.slice(2)]);
   assert.deepEqual(JSON.parse(app.match(/const TAB_ORDER = (\[.*?\]);/)[1]), mobile);
-  assert.match(source("assets/icons/px-tasks.svg"), /viewBox="0 0 20 20"/);
+  for (const tab of mobile) assert.match(source(`assets/icons/nav-${tab}.svg`), /viewBox="0 0 16 16"/);
 });
 
 test("one swipe-protected task board and the existing chat entry", () => {
@@ -21,4 +21,34 @@ test("one swipe-protected task board and the existing chat entry", () => {
   assert.match(source("now-board.js"), /aria-label="대화 열기"[^>]*>\s*<img src="\/assets\/icons\/px-chat.svg"/);
   assert.match(app, /onNavigateChat: .*switchTab\("chat"/);
   assert.match(html, /id="tab-chat"/);
+});
+
+test("restart and memory open from another tab and lead back to it", () => {
+  assert.match(app, /TAB_PARENT = \{ recovery: "today", memory: "status" \}/);
+  assert.match(html, /id="tab-recovery"[^>]*>\s*<button class="back-link" data-go-tab="today"/);
+  assert.match(html, /id="tab-memory"[^>]*>\s*<button class="back-link" data-go-tab="status"/);
+  assert.match(html, /class="card link-row" data-go-tab="memory"/);
+  assert.match(source("now-board.js"), /id="again"[^>]*>자꾸 막힌다면 <b>다시 시작하기/);
+});
+
+test("the calendar, inbox and memos live in their own tabs", () => {
+  const section = id => html.split(`<section id="${id}"`)[1].split(/<section id="tab-/)[0];
+  assert.match(section("tab-calendar"), /id="calendarViewToggle"/);
+  assert.match(section("tab-memo"), /id="memoArchiveAddForm"[\s\S]*id="s2PanelInbox"[\s\S]*id="memoArchiveList"/);
+  assert.doesNotMatch(section("tab-today"), /calendarViewToggle|s2PanelInbox/);
+  const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("one purple theme, and the font that may not be redistributed stays out of the repository", () => {
+  const css = source("styles.css");
+  for (const file of [html, app, css]) assert.doesNotMatch(file, /data-theme|Dust Mist|Pretendard/);
+  assert.match(css, /cdn\.jsdelivr\.net\/gh\/woffz\/b3@[0-9a-f]{40}\/PfStardust30/);
+  assert.deepEqual(readdirSync(new URL("../public/assets/fonts/", import.meta.url)).sort(), ["OFL.txt", "button.woff2", "title.woff2"]);
+});
+
+test("the service worker lists files that exist", () => {
+  for (const [, path] of source("sw.js").matchAll(/\["(\/[^"]+)", "/g)) {
+    assert.ok(existsSync(new URL("../public" + path, import.meta.url)), path);
+  }
 });

@@ -1,13 +1,12 @@
 <!doctype html>
-<html data-screen="47" lang="ko" data-theme="light">
+<html data-screen="48" lang="ko">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#e2e3e9" id="metaThemeColor" />
-  <title>SONSEO OS — Dust Mist</title>
+  <meta name="theme-color" content="#332844" />
+  <title>SONSEO OS</title>
   <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
   <link rel="stylesheet" href="/styles.css" />
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -22,9 +21,9 @@
       <div class="sidebar-block">
         <div class="micro-label">ENERGY MODE</div>
         <div class="energy-pill" role="group" aria-label="에너지 모드">
-          <button type="button" class="energy-btn active" data-energy="normal">일반</button>
-          <button type="button" class="energy-btn" data-energy="low">저에너지</button>
-          <button type="button" class="energy-btn" data-energy="rest">휴식</button>
+          <button type="button" class="energy-btn active" data-energy="normal"><span>일반</span></button>
+          <button type="button" class="energy-btn" data-energy="low"><span>저에너지</span></button>
+          <button type="button" class="energy-btn" data-energy="rest"><span>휴식</span></button>
         </div>
       </div>
 
@@ -32,37 +31,32 @@
         <div class="micro-label">WORKSPACE</div>
         <nav class="sidebar-nav" aria-label="데스크톱 메뉴">
           <button class="side-nav-btn active" data-tab="today" type="button">
-            <img src="/assets/icons/px-today.svg" width="18" height="18" alt="" class="px-icon" />
-            <span>오늘 · 브리핑 &amp; 일정</span>
+            <img src="/assets/icons/nav-today.svg" width="24" height="24" alt="" class="nav-icon" />
+            <span>오늘</span>
           </button>
           <button class="side-nav-btn" data-tab="tasks" type="button">
-            <img src="/assets/icons/px-tasks.svg" width="18" height="18" alt="" class="px-icon" />
+            <img src="/assets/icons/nav-tasks.svg" width="24" height="24" alt="" class="nav-icon" />
             <span>할 일</span>
           </button>
           <button class="side-nav-btn" data-tab="chat" type="button">
-            <img src="/assets/icons/px-chat.svg" width="18" height="18" alt="" class="px-icon" />
-            <span>대화 · 음성 &amp; 파서</span>
+            <img src="/assets/icons/px-chat.svg" width="24" height="24" alt="" class="px-icon" />
+            <span>대화</span>
           </button>
-          <button class="side-nav-btn" data-tab="recovery" type="button">
-            <img src="/assets/icons/px-restart.svg" width="18" height="18" alt="" class="px-icon" />
-            <span>재시작</span>
+          <button class="side-nav-btn" data-tab="calendar" type="button">
+            <img src="/assets/icons/nav-calendar.svg" width="24" height="24" alt="" class="nav-icon" />
+            <span>캘린더</span>
           </button>
-          <button class="side-nav-btn" data-tab="memory" type="button">
-            <img src="/assets/icons/px-memory.svg" width="18" height="18" alt="" class="px-icon" />
-            <span>기억 · Memory Core</span>
+          <button class="side-nav-btn" data-tab="memo" type="button">
+            <img src="/assets/icons/nav-memo.svg" width="24" height="24" alt="" class="nav-icon" />
+            <span>메모</span>
           </button>
           <button class="side-nav-btn" data-tab="status" type="button">
-            <img src="/assets/icons/px-status.svg" width="18" height="18" alt="" class="px-icon" />
-            <span>상태 · 보안 &amp; 테마</span>
+            <img src="/assets/icons/nav-status.svg" width="24" height="24" alt="" class="nav-icon" />
+            <span>상태</span>
           </button>
         </nav>
       </div>
 
-      <button id="sidebarThemeToggle" class="theme-engine-box" type="button" title="클릭하여 Light / Purple Dark 전환">
-        <div class="micro-label">THEME ENGINE</div>
-        <div id="sidebarThemeName" class="theme-engine-active">☀️ Dust Mist Light (Active)</div>
-        <div class="theme-engine-meta">₩0 · PII LOCKED 🔒</div>
-      </button>
     </aside>
 
     <!-- Main App Column -->
@@ -76,11 +70,11 @@
         </div>
         <div class="header-actions">
           <div class="energy-pill" role="group" aria-label="에너지 모드">
-            <button type="button" class="energy-btn active" data-energy="normal">일반</button>
-            <button type="button" class="energy-btn" data-energy="low">저에너지</button>
-            <button type="button" class="energy-btn" data-energy="rest">휴식</button>
+            <button type="button" class="energy-btn active" data-energy="normal"><span>일반</span></button>
+            <button type="button" class="energy-btn" data-energy="low"><span>저에너지</span></button>
+            <button type="button" class="energy-btn" data-energy="rest"><span>휴식</span></button>
           </div>
-          <button id="topThemeBtn" class="icon-pill-btn" type="button" aria-label="테마 전환" title="Light / Purple Dark 전환">◐</button>
+          <button id="btnGarden" class="moon-btn" type="button" aria-label="정원 보기"><img src="/assets/icons/moon.svg" width="27" height="27" alt="" /></button>
         </div>
       </header>
 
@@ -126,7 +120,6 @@
               <button type="button" class="s2-subtab active" data-s2-tab="morning" role="tab" aria-selected="true">☀️ 아침 시작</button>
               <button type="button" class="s2-subtab" data-s2-tab="daytime" role="tab" aria-selected="false">⚡ 일상 지원</button>
               <button type="button" class="s2-subtab" data-s2-tab="evening" role="tab" aria-selected="false">🌙 저녁 마무리</button>
-              <button type="button" class="s2-subtab" data-s2-tab="inbox" role="tab" aria-selected="false">📋 상담 검토함</button>
               <button type="button" class="s2-subtab" data-s2-tab="prefs" role="tab" aria-selected="false">🔔 알림·DND</button>
             </div>
 
@@ -290,47 +283,7 @@
               </div>
             </div>
 
-            <!-- 4. 상담 후 할 일 검토함 (Feature B · 통화/메일 추출 -> 수정 -> 승인 카드 -> 일정/할 일 등록) -->
-            <div id="s2PanelInbox" class="s2-subpanel hidden">
-              <div class="s2-core-box">
-                <div class="card-head">
-                  <span class="micro-label">📋 상담 후 할 일 추출 (외부 AI 전송 0건 · 승인 전 등록 0건)</span>
-                  <span id="s2InboxEmailScopeBadge" class="pill">메일 기본 꺼짐</span>
-                </div>
-                <div class="s2-inbox-controls">
-                  <label class="s2-metric-tile">
-                    <span class="micro-label">출처 선택</span>
-                    <select id="s2InboxSource">
-                      <option value="call">📞 통화 메모·문장</option>
-                      <option value="email">✉️ 메일 문장 (읽기 범위 켜짐 시)</option>
-                    </select>
-                  </label>
-                  <label class="s2-metric-tile">
-                    <span class="micro-label">상대방·제목 메모 (선택)</span>
-                    <input id="s2InboxCounterpart" type="text" maxlength="40" placeholder="예: 김팀장 / 파트너 미팅" />
-                  </label>
-                </div>
-                <textarea id="s2InboxText" rows="2" placeholder="직접 선택한 상담 문장을 적어주세요. 예: 금요일에 다시 연락드리기. 내일 오후 3시에 자료 검토 미팅 잡기."></textarea>
-                <label class="s2-check-row">
-                  <input id="s2InboxAccessApproved" type="checkbox" />
-                  <span>내가 직접 선택한 문장이며 후보 추출 접근을 승인합니다 (비밀번호·계좌·카드·인증번호 자동 차단)</span>
-                </label>
-                <div class="btn-row" style="flex-wrap:wrap;">
-                  <button id="btnS2ExtractInbox" class="btn primary sm" type="button">🔍 후보 추출하기</button>
-                  <button id="btnS2RefreshInbox" class="btn outline sm" type="button">↻ 검토함 새로고침</button>
-                </div>
-              </div>
-
-              <div class="s2-core-box">
-                <div class="card-head">
-                  <span class="micro-label">🗂 후보 검토 목록 (제목·날짜·시간 수정 후 승인 카드 → 등록)</span>
-                  <span id="s2InboxCountBadge" class="pill">0건</span>
-                </div>
-                <div id="s2InboxCandidatesList" class="stack-list"></div>
-              </div>
-            </div>
-
-            <!-- 5. 알림·DND 설정 + Feature C 발송 상태 확인란 -->
+            <!-- 4. 알림·DND 설정 + Feature C 발송 상태 확인란 -->
             <div id="s2PanelPrefs" class="s2-subpanel hidden">
               <div class="s2-metrics-grid s2-prefs-grid">
                 <label class="s2-metric-tile">
@@ -386,46 +339,6 @@
                 </div>
                 <div id="s2DelivRecentList" class="stack-list"></div>
               </div>
-            </div>
-          </section>
-
-          <section class="section-block">
-            <div class="section-head cal-head-row">
-              <div class="cal-head-left">
-                <h3 id="scheduleSectionTitle">일정 · 24시간 타임테이블</h3>
-                <div id="calendarViewToggle" class="cal-seg-pill" role="tablist" aria-label="일정 보기 전환">
-                  <button type="button" class="cal-seg-btn active" data-cal-view="day" role="tab" aria-selected="true">일간</button>
-                  <button type="button" class="cal-seg-btn" data-cal-view="week" role="tab" aria-selected="false">주간</button>
-                  <button type="button" class="cal-seg-btn" data-cal-view="month" role="tab" aria-selected="false">월간</button>
-                </div>
-              </div>
-              <div class="section-head-actions">
-                <button id="btnScrollNow" class="btn outline sm" type="button">현재 시각</button>
-                <button id="btnAddM5Schedule" class="btn outline sm" type="button">+ M5 일정</button>
-              </div>
-            </div>
-
-            <div id="calendarNavBar" class="cal-nav-bar">
-              <button id="btnCalPrev" class="btn outline sm cal-nav-btn" type="button" aria-label="이전 기간">◀</button>
-              <strong id="calPeriodLabel" class="cal-period-label">오늘</strong>
-              <button id="btnCalNext" class="btn outline sm cal-nav-btn" type="button" aria-label="다음 기간">▶</button>
-              <button id="btnCalToday" class="btn secondary sm" type="button">오늘</button>
-            </div>
-
-            <div id="calendarStatusNote" class="cal-status-note hidden" role="status"></div>
-
-            <div id="timetableScroll" class="timetable-scroll">
-              <div id="timetableList" class="timetable-24h"></div>
-            </div>
-
-            <div id="weekCalendarView" class="week-calendar-view hidden"></div>
-
-            <div id="monthCalendarView" class="month-calendar-view hidden">
-              <div class="month-weekdays">
-                <span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span><span>일</span>
-              </div>
-              <div id="monthGrid" class="month-grid"></div>
-              <div id="monthDayDetail" class="month-day-detail"></div>
             </div>
           </section>
 
@@ -519,8 +432,109 @@
           <div id="chatMessages" class="chat-messages"></div>
         </section>
 
-        <!-- TAB 3: 재시작 -->
+        <!-- 캘린더 -->
+        <section id="tab-calendar" class="tab-panel" aria-label="캘린더">
+          <h2 class="tab-title">캘린더</h2>
+          <section class="section-block">
+            <div class="section-head cal-head-row">
+              <div class="cal-head-left">
+                <h3 id="scheduleSectionTitle">오늘 시간표</h3>
+                <div id="calendarViewToggle" class="cal-seg-pill" role="tablist" aria-label="일정 보기 전환">
+                  <button type="button" class="cal-seg-btn active" data-cal-view="day" role="tab" aria-selected="true">일간</button>
+                  <button type="button" class="cal-seg-btn" data-cal-view="week" role="tab" aria-selected="false">주간</button>
+                  <button type="button" class="cal-seg-btn" data-cal-view="month" role="tab" aria-selected="false">월간</button>
+                </div>
+              </div>
+              <div class="section-head-actions">
+                <button id="btnScrollNow" class="btn outline sm" type="button">현재 시각</button>
+                <button id="btnAddM5Schedule" class="btn outline sm" type="button">+ M5 일정</button>
+              </div>
+            </div>
+
+            <div id="calendarNavBar" class="cal-nav-bar">
+              <button id="btnCalPrev" class="btn outline sm cal-nav-btn" type="button" aria-label="이전 기간">◀</button>
+              <strong id="calPeriodLabel" class="cal-period-label">오늘</strong>
+              <button id="btnCalNext" class="btn outline sm cal-nav-btn" type="button" aria-label="다음 기간">▶</button>
+              <button id="btnCalToday" class="btn secondary sm" type="button">오늘</button>
+            </div>
+
+            <div id="calendarStatusNote" class="cal-status-note hidden" role="status"></div>
+
+            <div id="timetableScroll" class="timetable-scroll">
+              <div id="timetableList" class="timetable-24h"></div>
+            </div>
+
+            <div id="weekCalendarView" class="week-calendar-view hidden"></div>
+
+            <div id="monthCalendarView" class="month-calendar-view hidden">
+              <div class="month-weekdays">
+                <span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span><span>일</span>
+              </div>
+              <div id="monthGrid" class="month-grid"></div>
+              <div id="monthDayDetail" class="month-day-detail"></div>
+            </div>
+          </section>
+        </section>
+
+        <!-- 메모 -->
+        <section id="tab-memo" class="tab-panel" aria-label="메모">
+          <div class="tab-head">
+            <h2 class="tab-title">메모</h2>
+            <span id="memoArchiveCount" class="pill">0건</span>
+          </div>
+          <form id="memoArchiveAddForm" class="inline-form">
+        <input id="memoArchiveAddInput" type="text" placeholder="빠른 메모 바로 추가..." maxlength="300" />
+        <button class="btn primary sm" type="submit">저장</button>
+      </form>
+            <!-- 상담 후 할 일 검토함 (Feature B · 통화/메일 추출 -> 수정 -> 승인 카드 -> 일정/할 일 등록) -->
+            <div id="s2PanelInbox" class="card">
+              <div class="s2-core-box">
+                <div class="card-head">
+                  <span class="micro-label">📋 상담 후 할 일 추출 (외부 AI 전송 0건 · 승인 전 등록 0건)</span>
+                  <span id="s2InboxEmailScopeBadge" class="pill">메일 기본 꺼짐</span>
+                </div>
+                <div class="s2-inbox-controls">
+                  <label class="s2-metric-tile">
+                    <span class="micro-label">출처 선택</span>
+                    <select id="s2InboxSource">
+                      <option value="call">📞 통화 메모·문장</option>
+                      <option value="email">✉️ 메일 문장 (읽기 범위 켜짐 시)</option>
+                    </select>
+                  </label>
+                  <label class="s2-metric-tile">
+                    <span class="micro-label">상대방·제목 메모 (선택)</span>
+                    <input id="s2InboxCounterpart" type="text" maxlength="40" placeholder="예: 김팀장 / 파트너 미팅" />
+                  </label>
+                </div>
+                <textarea id="s2InboxText" rows="2" placeholder="직접 선택한 상담 문장을 적어주세요. 예: 금요일에 다시 연락드리기. 내일 오후 3시에 자료 검토 미팅 잡기."></textarea>
+                <label class="s2-check-row">
+                  <input id="s2InboxAccessApproved" type="checkbox" />
+                  <span>내가 직접 선택한 문장이며 후보 추출 접근을 승인합니다 (비밀번호·계좌·카드·인증번호 자동 차단)</span>
+                </label>
+                <div class="btn-row" style="flex-wrap:wrap;">
+                  <button id="btnS2ExtractInbox" class="btn primary sm" type="button">🔍 후보 추출하기</button>
+                  <button id="btnS2RefreshInbox" class="btn outline sm" type="button">↻ 검토함 새로고침</button>
+                </div>
+              </div>
+
+              <div class="s2-core-box">
+                <div class="card-head">
+                  <span class="micro-label">🗂 후보 검토 목록 (제목·날짜·시간 수정 후 승인 카드 → 등록)</span>
+                  <span id="s2InboxCountBadge" class="pill">0건</span>
+                </div>
+                <div id="s2InboxCandidatesList" class="stack-list"></div>
+              </div>
+            </div>
+          <div class="search-bar-form">
+        <span class="search-glyph" aria-hidden="true">🔍</span>
+        <input id="memoArchiveFilter" type="search" placeholder="메모 키워드 또는 일정명으로 검색..." autocomplete="off" />
+      </div>
+          <div id="memoArchiveList" class="stack-list"></div>
+        </section>
+
+        <!-- 재시작 ("하기 싫어"에서 들어옴) -->
         <section id="tab-recovery" class="tab-panel" aria-label="재시작">
+          <button class="back-link" data-go-tab="today" type="button">오늘로</button>
           <article class="card">
             <div class="card-head">
               <div class="micro-label">STEP 1 · 막힘 맥락 이해 (비강압)</div>
@@ -633,8 +647,10 @@
           </article>
         </section>
 
-        <!-- TAB 4: 기억 -->
+        <!-- 기억 (상태의 "내 기억"에서 들어옴) -->
         <section id="tab-memory" class="tab-panel" aria-label="기억">
+          <button class="back-link" data-go-tab="status" type="button">상태로</button>
+          <h2 class="tab-title">내 기억</h2>
           <form id="memorySearchForm" class="search-bar-form">
             <span class="search-glyph" aria-hidden="true">🔍</span>
             <input id="memorySearchInput" type="search" placeholder="확정 기억 키워드 검색 (결과를 팝업으로 열기 · ₩0)" autocomplete="off" />
@@ -766,31 +782,8 @@
 
         <!-- TAB 5: 상태 -->
         <section id="tab-status" class="tab-panel" aria-label="상태">
-          <section class="section-block">
-            <div class="section-head">
-              <h3>테마 선택 (Multi-Theme)</h3>
-            </div>
-            <div class="theme-picker-grid">
-              <button type="button" class="theme-tile active" data-theme-choice="light">
-                <div class="swatch-row">
-                  <span style="background:#fafafc"></span>
-                  <span style="background:#b85a70"></span>
-                  <span style="background:#5c4e77"></span>
-                </div>
-                <strong class="theme-tile-name">Dust Mist</strong>
-                <span class="micro-label">ACTIVE · LIGHT</span>
-              </button>
-              <button type="button" class="theme-tile dark-preview" data-theme-choice="dark">
-                <div class="swatch-row">
-                  <span style="background:#2d263e"></span>
-                  <span style="background:#d47a8f"></span>
-                  <span style="background:#695b84"></span>
-                </div>
-                <strong class="theme-tile-name">Purple Dark</strong>
-                <span class="micro-label">DARK MODE</span>
-              </button>
-            </div>
-          </section>
+          <h2 class="tab-title">상태</h2>
+          <button class="card link-row" data-go-tab="memory" type="button">내 기억</button>
 
           <section id="alarmSection" class="section-block" hidden>
             <div class="section-head">
@@ -894,23 +887,23 @@
       <!-- Bottom 5-Tab Navigation (Mobile / Tablet, mirrors Figma Comp / BottomNav) -->
       <nav class="bottom-nav" aria-label="주요 메뉴">
         <button class="nav-btn active" data-tab="today" type="button">
-          <img src="/assets/icons/px-today.svg" width="20" height="20" alt="" class="px-icon" />
+          <img src="/assets/icons/nav-today.svg" width="32" height="32" alt="" class="nav-icon" />
           <small>오늘</small>
         </button>
         <button class="nav-btn" data-tab="tasks" type="button">
-          <img src="/assets/icons/px-tasks.svg" width="20" height="20" alt="" class="px-icon" />
+          <img src="/assets/icons/nav-tasks.svg" width="32" height="32" alt="" class="nav-icon" />
           <small>할 일</small>
         </button>
-        <button class="nav-btn" data-tab="recovery" type="button">
-          <img src="/assets/icons/px-restart.svg" width="20" height="20" alt="" class="px-icon" />
-          <small>재시작</small>
+        <button class="nav-btn" data-tab="calendar" type="button">
+          <img src="/assets/icons/nav-calendar.svg" width="32" height="32" alt="" class="nav-icon" />
+          <small>캘린더</small>
         </button>
-        <button class="nav-btn" data-tab="memory" type="button">
-          <img src="/assets/icons/px-memory.svg" width="20" height="20" alt="" class="px-icon" />
-          <small>기억</small>
+        <button class="nav-btn" data-tab="memo" type="button">
+          <img src="/assets/icons/nav-memo.svg" width="32" height="32" alt="" class="nav-icon" />
+          <small>메모</small>
         </button>
         <button class="nav-btn" data-tab="status" type="button">
-          <img src="/assets/icons/px-status.svg" width="20" height="20" alt="" class="px-icon" />
+          <img src="/assets/icons/nav-status.svg" width="32" height="32" alt="" class="nav-icon" />
           <small>상태</small>
         </button>
       </nav>
@@ -1020,33 +1013,6 @@
   <!-- Modal: Google Task Edit -->
 
   <!-- Modal: Saved Memos Archive Popup -->
-  <dialog id="memoArchiveModal" class="modal modal-wide">
-    <div class="modal-card mem-modal-card">
-      <div class="modal-head">
-        <div class="mem-modal-title-wrap">
-          <span class="mem-modal-icon" aria-hidden="true">📝</span>
-          <div>
-            <h3>저장된 메모 모아보기</h3>
-            <p class="modal-sub">현재 일정 메모와 빠른 메모가 D1에 안전하게 저장됩니다.</p>
-          </div>
-        </div>
-        <div class="mem-modal-head-right">
-          <span id="memoArchiveCount" class="pill ok">0건</span>
-          <button class="icon-btn" data-close-modal="memoArchiveModal" type="button" aria-label="닫기">✕</button>
-        </div>
-      </div>
-      <form id="memoArchiveAddForm" class="inline-form">
-        <input id="memoArchiveAddInput" type="text" placeholder="빠른 메모 바로 추가..." maxlength="300" />
-        <button class="btn primary sm" type="submit">저장</button>
-      </form>
-      <div class="search-bar-form">
-        <span class="search-glyph" aria-hidden="true">🔍</span>
-        <input id="memoArchiveFilter" type="search" placeholder="메모 키워드 또는 일정명으로 검색..." autocomplete="off" />
-      </div>
-      <div id="memoArchiveList" class="mem-modal-list stack-list"></div>
-    </div>
-  </dialog>
-
   <!-- Modal: Memory Category Detail Popup -->
   <dialog id="memoryCategoryModal" class="modal modal-wide">
     <div class="modal-card mem-modal-card">

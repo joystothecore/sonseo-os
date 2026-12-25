@@ -137,7 +137,6 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   const $ = (id) => root.getElementById(id);
   root.innerHTML = `<link rel="stylesheet" href="/tasks.css"><main><div class="top"><h1><button id="home">할 일</button></h1><button id="add" aria-label="할 일 추가"><svg viewBox="0 0 18 18"><path d="M9 2v14M2 9h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button></div>
 <div class="dial" id="dial" role="tablist" aria-label="보기">
-<svg viewBox="0 0 230 128" aria-hidden="true"><circle cx="115" cy="128" r="92" fill="var(--sub)" stroke="var(--line)" stroke-width="1.5"/><g id="tk" stroke="var(--mute)" stroke-linecap="round"></g><circle cx="115" cy="128" r="70" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/><path d="M115 40l8 13h-16z" fill="var(--acc)" stroke="var(--acc)" stroke-width="3" stroke-linejoin="round"/></svg>
 <div id="lbs"></div><button id="push">PUSH</button></div><div class="base"></div>
 <div class="sw" id="sw" role="radiogroup" aria-label="정렬"><i id="th"></i><button role="radio" id="s0">우선순위순</button><button role="radio" id="s1">시간순</button><button role="radio" id="s2">최근 추가순</button></div><div id="notice" role="status"></div><div id="list"></div></main>
 <div id="toast" role="status" hidden><span></span><button>되돌리기</button></div>
@@ -167,6 +166,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     tab: 0,
     open: [],
     chk: ["2"],
+    groups: [],
     box: false,
     items: [
       T("공연 의상 고르기", 0, "12:00", 1, { s: 1, dl: 0, u: 5 }),
@@ -590,16 +590,16 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       S.tab === 3 && S.box ? [] : selected(S.items, S.tab, S.chk);
   function turn(a) {
     A = a;
-    $("tk").setAttribute("transform", `rotate(${a} 115 128)`);
     ring.forEach((t, i) => {
       const r = mod(i * 72 + a + 180, 360) - 180,
         q = (r * Math.PI) / 180,
         b = $("t" + t);
-      b.style.transform = `translate(${Math.sin(q) * Math.min(134, $("dial").clientWidth / 2 - 29)}px,${22 - Math.cos(q) * (118 + 4)}px)`;
+      b.style.transform = `translate(${Math.sin(q) * Math.min(150, $("dial").clientWidth / 2 - 42)}px,${22 - Math.cos(q) * 120}px)`;
       b.style.opacity = Math.abs(r) > 98 ? 0 : 1;
       b.style.visibility = Math.abs(r) > 98 ? "hidden" : "visible";
     });
   }
+  let drawn = "";
   const idx = (a) => mod(Math.round(-a / 72), 5);
   function spin(to) {
     cancelAnimationFrame(raf);
@@ -645,9 +645,13 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     );
     const c = picked().length;
     $("push").className = c ? "on" : "";
+    $("dial").classList.toggle("on", c > 0);
     $("push").innerHTML = "PUSH" + (c ? `<small>${c}개 정리</small>` : "");
     $("push").setAttribute("aria-label", `체크한 할 일 ${c}개 완료하고 숨기기`);
     const box = S.items.filter((x) => x.arc);
+    const shown = [S.tab, S.mode, S.box].join();
+    const top = shown === drawn ? $("list").scrollTop : 0;
+    drawn = shown;
     $("list").innerHTML =
       S.tab == 3
         ? `<div class="pt"><button data-box="" aria-pressed="${!S.box}">지난 할 일 ${G[3].length}</button><button data-box="1" aria-pressed="${S.box}">보관함 ${box.length}</button></div>${!S.box && targets(S.items, S.chk).length ? `<button type="button" class="ovb" data-ov="1">하나씩 보기</button>` : ""}` +
@@ -660,10 +664,11 @@ export function mountTasks(host, api, connected, publish, onComplete) {
             : `<p class="no">할 일이 없어요.</p>`
           : G.map((a, g) =>
               a.length
-                ? `<h3 class="sec">${g == 3 ? "지난 할 일" : N[g]} ${a.length}</h3>` +
-                  body(g, a)
+                ? `<button type="button" class="sg" data-sg="${g}" aria-expanded="${S.groups.includes(g)}"><span><b>${g == 3 ? "지난 할 일" : N[g]} ${a.length}</b>${S.groups.includes(g) ? "" : `<small>${esc(a.slice(0, 2).map((x) => x.t).join(", "))}${a.length > 2 ? ` 외 ${a.length - 2}개` : ""}</small>`}</span></button>` +
+                  (S.groups.includes(g) ? body(g, a) : "")
                 : "",
             ).join("");
+    $("list").scrollTop = top;
     [0, 1, 2].forEach((i) => {
       $("s" + i).setAttribute("aria-checked", i == S.mode);
       $("s" + i).tabIndex = i == S.mode ? 0 : -1;
@@ -679,11 +684,6 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   $("lbs").innerHTML = N.map(
     (t, i) =>
       `<button class="lb" role="tab" id="t${i}" data-tab="${i}"></button>`,
-  ).join("");
-  $("tk").innerHTML = Array.from(
-    { length: 60 },
-    (_, i) =>
-      `<path d="M115 ${i % 12 ? 44 : 41}V${i % 12 ? 50 : 53}" stroke-width="${i % 12 ? 1.5 : 3}" transform="rotate(${i * 6} 115 128)"/>`,
   ).join("");
   [0, 1, 2].forEach((i) => ($("s" + i).onclick = () => set(i)));
   const keys = (el, f) =>
@@ -1080,6 +1080,11 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     } else if (d.box != null) {
       S.box = !!d.box;
       draw();
+    } else if (d.sg) {
+      const g = +d.sg;
+      S.groups = S.groups.includes(g) ? S.groups.filter((x) => x !== g) : [...S.groups, g];
+      draw();
+      root.querySelector(`[data-sg="${g}"]`).focus({ preventScroll: true });
     } else if (d.arc) archive(find(d.arc), !find(d.arc).arc);
     else if (d.ed) open(find(d.ed));
     else if (d.op) {

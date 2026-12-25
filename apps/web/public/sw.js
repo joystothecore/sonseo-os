@@ -3,7 +3,7 @@
  * Cache only explicitly listed static files; never cache documents, API data,
  * authentication responses, redirects, query strings, or private responses.
  */
-const SHELL_CACHE = "sonseo-os-shell-v47";
+const SHELL_CACHE = "sonseo-os-shell-v48";
 const STATIC_TYPES = new Map([
   ["/styles.css", "text/css"],
   ["/tasks-model.js", "javascript"],
@@ -21,12 +21,18 @@ const STATIC_TYPES = new Map([
   ["/pixel-plants.js", "javascript"],
   ["/app.js", "javascript"],
   ["/manifest.webmanifest", "json"],
+  ["/assets/fonts/title.woff2", "font/woff2"],
+  ["/assets/fonts/button.woff2", "font/woff2"],
+  ["/assets/icons/nav-today.svg", "image/svg+xml"],
+  ["/assets/icons/nav-tasks.svg", "image/svg+xml"],
+  ["/assets/icons/nav-calendar.svg", "image/svg+xml"],
+  ["/assets/icons/nav-memo.svg", "image/svg+xml"],
+  ["/assets/icons/nav-status.svg", "image/svg+xml"],
+  ["/assets/icons/moon.svg", "image/svg+xml"],
+  ["/assets/icons/dial-on.svg", "image/svg+xml"],
+  ["/assets/icons/dial-off.svg", "image/svg+xml"],
   ["/assets/icons/px-today.svg", "image/svg+xml"],
-  ["/assets/icons/px-tasks.svg", "image/svg+xml"],
   ["/assets/icons/px-chat.svg", "image/svg+xml"],
-  ["/assets/icons/px-restart.svg", "image/svg+xml"],
-  ["/assets/icons/px-memory.svg", "image/svg+xml"],
-  ["/assets/icons/px-status.svg", "image/svg+xml"],
   ["/assets/icons/px-mic.svg", "image/svg+xml"],
   ["/assets/icons/app-192.png", "image/png"],
   ["/assets/icons/app-512.png", "image/png"]
