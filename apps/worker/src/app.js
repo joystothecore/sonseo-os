@@ -10,9 +10,9 @@ import { buildCorsHeaders, jsonResponse, verifyOwnerRequest } from "./security.j
 import { handleLatestSession, handleSessionById } from "./handlers/sessions.js";
 import { handleBriefing } from "./handlers/briefing.js";
 import { handleGoals, handleGoalPatch } from "./handlers/goals.js";
-import { handlePrioritizedTasks, handleDecomposeTask, handleTasks, handleTaskAction } from "./handlers/tasks.js";
+import { handleDoneTasks, handlePrioritizedTasks, handleDecomposeTask, handleTasks, handleTaskAction } from "./handlers/tasks.js";
 import { handleTimer } from "./handlers/timer.js";
-import { handleSchedule } from "./handlers/schedule.js";
+import { handleSchedule, handleScheduleMove } from "./handlers/schedule.js";
 import { handleApprovals, handleApprovalAction } from "./handlers/approvals.js";
 import { handleMemos, handleMemoEdit } from "./handlers/memos.js";
 import { handleNowGet, handleNowSeen, handleNowStatePatch, handleNowEventsPost, handleNowEventUndo } from "./handlers/now.js";
@@ -321,6 +321,15 @@ export function createWorkerApp(deps = {}) {
 
       if (pathname === "/schedule" || pathname === "/api/schedule") {
         return await handleSchedule({ method, requestId, url, nowFn, runtime });
+      }
+
+      const eventMoveMatch = pathname.match(/^\/(?:api\/)?schedule\/([^/]+)\/move$/);
+      if (eventMoveMatch) {
+        return await handleScheduleMove({ method, requestId, match: eventMoveMatch, request, runtime, safeAudit, store });
+      }
+
+      if (pathname === "/tasks/done" || pathname === "/api/tasks/done") {
+        return await handleDoneTasks({ method, requestId, url, runtime });
       }
 
       if (pathname === "/tasks" || pathname === "/api/tasks") {

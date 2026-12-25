@@ -204,6 +204,16 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
     return { tasks, archived };
   }
 
+  // Finished tasks whose date falls in the range, for drawing what was done on the calendar.
+  async function done({ from, to }) {
+    const pad = (day, n) => new Date(Date.parse(day + "T00:00:00Z") + n * 86400000).toISOString();
+    const { entries } = await readAll({ showCompleted: "true", showHidden: "true", dueMin: pad(from, -1), dueMax: pad(to, 2) }, false);
+    return entries
+      .filter(({ row }) => row.status === "completed" && !row.parent)
+      .map(({ row, slot }) => view(row, slot))
+      .filter(task => task.dueDate >= from && task.dueDate <= to);
+  }
+
   async function create(input) {
     const key = String(input.idempotencyKey ?? "").trim();
     if (!key) stop("IDEMPOTENCY_KEY_REQUIRED");
@@ -373,6 +383,7 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
   };
   return {
     listTaskBoard: () => board(),
+    listDoneTasks: done,
     listOpenTasks: async () => (await board(false)).tasks,
     addApprovedTask: write("create"), updateTask: write("update"), completeTask: write("complete"),
     archiveTask: write("archive"), unarchiveTask: write("unarchive"), reopenTask: write("reopen"),

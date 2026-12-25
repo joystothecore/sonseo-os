@@ -1,12 +1,13 @@
 import { mountTasks } from "./tasks-board.js";
 import { mountNow } from "./now-board.js";
+import { mountCalendar } from "./calendar-board.js";
 /**
  * SONSEO OS mobile and PC PWA client
  * Same-origin `/api/*` via Cloudflare Pages Functions Service Binding on *.pages.dev,
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "49";
+const SCREEN_VERSION = "50";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -29,59 +30,9 @@ const DEFAULT_API_BASE =
     : "http://127.0.0.1:8787";
 
 const KST_OFFSET_MS = 9 * 3600 * 1000;
-const KO_WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 
 function getTodayKstString() {
   return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
-}
-
-function addDaysKst(ymd, deltaDays) {
-  const ms = Date.parse(`${ymd}T00:00:00Z`);
-  if (!Number.isFinite(ms)) return getTodayKstString();
-  return new Date(ms + deltaDays * 86400_000).toISOString().slice(0, 10);
-}
-
-function addMonthsKst(ymd, deltaMonths) {
-  const parts = String(ymd || getTodayKstString()).split("-").map(Number);
-  const year = parts[0] || 2026;
-  const monthIdx = (parts[1] || 1) - 1 + deltaMonths;
-  const day = parts[2] || 1;
-  const targetFirst = new Date(Date.UTC(year, monthIdx, 1));
-  const lastDay = new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth() + 1, 0)).getUTCDate();
-  const clampedDay = Math.min(day, lastDay);
-  return new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth(), clampedDay)).toISOString().slice(0, 10);
-}
-
-function getWeekdayKo(ymd) {
-  const d = new Date(`${ymd}T00:00:00Z`);
-  return KO_WEEKDAYS[d.getUTCDay()] || "";
-}
-
-function getWeekRangeKst(ymd) {
-  const d = new Date(`${ymd}T00:00:00Z`);
-  const dow = d.getUTCDay(); // 0=Sun..6=Sat
-  const offsetToMon = dow === 0 ? -6 : 1 - dow;
-  const start = addDaysKst(ymd, offsetToMon);
-  const days = [];
-  for (let i = 0; i < 7; i += 1) days.push(addDaysKst(start, i));
-  return { start, end: days[6], days };
-}
-
-function getMonthRangeKst(ymd) {
-  const [y, m] = String(ymd || getTodayKstString()).split("-").map(Number);
-  const first = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-01`;
-  const lastDateNum = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const last = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(lastDateNum).padStart(2, "0")}`;
-  const firstDow = new Date(`${first}T00:00:00Z`).getUTCDay();
-  const lead = firstDow === 0 ? 6 : firstDow - 1;
-  const gridStart = addDaysKst(first, -lead);
-  const totalCells = lead + lastDateNum > 35 ? 42 : 35;
-  const gridDays = [];
-  for (let i = 0; i < totalCells; i += 1) {
-    const cur = addDaysKst(gridStart, i);
-    gridDays.push({ ymd: cur, inMonth: cur.slice(0, 7) === first.slice(0, 7) });
-  }
-  return { year: y, month: m, start: first, end: last, gridDays };
 }
 
 const MEMORY_CATEGORIES_META = [
@@ -102,12 +53,6 @@ const state = {
   liveConnected: false,
   sessionId: null,
   activeTab: "today",
-  calendarView: "day", // "day" | "week" | "month"
-  selectedDateKst: getTodayKstString(),
-  scheduleEvents: [],
-  scheduleError: null,
-  scheduleLoading: false,
-  googleTasks: [],
   selectedEvent: null,
   memosByEvent: {},
   savedMemos: [],
@@ -232,6 +177,7 @@ function applyEnergyMode(mode) {
     btn.classList.toggle("active", btn.dataset.energy === mode);
   });
   tasks.setEnergy(mode);
+  calendar?.render();
 }
 
 async function apiFetch(path, opts = {}) {
@@ -253,7 +199,6 @@ async function apiFetch(path, opts = {}) {
 const TAB_ORDER = ["today", "tasks", "calendar", "memo", "status"];
 // Screens without their own place in the menu light up the tab they open from.
 const TAB_PARENT = { recovery: "today", memory: "status" };
-const HOUR_HEIGHT_PX = 56;
 
 function switchTab(tabName, direction = null) {
   const prevIdx = TAB_ORDER.indexOf(state.activeTab);
@@ -281,22 +226,11 @@ function switchTab(tabName, direction = null) {
   $("chatForm").classList.toggle("hidden", tabName !== "chat");
   if (tabName === "today") nowCard?.showToday();
   if (tabName !== "tasks") tasks.setEnergy(state.energyMode);
-  if (tabName === "calendar" && state.calendarView === "day") scrollTimetableToNow(false);
+  if (tabName === "calendar") calendar?.show();
   if (tabName === "memo") {
     openMemoArchive();
     loadS2InboxCandidates();
   }
-}
-
-function parseHHMMToMinutes(hhmm, fallback = 540) {
-  const m = String(hhmm || "").match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) return fallback;
-  return Math.min(1440, Math.max(0, Number(m[1]) * 60 + Number(m[2])));
-}
-
-function getCurrentKstMinutes() {
-  const now = new Date();
-  return now.getHours() * 60 + now.getMinutes();
 }
 
 function formatHHMMFromMinutes(totalMin) {
@@ -304,439 +238,6 @@ function formatHHMMFromMinutes(totalMin) {
   const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
   const mm = String(clamped % 60).padStart(2, "0");
   return `${hh}:${mm}`;
-}
-
-function categoryBadgeLabel(cat, isFocus) {
-  if (cat === "task") return "☑ TASK";
-  if (isFocus || cat === "focus") return "FOCUS";
-  if (cat === "work") return "DEV";
-  if (cat === "health") return "REST";
-  if (cat === "life") return "LIFE";
-  return "PLAN";
-}
-
-function getScheduledTaskEventsForDate(ymd) {
-  const today = getTodayKstString();
-  const out = [];
-  for (const t of state.googleTasks || []) {
-    if (!t || t.status === "completed" || !t.dueTime) continue;
-    const due = !t.dueDate || t.dueDate === "today" || t.dueDate === "unscheduled" ? today : String(t.dueDate).slice(0, 10);
-    if (due !== ymd) continue;
-    const startMin = parseHHMMToMinutes(t.dueTime, 540);
-    const endMin = Math.min(1439, startMin + 30);
-    out.push({
-      id: `gtask_${t.id}`,
-      taskId: t.id,
-      isTask: true,
-      dateKst: ymd,
-      start: t.dueTime,
-      end: formatHHMMFromMinutes(endMin),
-      summary: t.title,
-      category: "task",
-      isAllDay: false,
-      isFocus: false,
-      location: null,
-      rawTask: t
-    });
-  }
-  return out;
-}
-
-function getEventsForDate(ymd) {
-  const today = getTodayKstString();
-  const source = state.liveConnected ? state.scheduleEvents : state.events;
-  const calItems = source.filter((e) => {
-    const d = !e.dateKst || e.dateKst === "today" ? today : String(e.dateKst).slice(0, 10);
-    return d === ymd;
-  });
-  const taskItems = getScheduledTaskEventsForDate(ymd);
-  return [...calItems, ...taskItems].sort((a, b) => parseHHMMToMinutes(a.start, 0) - parseHHMMToMinutes(b.start, 0));
-}
-
-function getCurrentCalendarPeriod() {
-  const sel = state.selectedDateKst || getTodayKstString();
-  if (state.calendarView === "week") {
-    const w = getWeekRangeKst(sel);
-    return {
-      start: w.start,
-      end: w.end,
-      label: `${w.start.slice(5)} (${getWeekdayKo(w.start)}) ~ ${w.end.slice(5)} (${getWeekdayKo(w.end)})`,
-      title: "주간 일정",
-      week: w
-    };
-  }
-  if (state.calendarView === "month") {
-    const mo = getMonthRangeKst(sel);
-    return {
-      start: mo.start,
-      end: mo.end,
-      label: `${mo.year}년 ${mo.month}월`,
-      title: "월간 캘린더",
-      month: mo
-    };
-  }
-  const isToday = sel === getTodayKstString();
-  return {
-    start: sel,
-    end: sel,
-    label: `${sel} (${getWeekdayKo(sel)})${isToday ? " · 오늘" : ""}`,
-    title: isToday ? "오늘 시간표" : "하루 시간표"
-  };
-}
-
-function updateCalendarChrome(period) {
-  const titleEl = $("scheduleSectionTitle");
-  if (titleEl) titleEl.textContent = period.title;
-  const labelEl = $("calPeriodLabel");
-  if (labelEl) labelEl.textContent = period.label;
-
-  document.querySelectorAll("#calendarViewToggle [data-cal-view]").forEach((btn) => {
-    const active = btn.dataset.calView === state.calendarView;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-selected", active ? "true" : "false");
-  });
-
-  $("btnScrollNow")?.classList.toggle("hidden", state.calendarView !== "day");
-  $("timetableScroll")?.classList.toggle("hidden", state.calendarView !== "day");
-  $("weekCalendarView")?.classList.toggle("hidden", state.calendarView !== "week");
-  $("monthCalendarView")?.classList.toggle("hidden", state.calendarView !== "month");
-
-  const noteEl = $("calendarStatusNote");
-  if (noteEl) {
-    if (state.scheduleLoading) {
-      noteEl.textContent = `${period.label} 일정을 불러오는 중...`;
-      noteEl.className = "cal-status-note";
-    } else if (state.scheduleError) {
-      noteEl.textContent = `구글 캘린더 연결 점검 필요 (${state.scheduleError}). Google OAuth 토큰 만료 또는 Calendar API 권한을 확인해 주세요.`;
-      noteEl.className = "cal-status-note warn";
-    } else if (state.liveConnected) {
-      const count =
-        state.calendarView === "day"
-          ? getEventsForDate(state.selectedDateKst).length
-          : state.scheduleEvents.length;
-      if (count === 0) {
-        noteEl.textContent = `${period.label} 등록된 구글 일정이 없습니다.`;
-        noteEl.className = "cal-status-note";
-      } else {
-        noteEl.className = "cal-status-note hidden";
-      }
-    } else {
-      noteEl.className = "cal-status-note hidden";
-    }
-  }
-}
-
-async function loadScheduleForCurrentView() {
-  const period = getCurrentCalendarPeriod();
-  if (!state.liveConnected) {
-    state.scheduleError = null;
-    state.scheduleLoading = false;
-    renderCalendarViews();
-    return;
-  }
-
-  state.scheduleLoading = true;
-  updateCalendarChrome(period);
-  try {
-    const res = await apiFetch(
-      `/api/schedule?start=${encodeURIComponent(period.start)}&end=${encodeURIComponent(period.end)}`
-    );
-    if (res.ok) {
-      state.scheduleEvents = Array.isArray(res.data?.events) ? res.data.events : [];
-      state.scheduleError = res.data?.degraded ? res.data?.error_code || "GOOGLE_CALENDAR_UNAVAILABLE" : null;
-      if (state.calendarView === "day" && state.selectedDateKst === getTodayKstString()) {
-        state.events = state.scheduleEvents;
-      }
-    } else {
-      state.scheduleError = res.data?.code || `HTTP_${res.status}`;
-    }
-  } catch (err) {
-    state.scheduleError = err?.message || "SCHEDULE_FETCH_FAILED";
-  } finally {
-    state.scheduleLoading = false;
-  }
-  renderCalendarViews();
-}
-
-function renderWeekView(period) {
-  const wrap = $("weekCalendarView");
-  if (!wrap || !period.week) return;
-  const today = getTodayKstString();
-  wrap.innerHTML = "";
-  for (const ymd of period.week.days) {
-    const dayEvents = getEventsForDate(ymd);
-    const card = document.createElement("div");
-    card.className = `week-day-card${ymd === today ? " is-today" : ""}${ymd === state.selectedDateKst ? " is-selected" : ""}`;
-
-    const headBtn = document.createElement("button");
-    headBtn.type = "button";
-    headBtn.className = "week-day-head";
-    headBtn.innerHTML = `<span>${escapeHtml(ymd.slice(5))} (${escapeHtml(getWeekdayKo(ymd))})${ymd === today ? " · 오늘" : ""}</span><span class="pill">${dayEvents.length}건</span>`;
-    headBtn.addEventListener("click", () => {
-      state.selectedDateKst = ymd;
-      state.calendarView = "day";
-      loadScheduleForCurrentView();
-    });
-    card.appendChild(headBtn);
-
-    const list = document.createElement("div");
-    list.className = "week-day-events";
-    if (dayEvents.length === 0) {
-      list.innerHTML = `<div class="week-empty-note">일정 없음</div>`;
-    } else {
-      for (const evt of dayEvents) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = `week-evt-chip${evt.isTask ? " is-task" : ""}`;
-        const timeText = evt.isTask ? `☑ ${evt.start}` : evt.isAllDay ? "종일" : `${evt.start}-${evt.end}`;
-        chip.innerHTML = `<span class="week-evt-time">${escapeHtml(timeText)}</span><strong>${escapeHtml(evt.summary)}</strong>`;
-        chip.addEventListener("click", () => handleTimetableItemClick(evt));
-        list.appendChild(chip);
-      }
-    }
-    card.appendChild(list);
-    wrap.appendChild(card);
-  }
-}
-
-function renderMonthView(period) {
-  const grid = $("monthGrid");
-  const detail = $("monthDayDetail");
-  if (!grid || !detail || !period.month) return;
-  const today = getTodayKstString();
-  grid.innerHTML = "";
-
-  for (const cellInfo of period.month.gridDays) {
-    const dayEvents = getEventsForDate(cellInfo.ymd);
-    const cell = document.createElement("button");
-    cell.type = "button";
-    cell.className = `month-cell${cellInfo.inMonth ? "" : " other-month"}${cellInfo.ymd === today ? " is-today" : ""}${cellInfo.ymd === state.selectedDateKst ? " is-selected" : ""}`;
-
-    const previewHtml = dayEvents
-      .slice(0, 2)
-      .map((e) => `<div class="month-evt-pill${e.isTask ? " is-task" : ""}">${e.isTask ? "☑ " : ""}${escapeHtml(e.summary)}</div>`)
-      .join("");
-    const moreHtml = dayEvents.length > 2 ? `<span class="month-evt-more">+${dayEvents.length - 2}건</span>` : "";
-
-    cell.innerHTML = `
-      <span class="month-day-num">${Number(cellInfo.ymd.slice(8, 10))}</span>
-      ${previewHtml}
-      ${moreHtml}
-    `;
-    cell.addEventListener("click", () => {
-      state.selectedDateKst = cellInfo.ymd;
-      if (!cellInfo.inMonth) {
-        loadScheduleForCurrentView();
-      } else {
-        renderCalendarViews();
-      }
-    });
-    grid.appendChild(cell);
-  }
-
-  const selEvents = getEventsForDate(state.selectedDateKst);
-  detail.innerHTML = "";
-  const head = document.createElement("div");
-  head.className = "month-detail-head";
-  head.innerHTML = `<strong>${escapeHtml(state.selectedDateKst)} (${escapeHtml(getWeekdayKo(state.selectedDateKst))}) · ${selEvents.length}건</strong>`;
-  const openDayBtn = document.createElement("button");
-  openDayBtn.type = "button";
-  openDayBtn.className = "btn outline sm";
-  openDayBtn.textContent = "일간 타임테이블로 보기";
-  openDayBtn.addEventListener("click", () => {
-    state.calendarView = "day";
-    loadScheduleForCurrentView();
-  });
-  head.appendChild(openDayBtn);
-  detail.appendChild(head);
-
-  if (selEvents.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "week-empty-note";
-    empty.textContent = "선택한 날짜에 등록된 일정이 없습니다.";
-    detail.appendChild(empty);
-  } else {
-    for (const evt of selEvents) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = `week-evt-chip${evt.isTask ? " is-task" : ""}`;
-      const timeText = evt.isTask ? `☑ ${evt.start} (태스크)` : evt.isAllDay ? "종일" : `${evt.start} ~ ${evt.end}`;
-      chip.innerHTML = `<span class="week-evt-time">${escapeHtml(timeText)}${evt.location ? ` · 📍 ${escapeHtml(evt.location)}` : ""}</span><strong>${escapeHtml(evt.summary)}</strong>`;
-      chip.addEventListener("click", () => handleTimetableItemClick(evt));
-      detail.appendChild(chip);
-    }
-  }
-}
-
-function renderCalendarViews() {
-  const period = getCurrentCalendarPeriod();
-  updateCalendarChrome(period);
-  if (state.calendarView === "week") {
-    renderWeekView(period);
-  } else if (state.calendarView === "month") {
-    renderMonthView(period);
-  } else {
-    renderTimetable();
-  }
-}
-
-function findNowActiveEvent(nowMin) {
-  const todayEvents = getEventsForDate(getTodayKstString()).filter((e) => !e.isTask);
-  for (const evt of todayEvents) {
-    const s = parseHHMMToMinutes(evt.start, 0);
-    const e = Math.max(s + 30, parseHHMMToMinutes(evt.end, s + 60));
-    if (nowMin >= s && nowMin < e) return evt;
-  }
-  return null;
-}
-
-function scrollTimetableToNow(smooth = true) {
-  const scroller = $("timetableScroll");
-  if (!scroller) return;
-  const nowMin = getCurrentKstMinutes();
-  const targetTop = Math.max(0, (nowMin / 60) * HOUR_HEIGHT_PX - 130);
-  scroller.scrollTo({ top: targetTop, behavior: smooth ? "smooth" : "auto" });
-}
-
-function renderTimetable() {
-  const container = $("timetableList");
-  container.innerHTML = "";
-
-  const nowMin = getCurrentKstMinutes();
-  const isToday = state.selectedDateKst === getTodayKstString();
-  const activeEvt = findNowActiveEvent(nowMin);
-  const dayEvents = getEventsForDate(state.selectedDateKst);
-
-  // 1. Render all 24 hours (00:00 ~ 23:00)
-  for (let h = 0; h < 24; h += 1) {
-    const row = document.createElement("div");
-    row.className = "hour-row";
-    row.style.top = `${h * HOUR_HEIGHT_PX}px`;
-    const hh = String(h).padStart(2, "0");
-    row.innerHTML = `<span class="hour-label">${hh}:00</span><div class="hour-line"></div>`;
-    container.appendChild(row);
-  }
-
-  // 2. Render current time indicator line (only on today)
-  if (isToday) {
-    const nowLine = document.createElement("div");
-    nowLine.id = "nowTimeLine";
-    nowLine.className = "now-time-line";
-    nowLine.style.top = `${(nowMin / 60) * HOUR_HEIGHT_PX}px`;
-    nowLine.innerHTML = `
-      <span class="now-time-tag">${formatHHMMFromMinutes(nowMin)}</span>
-      <span class="now-time-dot" aria-hidden="true"></span>
-      <span class="now-time-bar" aria-hidden="true"></span>
-    `;
-    container.appendChild(nowLine);
-  }
-
-function layoutOverlappingEvents(events) {
-  const prepared = events.map((evt) => {
-    const startMin = parseHHMMToMinutes(evt.start, 540);
-    const endMin = Math.max(startMin + 30, parseHHMMToMinutes(evt.end, startMin + 60));
-    return { evt, startMin, endMin, col: 0, colCount: 1 };
-  });
-  prepared.sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
-
-  let cluster = [];
-  let clusterEnd = -1;
-
-  const finalizeCluster = () => {
-    if (cluster.length === 0) return;
-    const colEnds = [];
-    for (const item of cluster) {
-      let assigned = -1;
-      for (let c = 0; c < colEnds.length; c += 1) {
-        if (colEnds[c] <= item.startMin) {
-          assigned = c;
-          break;
-        }
-      }
-      if (assigned === -1) {
-        assigned = colEnds.length;
-        colEnds.push(item.endMin);
-      } else {
-        colEnds[assigned] = item.endMin;
-      }
-      item.col = assigned;
-    }
-    const totalCols = Math.max(1, colEnds.length);
-    for (const item of cluster) {
-      item.colCount = totalCols;
-    }
-    cluster = [];
-    clusterEnd = -1;
-  };
-
-  for (const item of prepared) {
-    if (cluster.length > 0 && item.startMin >= clusterEnd) {
-      finalizeCluster();
-    }
-    cluster.push(item);
-    clusterEnd = Math.max(clusterEnd, item.endMin);
-  }
-  finalizeCluster();
-  return prepared;
-}
-
-  // 3. Render positioned event blocks (side-by-side parallel layout for overlapping events/tasks)
-  const laidOut = layoutOverlappingEvents(dayEvents);
-  for (const { evt, startMin, endMin, col, colCount } of laidOut) {
-    const topPx = (startMin / 60) * HOUR_HEIGHT_PX;
-    const heightPx = Math.max(48, ((endMin - startMin) / 60) * HOUR_HEIGHT_PX - 4);
-    const isNow = isToday && activeEvt && activeEvt.id === evt.id;
-
-    const btn = document.createElement(evt.isTask ? "div" : "button");
-    if (evt.isTask) {
-      btn.setAttribute("role", "button");
-      btn.tabIndex = 0;
-    } else {
-      btn.type = "button";
-    }
-    btn.className = `tl-event cat-${evt.category || "general"}${colCount >= 3 ? " is-compact" : ""}${isNow ? " now-glow" : evt.isFocus ? " focus-glow" : ""}`;
-    btn.style.top = `${topPx}px`;
-    btn.style.height = `${heightPx}px`;
-    if (colCount > 1) {
-      const gapPx = 5;
-      btn.style.left = `calc(52px + (100% - 58px) * ${col} / ${colCount} + ${col > 0 ? gapPx : 0}px)`;
-      btn.style.width = `calc((100% - 58px) / ${colCount} - ${col > 0 ? gapPx : 0}px)`;
-      btn.style.right = "auto";
-    }
-
-    const todos = state.subTodosByEvent[evt.id] || [];
-    const metaParts = [evt.isAllDay ? "종일" : `${evt.start}-${evt.end}`];
-    if (evt.location) metaParts.push(`🚌 ${evt.location}`);
-    if (todos.length > 0) metaParts.push(`태스크 ${todos.filter((t) => t.done).length}/${todos.length}`);
-
-    const catText = categoryBadgeLabel(evt.category, evt.isFocus);
-    btn.innerHTML = `
-      <span class="slot-bar" aria-hidden="true"></span>
-      <div class="tl-event-body">
-        <div class="tl-event-head">
-          ${isNow ? `<span class="cat-badge now">NOW</span>` : `<span class="cat-badge">${escapeHtml(catText)}</span>`}
-          ${!isNow && evt.isFocus ? `<span class="cat-badge focus">FOCUS GLOW</span>` : ""}
-          <span class="tl-event-title">${escapeHtml(evt.summary)}</span>
-        </div>
-        <div class="tl-event-meta">${escapeHtml(metaParts.join(" · "))}</div>
-      </div>
-      ${evt.isTask ? `<button class="tl-task-done-btn" type="button" title="바로 완료 처리" aria-label="태스크 완료">✓</button>` : ""}
-    `;
-    if (evt.isTask) {
-      btn.querySelector(".tl-task-done-btn")?.addEventListener("click", (e) => {
-        e.stopPropagation();
-        tasks.complete([evt.rawTask.id]);
-      });
-      btn.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          handleTimetableItemClick(evt);
-        }
-      });
-    }
-    btn.addEventListener("click", () => handleTimetableItemClick(evt));
-    container.appendChild(btn);
-  }
 }
 
 function eventMemos(evt) {
@@ -854,12 +355,10 @@ function renderSubTodos() {
     row.querySelector("input").addEventListener("change", (e) => {
       todo.done = e.target.checked;
       renderSubTodos();
-      renderTimetable();
     });
     row.querySelector("button").addEventListener("click", () => {
       todos.splice(idx, 1);
       renderSubTodos();
-      renderTimetable();
     });
     list.appendChild(row);
   });
@@ -955,7 +454,6 @@ async function loadSavedMemos() {
   const res = await apiFetch("/api/memos").catch(() => null);
   if (!res?.ok || !Array.isArray(res.data?.items)) return false;
   state.savedMemos = res.data.items;
-  renderTimetable();
   if (state.activeTab === "memo") renderMemoArchive();
   return true;
 }
@@ -1763,15 +1261,6 @@ async function reviewCandidate(candidateId, decision, { editedValue = null, edit
   }
 }
 
-function handleTimetableItemClick(evt) {
-  if (evt?.isTask && evt.rawTask) {
-    tasks.edit(evt.rawTask.id);
-    return;
-  }
-  openEventModal(evt);
-}
-
-
 function renderStatus(healthData = null) {
   const g = healthData?.guardrails || {
     authEnforced: true,
@@ -1912,9 +1401,9 @@ async function syncWithBackend() {
     }
     $("networkBanner")?.classList.add("hidden");
     renderStatus(health.data);
-    await loadScheduleForCurrentView();
     await tasks.load();
     nowCard?.refresh();
+    if (state.activeTab === "calendar") calendar?.load();
     renderApprovals();
     renderRecovery();
     renderTimerHistory();
@@ -1992,7 +1481,6 @@ function wireEvents() {
     list.push({ text, done: false });
     $("subTodoInput").value = "";
     renderSubTodos();
-    renderTimetable();
   });
 
   $("btnPreviewReschedule").addEventListener("click", () => {
@@ -2327,32 +1815,6 @@ function wireEvents() {
     showToast(ok ? "Worker 백엔드와 실시간 연결되었습니다!" : "연결 실패: 주소 또는 JWT를 확인하세요.");
   });
 
-  // M5 Test Schedule Add Button (creates 1-time approval card in LIVE mode, or adds test slot locally)
-  $("btnAddM5Schedule")?.addEventListener("click", async () => {
-    const m5Payload = {
-      summary: "[M5 테스트] 공식 AI 앱 맥락 공유 시나리오 점검",
-      start: "15:00",
-      end: "16:00",
-      category: "focus"
-    };
-    if (state.liveConnected) {
-      const res = await apiFetch("/api/approvals", {
-        method: "POST",
-        body: JSON.stringify({ action_type: "calendar_create", payload: m5Payload })
-      });
-      if (res.ok) {
-        await syncWithBackend();
-        showToast("M5 테스트 일정 승인 카드가 생성되었습니다! 아래에서 [승인]을 눌러보세요.");
-        return;
-      }
-    }
-    if (!state.events.some((ev) => ev.id === "evt_m5_test")) {
-      state.events.push({ id: "evt_m5_test", ...m5Payload, isFocus: true, location: null });
-      renderTimetable();
-    }
-    showToast("M5 테스트 일정이 타임테이블에 준비되었습니다. 눌러서 세부 투두를 확인하세요!");
-  });
-
   // M5-01: Generate Shared Profile (owner-selected life categories, secrets hard-blocked)
   $("btnM5GenerateProfile")?.addEventListener("click", async () => {
     const box = $("m5ProfileSummary");
@@ -2496,53 +1958,6 @@ function wireEvents() {
     $("m5FeedbackText").value = "";
     renderMemoryTab();
     showToast("테스트 환류 완료! 위 '승인 대기 후보'에 추가되었습니다.");
-  });
-
-  // 24h Timetable, Day/Week/Month Toggle & Date Navigation handlers
-  $("btnScrollNow")?.addEventListener("click", () => {
-    state.selectedDateKst = getTodayKstString();
-    if (state.calendarView !== "day") {
-      state.calendarView = "day";
-    }
-    loadScheduleForCurrentView().then(() => scrollTimetableToNow(true));
-  });
-
-  document.querySelectorAll("#calendarViewToggle [data-cal-view]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const nextView = btn.dataset.calView;
-      if (!["day", "week", "month"].includes(nextView)) return;
-      state.calendarView = nextView;
-      loadScheduleForCurrentView();
-    });
-  });
-
-  $("btnCalPrev")?.addEventListener("click", () => {
-    if (state.calendarView === "month") {
-      state.selectedDateKst = addMonthsKst(state.selectedDateKst, -1);
-    } else if (state.calendarView === "week") {
-      state.selectedDateKst = addDaysKst(state.selectedDateKst, -7);
-    } else {
-      state.selectedDateKst = addDaysKst(state.selectedDateKst, -1);
-    }
-    loadScheduleForCurrentView();
-  });
-
-  $("btnCalNext")?.addEventListener("click", () => {
-    if (state.calendarView === "month") {
-      state.selectedDateKst = addMonthsKst(state.selectedDateKst, 1);
-    } else if (state.calendarView === "week") {
-      state.selectedDateKst = addDaysKst(state.selectedDateKst, 7);
-    } else {
-      state.selectedDateKst = addDaysKst(state.selectedDateKst, 1);
-    }
-    loadScheduleForCurrentView();
-  });
-
-  $("btnCalToday")?.addEventListener("click", () => {
-    state.selectedDateKst = getTodayKstString();
-    loadScheduleForCurrentView().then(() => {
-      if (state.calendarView === "day") scrollTimetableToNow(true);
-    });
   });
 
   // M6-01: Online/Offline auto-reconnect banner
@@ -2715,7 +2130,7 @@ function wireEvents() {
         const tag = String(e.target?.tagName || "").toUpperCase();
         if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
         if ($("nowOverlays").matches("[data-replan],[data-overdue],[data-alarm]")) return;
-        if (e.target?.closest?.('[data-no-swipe="true"]')) return;
+        if (e.composedPath().some((n) => n.dataset?.noSwipe === "true")) return;
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
         swipeTracking = true;
@@ -3099,19 +2514,6 @@ const S2_STATE = {
   deliveryStatus: null
 };
 
-function s2CreateMetricTile(label, value) {
-  const box = document.createElement("div");
-  box.className = "s2-metric-tile";
-  const k = document.createElement("span");
-  k.className = "micro-label";
-  k.textContent = label;
-  const v = document.createElement("strong");
-  v.textContent = String(value ?? "-");
-  box.appendChild(k);
-  box.appendChild(v);
-  return box;
-}
-
 async function loadS2Prefs() {
   const res = await apiFetch("/api/daily/today");
   if (!res.ok || !res.data?.ok) return;
@@ -3144,24 +2546,6 @@ async function runS2GoalCheck(saveAsIdea = false) {
       : res.data.check?.guidance || "";
   }
   if (saveAsIdea) showToast("💡 D1 메모함에 아이디어를 안전 보관했습니다!");
-}
-
-async function loadS2PatternSummary(period = "weekly") {
-  const res = await apiFetch(`/api/daily/patterns?period=${encodeURIComponent(period)}`);
-  if (!res.ok || !res.data?.ok || !res.data.pattern) {
-    showToast("패턴 요약을 불러오지 못했습니다.");
-    return;
-  }
-  const p = res.data.pattern;
-  const grid = $("s2PatternMetrics");
-  if (grid) {
-    grid.innerHTML = "";
-    grid.appendChild(s2CreateMetricTile("기록한 날", `${p.metrics?.recorded_days ?? 0}/${p.window_days}일`));
-    grid.appendChild(s2CreateMetricTile("하루 마무리", `${p.metrics?.evening_completed_days ?? 0}일`));
-  }
-  if ($("s2PatternInsight")) {
-    $("s2PatternInsight").textContent = `${p.gentle_insight || ""} · ${p.non_diagnostic_notice || ""}`;
-  }
 }
 
 /* --- Feature B: 상담 후 할 일 검토함 (통화/메일 추출 -> 수정 -> 승인 카드 -> 실제 등록) --- */
@@ -3566,8 +2950,6 @@ function wireS2DailyLifecycle() {
   });
   $("btnS2GoalCheck")?.addEventListener("click", () => runS2GoalCheck(false));
   $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
-  $("btnS2PatternWeekly")?.addEventListener("click", () => loadS2PatternSummary("weekly"));
-  $("btnS2PatternMonthly")?.addEventListener("click", () => loadS2PatternSummary("monthly"));
 
   $("btnS2ExtractInbox")?.addEventListener("click", extractS2InboxCandidates);
   $("btnS2RefreshInbox")?.addEventListener("click", loadS2InboxCandidates);
@@ -3581,14 +2963,12 @@ function wireS2DailyLifecycle() {
 }
 
 let nowCard = null;
+let calendar = null;
 const tasks = mountTasks(
   $("googleTasksCard"),
   apiFetch,
   () => state.liveConnected,
-  rows => {
-    state.googleTasks = rows;
-    renderCalendarViews();
-  },
+  () => {},
   info => nowCard?.onTasksComplete(info)
 );
 nowCard = mountNow({
@@ -3601,7 +2981,10 @@ nowCard = mountNow({
   onNavigateToday: () => switchTab("today"),
   onNavigateTasks: () => switchTab("tasks"),
   onNavigateRecovery: () => switchTab("recovery"),
-  onNavigateCalendar: () => switchTab("calendar"),
+  onNavigateCalendar: () => {
+    calendar.aim(calendar.today());
+    switchTab("calendar");
+  },
   onNavigateMemo: () => {
     switchTab("memo");
     $("memoArchiveAddInput").focus();
@@ -3616,6 +2999,16 @@ nowCard = mountNow({
   demoEvents: () => state.events,
   onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
   onDayStart: (minutes) => { $("dayStartInput").value = formatHHMMFromMinutes(minutes); }
+});
+calendar = mountCalendar($("calendarCard"), {
+  api: apiFetch,
+  connected: () => state.liveConnected,
+  tasks,
+  day: { stats: nowCard.dayStats, task: nowCard.currentTask, garden: nowCard.openGarden },
+  energy: () => state.energyMode,
+  onOpenEvent: (evt) => openEventModal(evt),
+  demoEvents: () => state.events,
+  onEventsChanged: () => nowCard.refresh()
 });
 $("dayStartForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -3637,9 +3030,6 @@ $("dayStartForm").addEventListener("submit", async (e) => {
 wireEvents();
 wireM3PurposeAndRecovery();
 wireS2DailyLifecycle();
-renderCalendarViews();
-
-scrollTimetableToNow(false);
 renderApprovals();
 renderChat();
 renderRecovery();
@@ -3655,7 +3045,4 @@ syncWithBackend().then(() => {
   loadRecoverySessions();
   loadS2Prefs();
 });
-setInterval(() => {
-  if (state.calendarView === "day") renderTimetable();
-}, 60_000);
 }

@@ -17,8 +17,10 @@ export function createSyntheticCalendarTasks() {
   const today = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
   function eventView(event, dateKst = event.dateKst, todayKst = today()) {
     const endDateKst = dateKst === "today" ? todayKst : dateKst;
-    return { ...structuredClone(event), dateKst,
-      endDateKst: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.end) ? endDateKst : null };
+    const nextDay = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.end) && event.end <= event.start;
+    return { ...structuredClone(event), dateKst, lock: null,
+      endDateKst: !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.end) ? null
+        : nextDay ? new Date(Date.parse(endDateKst) + 86_400_000).toISOString().slice(0, 10) : endDateKst };
   }
   const syntheticEvents = [
     {
@@ -107,6 +109,23 @@ export function createSyntheticCalendarTasks() {
         }
       }
       return out;
+    },
+    async moveEvent({ eventId, dateKst, start, expected, approvalId }) {
+      if (!String(approvalId ?? "").trim()) return { ok: false, code: "APPROVAL_REQUIRED", event: null };
+      const event = syntheticEvents.find(e => e.id === eventId);
+      if (!event) return { ok: false, code: "EVENT_NOT_FOUND", event: null };
+      const minutes = hhmm => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
+      const oldDate = event.dateKst === "today" ? today() : event.dateKst;
+      if (oldDate !== dateKst || event.start !== start) {
+        if (oldDate !== expected.dateKst || event.start !== expected.start) {
+          return { ok: false, code: "EVENT_CHANGED", event: eventView(event, oldDate) };
+        }
+        const end = (minutes(event.end) - minutes(event.start) + minutes(start) + 2880) % 1440;
+        event.dateKst = dateKst;
+        event.start = start;
+        event.end = `${String(Math.floor(end / 60)).padStart(2, "0")}:${String(end % 60).padStart(2, "0")}`;
+      }
+      return { ok: true, code: "EVENT_MOVED", event: eventView(event) };
     },
     ...tasks,
     async listActiveGoals() {
@@ -203,7 +222,7 @@ function syntheticTaskMethods(seed) {
     return Response.json(created);
   };
   const api = createLiveGoogleCalendarTasks({ fetchFn: transport, oauthClient: { getAccessToken: async () => "fixture" } });
-  const methods = ["listTaskBoard", "listOpenTasks", "addApprovedTask", "updateTask", "completeTask",
+  const methods = ["listTaskBoard", "listDoneTasks", "listOpenTasks", "addApprovedTask", "updateTask", "completeTask",
     "archiveTask", "unarchiveTask", "deleteTask", "reopenTask", "reorderTask"];
   return Object.fromEntries(methods.map(name => [name, api[name]]));
 }

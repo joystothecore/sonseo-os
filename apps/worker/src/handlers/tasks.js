@@ -25,6 +25,20 @@ export async function handleDecomposeTask({ method, requestId, request, core }) 
   return jsonResponse({ ...dec, request_id: requestId }, { status: dec.status, requestId });
 }
 
+export async function handleDoneTasks({ method, requestId, url, runtime }) {
+  const reply = (status, body) => jsonResponse({ ...body, request_id: requestId }, { status, requestId });
+  if (method !== "GET") return reply(405, { ok: false, code: "METHOD_NOT_ALLOWED" });
+  const from = url.searchParams.get("from");
+  const to = url.searchParams.get("to");
+  const span = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+  if (!validDate(from) || !validDate(to) || span < 0 || span > 45) return reply(400, { ok: false, code: "INVALID_DATE_RANGE" });
+  try {
+    return reply(200, { ok: true, tasks: await runtime.calendarTasks.listDoneTasks({ from, to }) });
+  } catch (err) {
+    return reply(502, { ok: false, code: err?.taskCode || err?.code || "GOOGLE_TASKS_READ_FAILED" });
+  }
+}
+
 export async function handleTasks({ method, runtime, requestId, request, safeAudit, store }) {
   if (method === "GET") {
     try {

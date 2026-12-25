@@ -1320,7 +1320,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       },
     },
     complete,
-    edit: (id) => open(find(id)),
+    edit: (id, draft) => open(find(id), draft),
     onReview(fn) { onReview = fn; },
     showList(tab) {
       S.box = false;

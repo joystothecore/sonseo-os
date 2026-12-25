@@ -73,7 +73,7 @@ export function mountPhoneAlarm({ phone = globalThis.SonseoPhone, overlay, line,
           .join("") +
         `<div style="height:20px"></div>` +
         row("go:when", "울리는 때", `<small>${WHEN.find(([m]) => m === A.before)[1]}</small>`, "n", off) +
-        `<p class="inf">할 일마다 한 번만 알려요. 알람 노래를 못 들으면 10분 뒤 한 번만 더 울려요.<br>이미 끝냈거나 하고 있는 일은 울리지 않아요.</p>` +
+        `<p class="inf">할 일마다 한 번만 알려요. 알람 노래를 못 들으면 10분 뒤 한 번만 더 울려요.<br>이미 끝냈거나 하고 있는 일은 울리지 않아요.<br>휴식 모드인 날은 모두 소리 없는 팝업으로만 떠요.</p>` +
         `<div class="en">${button("test", "알림 한번 보내 보기", "sb", off)}</div>`
       );
     },

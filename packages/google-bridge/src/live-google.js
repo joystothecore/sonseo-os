@@ -272,6 +272,15 @@ async function googleApiFetch(oauthClient, fetchFn, url, opts = {}) {
 /**
  * 2. Live Google Calendar v3 & Google Tasks v1 Adapter (M4-03)
  */
+// Why an event has to be changed in Google Calendar itself, or null when it can be moved here.
+function eventLock(item) {
+  if (!item?.start?.dateTime || !item?.end?.dateTime) return "all_day";
+  if (item.recurringEventId || item.recurrence?.length) return "repeats";
+  if (item.attendees?.some(person => !person.self)) return "guests";
+  if (item.locked || (item.organizer && !item.organizer.self) || (item.eventType && item.eventType !== "default")) return "read_only";
+  return null;
+}
+
 export function createLiveGoogleCalendarTasks({
   oauthClient,
   calendarId = "primary",
@@ -328,6 +337,7 @@ export function createLiveGoogleCalendarTasks({
             start: "00:00",
             end: "23:59",
             isAllDay: true,
+            lock: "all_day",
             isFree,
             summary,
             category: "general",
@@ -349,6 +359,7 @@ export function createLiveGoogleCalendarTasks({
           start: toKstHHMM(item?.start?.dateTime),
           end: toKstHHMM(item?.end?.dateTime),
           isAllDay: false,
+          lock: eventLock(item),
           isFree,
           summary,
           category: "general",
@@ -436,6 +447,8 @@ export function createLiveGoogleCalendarTasks({
     const targetDate = resolveDateKst(dateKst, now());
     const startTime = /^\d{2}:\d{2}$/.test(String(start)) ? String(start) : "15:00";
     const endTime = /^\d{2}:\d{2}$/.test(String(end)) ? String(end) : "16:00";
+    // An event that ends at or before its start time runs past midnight.
+    const endDate = endTime <= startTime ? addDaysYmd(targetDate, 1) : targetDate;
 
     // Provider-side deterministic idempotency ID (base32hex subset: lowercase hex 0-9a-f)
     const deterministicId = `sonseo${(await sha256Hex(key)).slice(0, 32)}`;
@@ -452,7 +465,7 @@ export function createLiveGoogleCalendarTasks({
           location: location ? String(location).slice(0, 120) : undefined,
           description: `SONSEO OS approved write (${String(approvalId)})`,
           start: { dateTime: `${targetDate}T${startTime}:00+09:00`, timeZone: "Asia/Seoul" },
-          end: { dateTime: `${targetDate}T${endTime}:00+09:00`, timeZone: "Asia/Seoul" }
+          end: { dateTime: `${endDate}T${endTime}:00+09:00`, timeZone: "Asia/Seoul" }
         }
       });
 
@@ -498,8 +511,55 @@ export function createLiveGoogleCalendarTasks({
     }
   }
 
+  // Moves one event and keeps its length. The owner's drop on the timetable is the approval.
+  async function moveEvent({ eventId, dateKst, start, expected, approvalId }) {
+    const fail = (code, event = null) => ({ ok: false, code, event });
+    if (!String(approvalId ?? "").trim()) return fail("APPROVAL_REQUIRED");
+    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events/${encodeURIComponent(eventId)}`;
+    const view = (startMs, endMs) => ({
+      id: eventId, dateKst: toKstDateString(startMs), start: toKstHHMM(new Date(startMs).toISOString()),
+      endDateKst: toKstDateString(endMs), end: toKstHHMM(new Date(endMs).toISOString())
+    });
+    let item;
+    try {
+      const res = await googleApiFetch(oauthClient, fetchFn, url, { allowSingleAuthRetry: true });
+      if (res.status === 404 || res.status === 410) return fail("EVENT_NOT_FOUND");
+      if (!res.ok) return fail("GOOGLE_CALENDAR_READ_FAILED");
+      item = await res.json();
+    } catch {
+      return fail("GOOGLE_CALENDAR_READ_FAILED");
+    }
+    if (item?.status === "cancelled") return fail("EVENT_NOT_FOUND");
+    if (eventLock(item)) return fail("EVENT_NOT_MOVABLE");
+    const oldStart = Date.parse(item.start.dateTime);
+    const oldEnd = Date.parse(item.end.dateTime);
+    if (!item.etag || !Number.isFinite(oldStart) || !Number.isFinite(oldEnd)) return fail("GOOGLE_CALENDAR_READ_FAILED");
+    const newStart = Date.parse(`${dateKst}T${start}:00+09:00`);
+    const newEnd = newStart + oldEnd - oldStart;
+    const current = view(oldStart, oldEnd);
+    // A lost response may leave the move already done.
+    if (oldStart === newStart) return { ok: true, code: "EVENT_MOVED", event: current };
+    if (current.dateKst !== expected.dateKst || current.start !== expected.start) return fail("EVENT_CHANGED", current);
+    const at = (ms, old) => ({ dateTime: new Date(ms).toISOString(), timeZone: old.timeZone || "Asia/Seoul" });
+    try {
+      // Single-shot write: NEVER auto-retry uncertain writes
+      const res = await googleApiFetch(oauthClient, fetchFn, `${url}?sendUpdates=none`, {
+        method: "PATCH",
+        headers: { "If-Match": item.etag },
+        body: { start: at(newStart, item.start), end: at(newEnd, item.end) }
+      });
+      if (res.status === 412) return fail("EVENT_CHANGED");
+      if (res.status === 401 || res.status === 403) return fail("GOOGLE_CALENDAR_WRITE_FORBIDDEN");
+      if (!res.ok) return fail("PROVIDER_WRITE_UNCERTAIN_NO_RETRY");
+      return { ok: true, code: "EVENT_MOVED", event: view(newStart, newEnd) };
+    } catch {
+      return fail("PROVIDER_WRITE_UNCERTAIN_NO_RETRY");
+    }
+  }
+
   return {
     backend: "google_live_workspace",
+    moveEvent,
     listTodayEvents,
     listEventsByDate,
     listEventsInRange,
