@@ -8,6 +8,12 @@ const TITLE_CUT = 24;
 
 const EVENT = /^\[([^[\]]+)\]\s+/;
 const LINK = /\[\[([^[\]]+)\]\]/g;
+// #태그 stands on its own and has a letter in it, so "#1" and the end of a web address are not tags.
+const TAG = "(?<![^\\s(>*])#((?=[\\p{N}_-]*\\p{L})[\\p{L}\\p{N}_-]+)";
+const TAGS = new RegExp(TAG, "gu");
+const LINK_OR_TAG = new RegExp(`${LINK.source}|${TAG}`, "gu");
+const flat = (t) => t.normalize("NFC").toLowerCase();
+export const tagsOf = (m) => new Set([...flat(m.content || "").matchAll(TAGS)].map((x) => x[1]));
 const plain = (line) => line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+\[[ xX]\]\s*|[-*>]\s+|\d+\.\s+)/, "").replace(/\*\*|`/g, "").replace(LINK, "$1").trim();
 const cleanTitle = (t) => t.replace(/[\s[\]]+/g, " ").trim();
 
@@ -19,29 +25,84 @@ export function face(m) {
   const event = content.match(EVENT);
   if (event) return { t: event[1], rest: content.slice(event[0].length), from: 0 };
   const lines = content.split("\n");
-  const at = lines.findIndex((l) => plain(l));
-  if (at < 0) return { t: "새 메모", rest: content, from: 0 };
+  const some = lines.findIndex((l) => plain(l));
+  if (some < 0) return { t: "새 메모", rest: content, from: 0 };
+  // A line of tags is a title only when there is nothing else.
+  const said = lines.findIndex((l) => plain(l.replace(TAGS, "")));
+  const at = said < 0 ? some : said;
   const first = cleanTitle(plain(lines[at]));
   if (first.length > TITLE_CUT) return { t: first.slice(0, TITLE_CUT).trim() + "…", rest: content, from: 0 };
   // A box in the first line stays, so it can still be ticked.
   const box = /^\s*[-*]\s+\[[ xX]\]/.test(lines[at]);
-  const from = box ? 0 : at + 1;
+  const from = box || at !== some ? 0 : at + 1;
   return { t: first, rest: lines.slice(from).join("\n"), from };
 }
 export const titleOf = (m) => face(m).t;
 
-// ---- Links: ids kept with the memo, and [[title]] written in its text ----
+// Memos that hold every word, title matches first, then the newest. `line` is where the text matched.
+export function seek(memos, query) {
+  const words = flat(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const has = (t) => words.every((w) => flat(t).includes(w));
+  // "#여행" looks for the tag only.
+  const tagged = (m, w) => [...tagsOf(m)].some((t) => t.startsWith(w.slice(1)));
+  const holds = (m) => {
+    const t = flat(`${titleOf(m)}\n${m.content || ""}`);
+    return words.every((w) => (/^#./.test(w) ? tagged(m, w) : t.includes(w)));
+  };
+  return memos
+    .filter(holds)
+    .map((m) => {
+      const { t, rest } = face(m);
+      const lines = rest.split("\n").map(plain).filter(Boolean);
+      const at = lines.find((l) => words.some((w) => flat(l).includes(w)));
+      // A long line starts a little before the word, so the word is in sight.
+      const i = at ? Math.min(...words.map((w) => flat(at).indexOf(w)).filter((n) => n >= 0)) : 0;
+      return { m, t, line: at ? (i > 16 ? "…" + at.slice(i - 10) : at) : lines[0] || "", named: has(t) };
+    })
+    .sort((a, b) => b.named - a.named || (b.m.created_at || "").localeCompare(a.m.created_at || ""));
+}
+
+// ---- Links: ids kept with the memo and [[title]] written in its text. Memos with one #tag are kin ----
 export function linked(memo, memos) {
   const ids = new Set(memo.links || []);
   const names = new Set([...(memo.content || "").matchAll(LINK)].map((x) => x[1].trim()));
-  return memos.filter((m) => m.id !== memo.id && (ids.has(m.id) || names.has(titleOf(m))));
+  return memos.filter((m) => m.id !== memo.id && (ids.has(m.id) || (names.size > 0 && names.has(titleOf(m)))));
 }
+export function kin(memo, memos) {
+  const tags = tagsOf(memo);
+  return tags.size ? memos.filter((m) => m.id !== memo.id && [...tagsOf(m)].some((t) => tags.has(t))) : [];
+}
+// The lines to draw, as [a, b, only a tag joins them]. Memos with the same tag are joined into one
+// group by the shortest lines that reach them all, because a line for every pair would hide the board.
 export function edges(memos) {
   const seen = new Map();
+  const add = (a, b, tag = false) => {
+    const key = a.id < b.id ? `${a.id} ${b.id}` : `${b.id} ${a.id}`;
+    if (a !== b && !seen.has(key)) seen.set(key, [a, b, tag]);
+  };
+  const byId = new Map(memos.map((m) => [m.id, m]));
+  const byName = new Map();
+  const byTag = new Map();
+  const put = (map, key, m) => map.set(key, [...(map.get(key) || []), m]);
+  for (const m of memos) {
+    put(byName, titleOf(m), m);
+    for (const t of tagsOf(m)) put(byTag, t, m);
+  }
   for (const a of memos) {
-    for (const b of linked(a, memos)) {
-      const key = [a.id, b.id].sort().join(" ");
-      if (!seen.has(key)) seen.set(key, [a, b]);
+    for (const id of a.links || []) if (byId.has(id)) add(a, byId.get(id));
+    for (const x of (a.content || "").matchAll(LINK)) for (const b of byName.get(x[1].trim()) || []) add(a, b);
+  }
+  const far = (a, b) => Math.hypot(a.board_x - b.board_x, a.board_y - b.board_y) || 0;
+  for (const group of byTag.values()) {
+    const [first, ...rest] = group;
+    const away = new Map(rest.map((m) => [m, { d: far(first, m), to: first }]));
+    while (away.size) {
+      let next = null;
+      for (const m of away.keys()) if (!next || away.get(m).d < away.get(next).d) next = m;
+      add(next, away.get(next).to, true);
+      away.delete(next);
+      for (const [m, near] of away) if (far(next, m) < near.d) away.set(m, { d: far(next, m), to: next });
     }
   }
   return [...seen.values()];
@@ -52,7 +113,8 @@ const inline = (s) =>
   esc(s)
     .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
     .replace(/`(.+?)`/g, "<code>$1</code>")
-    .replace(LINK, '<a role="link" tabindex="0" data-link="$1">$1</a>');
+    .replace(LINK_OR_TAG, (_, link, tag) =>
+      link ? `<a role="link" tabindex="0" data-link="${link}">${link}</a>` : `<a role="link" tabindex="0" data-tag="${tag}">#${tag}</a>`);
 const RULES = [
   [/^(#{1,3})\s+(.*)/, (m) => `<h${m[1].length + 3}>${inline(m[2])}</h${m[1].length + 3}>`],
   [/^\s*[-*]\s+\[([ xX])\]\s*(.*)/, (m, n) => `<p class="ck2${m[1] === " " ? "" : " ok"}" role="checkbox" tabindex="0" aria-checked="${m[1] !== " "}" data-line="${n}"><i></i><span>${inline(m[2])}</span></p>`],

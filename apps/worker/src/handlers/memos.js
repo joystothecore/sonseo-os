@@ -61,7 +61,7 @@ export async function handleMemoEdit({ method, request, requestId, ownerId, stor
   }
   const parsed = await readSafeJsonBody(request);
   if (!parsed.ok) return fail(parsed.status, parsed.code);
-  const { content, title, links, relink_from: relinkFrom, expected_updated_at: expectedUpdatedAt } = parsed.data;
+  const { content, title, links, relink_from: relinkFrom, relink_to: relinkTo, expected_updated_at: expectedUpdatedAt } = parsed.data;
   if (content === undefined && title === undefined && links === undefined) return fail(400, "EMPTY_MEMO_CONTENT");
   if (title !== undefined && title !== null && typeof title !== "string") return fail(400, "INVALID_MEMO_TITLE");
   const nextTitle = title ? cleanTitle(title) : null;
@@ -70,9 +70,12 @@ export async function handleMemoEdit({ method, request, requestId, ownerId, stor
     return fail(400, "INVALID_MEMO_LINKS");
   }
   if (relinkFrom !== undefined && (typeof relinkFrom !== "string" || !relinkFrom)) return fail(400, "INVALID_MEMO_TITLE");
+  if (relinkTo !== undefined && (typeof relinkTo !== "string" || !cleanTitle(relinkTo))) return fail(400, "INVALID_MEMO_TITLE");
   if (typeof expectedUpdatedAt !== "string" || !expectedUpdatedAt) return fail(428, "MEMO_VERSION_REQUIRED");
   const result = await store.updateMemo({
     ownerId, memoId, expectedUpdatedAt, nowIso, relinkFrom,
+    // What a memo without a title of its own is called now.
+    ...(relinkTo && { relinkTo: cleanTitle(relinkTo) }),
     ...(content !== undefined && { content: content.trim() }),
     ...(title !== undefined && { title: nextTitle }),
     ...(links !== undefined && { links: [...new Set(links)].filter((id) => id !== memoId) })

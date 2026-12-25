@@ -334,7 +334,7 @@ export function createInMemoryOperationalStore() {
       return { ok: true, status: 201, code: "MEMO_SAVED", memo: structuredClone(memo) };
     },
 
-    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, nowIso, ...fields }) {
+    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, relinkTo, nowIso, ...fields }) {
       const memo = memos.find(item => item.id === memoId);
       const error = memoEditError(memo, ownerId, expectedUpdatedAt);
       if (error) return error;
@@ -343,11 +343,12 @@ export function createInMemoryOperationalStore() {
       memo.title = next.title;
       if (fields.links) memo.links = [...fields.links];
       memo.updated_at = nextTimestamp(expectedUpdatedAt, nowIso);
-      if (relinkFrom && memo.title) {
+      const name = memo.title || relinkTo;
+      if (relinkFrom && name) {
         for (const other of memos) {
           if (other.owner_id !== ownerId || other.id === memoId || other.deleted_at) continue;
           if (!other.content.includes(linkText(relinkFrom))) continue;
-          other.content = other.content.replaceAll(linkText(relinkFrom), () => linkText(memo.title));
+          other.content = other.content.replaceAll(linkText(relinkFrom), () => linkText(name));
           other.updated_at = nextTimestamp(other.updated_at, nowIso);
         }
       }
@@ -1707,7 +1708,7 @@ export function createD1OperationalStore(db) {
       return memoReplay(memoFromRow(prior), prior.request_hash, hash);
     },
 
-    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, nowIso, ...fields }) {
+    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, relinkTo, nowIso, ...fields }) {
       const row = await db.prepare("SELECT * FROM memos WHERE id = ?").bind(memoId).first();
       const error = memoEditError(row, ownerId, expectedUpdatedAt);
       if (error) return error;
@@ -1718,13 +1719,14 @@ export function createD1OperationalStore(db) {
          WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND COALESCE(updated_at, created_at) = ?`
       ).bind(next.content, next.title, next.links_json, updatedAt, memoId, ownerId, expectedUpdatedAt).run();
       if (result.meta.changes !== 1) return versionConflict();
-      if (relinkFrom && next.title) {
+      const name = next.title || relinkTo;
+      if (relinkFrom && name) {
         const from = linkText(relinkFrom);
         await db.prepare(
           `UPDATE memos SET content = replace(content, ?, ?),
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', max(julianday(?), julianday(COALESCE(updated_at, created_at)) + 0.00000002))
            WHERE owner_id = ? AND id <> ? AND deleted_at IS NULL AND instr(content, ?) > 0`
-        ).bind(from, linkText(next.title), nowIso, ownerId, memoId, from).run();
+        ).bind(from, linkText(name), nowIso, ownerId, memoId, from).run();
       }
       return { ok: true, memo: memoFromRow({ ...row, ...next, updated_at: updatedAt }) };
     },

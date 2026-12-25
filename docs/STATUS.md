@@ -5,8 +5,8 @@
 `feat/memo-board`. `fix/phone-notes` 위에 만들었다. 화면 v52. **D1 `0013_memo_board.sql`, Worker, 웹 순서로 배포한다.** 0013은 열만 더하므로 예전 Worker도 그대로 돈다. 새 Worker를 0013보다 먼저 올리면 메모를 읽지 못한다. 규칙은 `docs/DECISIONS.md`에 있다.
 
 - 서버: 메모에 제목, 자리, 색, 이어진 메모, 버린 시각이 생겼다. `GET /api/memos`는 최근 1,000개를 본문 그대로 돌려준다. `PATCH`와 `DELETE /api/memos/:id`, `POST /api/memos/:id/restore`, `POST /api/memos/places`가 새로 있다. `POST /api/proactive/extract/memo`가 글에서 할 일과 약속을 찾고, 검토 API에 `register: true`를 주면 승인과 등록을 한 번에 한다.
-- 웹: `memo-model.js`(제목, 마크다운, 연결, 자리 계산), `memo-board.js`(화면과 손짓), `memo.css`. 예전 메모 목록과 검색, 상담 검토함 화면은 지웠다.
-- 알려진 제한: 통화 녹음을 글로 바꾸는 기능은 없다(5단계). 메모 검색 칸이 없다. 버린 메모는 직후 알림의 '되돌리기'로만 되살린다.
+- 웹: `memo-model.js`(제목, 마크다운, 연결, 자리 계산), `memo-board.js`(화면과 손짓), `memo.css`. 예전 메모 목록과 상담 검토함 화면은 지웠다. 검색은 불러온 메모 안에서 한다(최근 1,000개).
+- 알려진 제한: 통화 녹음을 글로 바꾸는 기능은 없다(5단계). 버린 메모는 직후 알림의 '되돌리기'로만 되살린다.
 - 알려진 제한: '할 일 찾기'는 정해진 규칙으로 찾는다. 돌려 말한 약속은 놓칠 수 있다.
 
 ## 폰에서 써 보고 고친 것, 날씨 창, 할 일 없을 때 제안

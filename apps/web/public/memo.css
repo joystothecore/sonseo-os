@@ -1,9 +1,11 @@
 /* The memo tab. Buttons and windows come from now.css; colours from the --p-* tokens. */
-#memo {
+:host {
   --n0: #ffe08a;
   --n1: #d5a6ff;
   --n2: #ffb3d5;
   --n3: #8fdfc4;
+}
+#memo {
   height: var(--memo-height, 640px);
 }
 #desk,
@@ -18,6 +20,8 @@
 #left[hidden],
 #mnote[hidden],
 #none[hidden],
+#sk[hidden],
+#sr[hidden],
 #cmsg[hidden],
 #cmsg [hidden] {
   display: none;
@@ -33,7 +37,52 @@
   line-height: 1.3;
 }
 #left {
+  margin-left: auto;
   color: var(--p-reward);
+}
+/* While searching, only the search shows. */
+.seek > :not(#sk, #sr, #mnote) {
+  display: none;
+}
+#sk {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#sq {
+  flex: 1;
+  min-width: 0;
+}
+#sr {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.hr {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin-bottom: 14px;
+  padding-left: 12px;
+  border-left: 5px solid var(--k);
+  text-align: start;
+}
+.hr b,
+.hr small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hr b {
+  font: 400 17px/1.4 var(--font-button);
+}
+.hr small {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--p-text-sub);
 }
 #cmp {
   flex: none;
@@ -138,10 +187,17 @@ input#nh {
   stroke: var(--p-reward);
   stroke-width: 4;
 }
+/* Memos that only share a tag: green dots. */
+#ln .tg {
+  stroke: var(--p-leaf);
+  stroke-dasharray: 3 6;
+}
 .map #ln line {
-  stroke: var(--p-line);
   stroke-dasharray: none;
   stroke-width: calc(2px * var(--iz));
+}
+.map #ln .tg {
+  stroke-dasharray: calc(2px * var(--iz)) calc(5px * var(--iz));
 }
 #none {
   position: absolute;
@@ -394,7 +450,7 @@ code {
 .tb {
   flex: none;
   margin: 3px;
-  gap: 9px;
+  gap: 8px;
   flex-wrap: nowrap;
 }
 .tb button,
@@ -405,6 +461,9 @@ code {
   background: var(--p-deep);
   box-shadow: 0 -3px 0 var(--p-line), 0 3px 0 var(--p-line), -3px 0 0 var(--p-line), 3px 0 0 var(--p-line);
   font: 400 15px/1.3 var(--font-button);
+}
+.tb button {
+  padding: 0;
 }
 #one h3 {
   flex: none;
@@ -480,6 +539,11 @@ code {
 }
 #fsl {
   max-height: 52dvh;
+  overflow-y: auto;
+}
+#ll {
+  height: 44dvh;
+  margin-top: 14px;
   overflow-y: auto;
 }
 #fsm {

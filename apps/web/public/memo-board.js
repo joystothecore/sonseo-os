@@ -1,7 +1,7 @@
 // The memo tab: writing, the board of sticky notes, one memo, and finding things to do in it.
 import { esc } from "./now-model.js";
 import {
-  COLORS, SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, linked, markdown, tick, titleOf, unsettled, when,
+  COLORS, SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, seek, tick, titleOf, unsettled, when,
 } from "./memo-model.js";
 
 // Below MAP the board becomes a map of dots; past MAX the nearest memo opens.
@@ -9,13 +9,15 @@ const MIN = 0.3;
 const MAP = 0.68;
 const MAX = 2.4;
 const HOLD = 280;
-const TOOLS = [["# ", "제목"], ["- ", "목록"], ["- [ ] ", "체크"], ["**", "굵게"], ["> ", "인용"]];
+const TOOLS = [["# ", "제목"], ["- ", "목록"], ["- [ ] ", "체크"], ["**", "굵게"], ["> ", "인용"], ["#", "태그"], ["[[", "링크"]];
 
 export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onChange = () => {}, onRegistered = () => {} }) {
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<link rel="stylesheet" href="/now.css"><link rel="stylesheet" href="/memo.css">
 <main id="memo"><section id="desk">
-<header id="mh"><h2>메모</h2><button type="button" id="left" class="tx" hidden></button></header>
+<header id="mh"><h2>메모</h2><button type="button" id="left" class="tx" hidden></button><button type="button" id="sb" class="tx">검색</button></header>
+<div id="sk" hidden><input id="sq" class="in" type="search" maxlength="100" autocomplete="off" enterkeyhint="search" placeholder="제목이나 내용으로 검색" aria-label="메모 검색"><button type="button" id="sx" class="tx">닫기</button></div>
+<div id="sr" aria-live="polite" hidden></div>
 <div id="cmp"><input id="mt" maxlength="100" autocomplete="off" placeholder="제목" aria-label="제목"><textarea id="mb" rows="2" placeholder="떠오른 것이나, 통화와 메일에서 나온 말" aria-label="내용"></textarea></div>
 <div class="two2 bt"><button type="button" class="pb sub" id="save">메모로 저장</button><button type="button" class="pb" id="find">할 일 찾기</button></div>
 <p id="mnote" role="status" hidden><span></span><button type="button" class="tx">다시 부르기</button></p>
@@ -26,6 +28,7 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
 <section id="one" hidden></section></main>
 <div id="cmsg" role="status" hidden><span></span><button type="button"></button></div>
 <dialog id="fs" class="sheet" aria-labelledby="fsh"><div class="hd"><h2 id="fsh"></h2><button type="button" data-close aria-label="닫기">✕</button></div><div id="fsl"></div><p class="hint" id="fsm" role="status"></p><p class="hint">누르면 날짜와 시간을 고칠 수 있어요. 글은 외부 AI로 보내지 않아요.</p></dialog>
+<dialog id="lk" class="sheet" aria-labelledby="lkh"><div class="hd"><h2 id="lkh">어느 메모로 이을까요?</h2><button type="button" data-close aria-label="닫기">✕</button></div><input id="lq" class="in" type="search" maxlength="100" autocomplete="off" placeholder="검색" aria-label="메모 검색"><div id="ll"></div></dialog>
 <dialog id="fe" class="sheet" aria-labelledby="feh"><div class="hd"><h2 id="feh">고치기</h2><button type="button" data-close aria-label="닫기">✕</button></div><form id="fef">
 <input id="fet" class="in" maxlength="160" autocomplete="off" aria-label="제목">
 <div class="ch two2" id="fek"><button type="button" data-k="schedule_candidate">약속</button><button type="button" data-k="task_candidate">할 일</button></div>
@@ -42,6 +45,7 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
   let seq = 0;
   let writing = 0;
   let tail = Promise.resolve();
+  let seeking = false; // The search row and its results stand in for the board.
   let pinching = false; // While two fingers are down the layout must not change under them.
 
   const get = (id) => memos.find((m) => m.id === id);
@@ -135,9 +139,10 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
   }
 
   // ---- The board ----
+  let lines = []; // Worked out once for each drawing, so they hold still while a memo is carried.
   const pin = (m) => {
     const f = face(m);
-    const n = edges(memos).filter((e) => e.includes(m)).length;
+    const n = lines.filter((e) => e.includes(m)).length;
     return `<div class="pi c${m.color ?? 0}" role="button" tabindex="0" data-id="${esc(m.id)}" aria-label="${esc(f.t)}" style="left:${m.board_x}px;top:${m.board_y}px;--d:${18 + Math.min(5, n) * 7}px"><div class="pt"><h4>${esc(f.t)}</h4><div class="bd" inert>${card(f.rest)}</div></div><div class="nd" aria-hidden="true"><i></i><span>${esc(f.t)}</span></div></div>`;
   };
   const el = (id) => $("wld").querySelector(`[data-id="${id}"]`);
@@ -149,7 +154,11 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     $("desk").hidden = !!open;
     $("one").hidden = !open;
     if (open) return draft ? undefined : drawOne();
+    $("desk").classList.toggle("seek", seeking);
+    $("sk").hidden = $("sr").hidden = !seeking;
+    if (seeking) drawHits();
     $("wld").querySelectorAll(".pi").forEach((x) => x.remove());
+    lines = edges(memos);
     $("wld").insertAdjacentHTML("beforeend", memos.map(pin).join(""));
     $("none").hidden = memos.length > 0 || (connected() && !loaded);
     const n = left().length;
@@ -163,7 +172,7 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
   function drawLines(extra) {
     const line = (a, b, c = "") => `<line${c} x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`;
     const mid = (m) => [m.board_x + SIZE / 2, m.board_y + SIZE / 2];
-    $("ln").innerHTML = edges(memos).map(([a, b]) => line(mid(a), mid(b))).join("") + (extra ? line(extra[0], mid(extra[1]), ' class="ex"') : "");
+    $("ln").innerHTML = lines.map(([a, b, tag]) => line(mid(a), mid(b), tag ? ' class="tg"' : "")).join("") + (extra ? line(extra[0], mid(extra[1]), ' class="ex"') : "");
   }
   function look() {
     const v = view || { x: 0, y: 0, z: 1 };
@@ -376,6 +385,33 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     openMemo(id);
   });
 
+  // ---- Searching ----
+  function drawHits() {
+    const q = $("sq").value;
+    const hits = seek(memos, q);
+    $("sr").innerHTML = hits
+      .map(({ m, t, line }) => `<button type="button" class="hr c${m.color ?? 0}" data-go="${esc(m.id)}"><b>${esc(t)}</b>${line ? `<small>${esc(line)}</small>` : ""}</button>`)
+      .join("") || (q.trim() ? '<p class="hint">찾은 메모가 없어요</p>' : "");
+  }
+  function seekOn(on, text = "") {
+    seeking = on;
+    $("sq").value = text;
+    if (on) $("memo").classList.remove("full");
+    render();
+    if (on && !text) $("sq").focus();
+  }
+  $("sb").onclick = () => seekOn(true);
+  $("sx").onclick = () => seekOn(false);
+  $("sq").oninput = drawHits;
+  $("sq").onkeydown = (e) => {
+    if (e.key === "Enter" && !e.isComposing) $("sq").blur();
+    if (e.key === "Escape") seekOn(false);
+  };
+  $("sr").onclick = (e) => {
+    const id = e.target.closest("[data-go]")?.dataset.go;
+    if (id) openMemo(id);
+  };
+
   // ---- Writing a new one ----
   let sending = false;
   let attempt = null;
@@ -443,13 +479,15 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     const m = get(open);
     const f = face(m);
     const near = memos.filter((o) => o !== m && (linked(m, memos).includes(o) || linked(o, memos).includes(m)));
+    const same = kin(m, memos);
     const byHand = (o) => m.links?.includes(o.id) || o.links?.includes(m.id);
     $("memo").classList.remove("full");
-    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">〈 보드로</button><button type="button" class="tx" data-do="mode">${draft ? "다 썼어요" : "고치기"}</button></div>
+    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${seeking ? "〈 검색으로" : "〈 보드로"}</button><button type="button" class="tx" data-do="mode">${draft ? "다 썼어요" : "고치기"}</button></div>
 ${draft
   ? `<input id="nh" maxlength="100" autocomplete="off" aria-label="제목" placeholder="제목" value="${esc(draft.title)}"><div class="ch tb">${TOOLS.map(([k, t]) => `<button type="button" data-tool="${k}">${t}</button>`).join("")}</div><textarea class="in" id="nb" aria-label="내용">${esc(draft.content)}</textarea>`
   : `<h2 id="nh">${esc(f.t)}</h2><div class="read c${m.color ?? 0}">${f.rest.trim() ? markdown(f.rest, f.from) : '<p class="empty">제목만 있는 메모예요. 고치기를 눌러 이어서 적을 수 있어요.</p>'}</div>`}
-<h3>이어진 메모 ${near.length}</h3><div class="near">${near.map((o) => (draft && byHand(o) ? `<button type="button" class="ch1" data-cut="${esc(o.id)}" aria-label="${esc(titleOf(o))} 잇기 풀기">${esc(titleOf(o))} ✕</button>` : `<button type="button" class="ch1" data-go="${esc(o.id)}"${draft ? " disabled" : ""}>${esc(titleOf(o))}</button>`)).join("") || '<span class="hint">보드에서 이 메모를 꾹 눌러 다른 메모 위에 놓으면 이어져요.</span>'}</div>
+<h3>이어진 메모 ${near.length}</h3><div class="near">${near.map((o) => (draft && byHand(o) ? `<button type="button" class="ch1" data-cut="${esc(o.id)}" aria-label="${esc(titleOf(o))} 잇기 풀기">${esc(titleOf(o))} ✕</button>` : `<button type="button" class="ch1" data-go="${esc(o.id)}"${draft ? " disabled" : ""}>${esc(titleOf(o))}</button>`)).join("") || '<span class="hint">보드에서 이 메모를 꾹 눌러 다른 메모 위에 놓거나, 고치기에서 링크를 넣으면 이어져요.</span>'}</div>
+${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.map((o) => `<button type="button" class="ch1" data-go="${esc(o.id)}"${draft ? " disabled" : ""}>${esc(titleOf(o))}</button>`).join("")}</div>` : ""}
 <div class="two2 bt"><button type="button" class="pb sub" data-do="del">버리기</button><button type="button" class="pb" data-do="find">할 일 찾기</button></div>`;
     if (draft) {
       $("nh").oninput = () => (draft.title = $("nh").value);
@@ -461,6 +499,7 @@ ${draft
     draft = { title: titleOf(m) === "새 메모" && !m.title ? "" : titleOf(m), content: m.content, base: { title: titleOf(m), content: m.content, version: m.updated_at } };
     drawOne();
     $("nb").focus();
+    $("nb").setSelectionRange(m.content.length, m.content.length);
   }
   // Saves the draft. Resolves to false while something typed is still only on the screen.
   async function finish(quiet = false) {
@@ -481,11 +520,13 @@ ${draft
     if (!connected() && !demo()) return quiet || online(), false;
     // Others point here by title only when no other memo has the same one.
     const alone = memos.filter((o) => titleOf(o) === base.title).length === 1;
-    const relink = fields.title && alone && memos.some((o) => o !== m && o.content.includes(`[[${base.title}]]`));
+    // A memo without a title of its own is called by its first line, which may have changed.
+    const name = titleOf({ title: m.title, content: m.content, ...fields });
+    const relink = name !== base.title && alone && memos.some((o) => o !== m && o.content.includes(`[[${base.title}]]`));
     mine.busy = (async () => {
       let r = { ok: true };
       if (connected()) {
-        r = await queue(() => call("/api/memos/" + m.id, "PATCH", { ...fields, ...(relink && { relink_from: base.title }), expected_updated_at: base.version }));
+        r = await queue(() => call("/api/memos/" + m.id, "PATCH", { ...fields, ...(relink && { relink_from: base.title, ...(!fields.title && { relink_to: name }) }), expected_updated_at: base.version }));
       }
       if (r.code === "VERSION_CONFLICT" || r.code === "MEMO_NOT_FOUND") {
         await load();
@@ -505,7 +546,7 @@ ${draft
       if (r.data) Object.assign(m, r.data.memo, { board_x: m.board_x, board_y: m.board_y });
       else Object.assign(m, fields);
       if (relink) {
-        if (!connected()) for (const o of memos) o.content = o.content.replaceAll(`[[${base.title}]]`, () => `[[${m.title}]]`);
+        if (!connected()) for (const o of memos) o.content = o.content.replaceAll(`[[${base.title}]]`, () => `[[${titleOf(m)}]]`);
         else load();
       }
       onChange(memos);
@@ -560,9 +601,9 @@ ${draft
   }
   const page = $("one");
   page.addEventListener("click", async (e) => {
-    const b = e.target.closest("button, [data-link], [data-line]");
+    const b = e.target.closest("button, [data-link], [data-tag], [data-line]");
     if (!b) return;
-    const { do: act, tool, go, cut, link, line } = b.dataset;
+    const { do: act, tool, go, cut, link, tag, line } = b.dataset;
     if (act === "back") return leave();
     if (act === "mode") {
       if (!draft) return edit();
@@ -577,13 +618,16 @@ ${draft
     else if (go) return openMemo(go);
     else if (cut) return unlink(get(open), get(cut)), drawOne();
     else if (line !== undefined) return toggle(Number(line));
-    else if (link) {
+    else if (tag) {
+      shut();
+      seekOn(true, "#" + tag);
+    } else if (link) {
       const m = memos.find((o) => titleOf(o) === link && o.id !== open);
       m ? openMemo(m.id) : say("그 제목의 메모가 없어요");
     }
   });
   page.addEventListener("keydown", (e) => {
-    if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-link], [data-line]")) {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-link], [data-tag], [data-line]")) {
       e.preventDefault();
       e.target.click();
     }
@@ -591,7 +635,9 @@ ${draft
   function mark(tool) {
     const t = $("nb");
     const { value: v, selectionStart: a, selectionEnd: b } = t;
+    if (tool === "[[") return pickLink();
     if (tool === "**") t.setRangeText(`**${v.slice(a, b) || "굵게"}**`, a, b, "end");
+    else if (tool === "#") t.setRangeText(/\S$/.test(v.slice(0, a)) ? " #" : "#", a, b, "end");
     else {
       const s = v.lastIndexOf("\n", a - 1) + 1;
       t.setRangeText(tool, s, s, "end");
@@ -600,6 +646,28 @@ ${draft
     draft.content = t.value;
     t.focus();
   }
+  // Choosing a memo to point to, so nobody has to type a title exactly.
+  function drawLinks() {
+    const q = $("lq").value;
+    const others = memos.filter((o) => o.id !== open);
+    const list = q.trim() ? seek(others, q).map((h) => h.m) : [...others].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+    $("ll").innerHTML = list.slice(0, 50).map((o) => `<button type="button" class="hr c${o.color ?? 0}" data-to="${esc(o.id)}"><b>${esc(titleOf(o))}</b></button>`).join("") || '<p class="hint">찾은 메모가 없어요</p>';
+  }
+  function pickLink() {
+    $("lq").value = "";
+    drawLinks();
+    $("lk").showModal();
+  }
+  $("lq").oninput = drawLinks;
+  $("ll").onclick = (e) => {
+    const o = get(e.target.closest("[data-to]")?.dataset.to);
+    $("lk").close();
+    const t = $("nb");
+    if (!o || !draft || !t) return;
+    t.setRangeText(`[[${titleOf(o)}]]`, t.selectionStart, t.selectionEnd, "end");
+    draft.content = t.value;
+    t.focus();
+  };
   // Two fingers coming together go back to the board.
   let wide = 0;
   page.addEventListener("touchmove", (e) => {
@@ -792,6 +860,7 @@ ${draft
     },
     compose() {
       if (open && !draft) shut();
+      if (seeking && !open) seekOn(false);
       if (!open) $("mt").focus();
     },
   };

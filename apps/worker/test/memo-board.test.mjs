@@ -110,6 +110,13 @@ for (const mode of ["d1", "memory"]) {
     assert.ok(after.updated_at > b.updated_at);
     assert.match(after.updated_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
     assert.equal((await s.req("PATCH", "memos/" + b.id, { content: "또", expected_updated_at: after.updated_at })).status, 200);
+    // Without a title of its own a memo is called by its first line, which the screen works out.
+    const c = await s.add({ content: "장보기\n우유" });
+    const d = await s.add({ content: "[[장보기]] 전에" });
+    assert.equal((await s.req("PATCH", "memos/" + c.id, { content: "마트\n우유", relink_from: "장보기", relink_to: " ", expected_updated_at: c.updated_at })).status, 400);
+    await s.req("PATCH", "memos/" + c.id, { content: "마트\n우유", relink_from: "장보기", relink_to: "마트", expected_updated_at: c.updated_at });
+    assert.equal((await s.get(d.id)).content, "[[마트]] 전에");
+    assert.equal((await s.get(c.id)).title, null);
   });
 
   test("a memo thrown away is hidden, cannot change and comes back whole: " + mode, async () => {

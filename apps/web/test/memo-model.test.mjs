@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, linked, markdown, tick, titleOf, unsettled, when } from "../public/memo-model.js";
+import { SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, seek, tagsOf, tick, titleOf, unsettled, when } from "../public/memo-model.js";
 
 const memo = (id, content, more = {}) => ({ id, content, links: [], ...more });
 
@@ -72,4 +72,48 @@ test("what is waiting, or was not saved lately, stays on the list", () => {
     { id: 5, review_status: "approved", registration: { state: "none" }, updated_at: "2026-12-20T00:00:00Z" },
   ];
   assert.deepEqual(unsettled(list, now).map((c) => c.id), [1, 4]);
+});
+
+test("search needs every word, puts title matches first and shows the line that matched", () => {
+  const list = [
+    memo("a", "여행\n- [ ] 우유 사기", { created_at: "3" }),
+    memo("b", "본문", { title: "우유 목록", created_at: "1" }),
+    memo("c", `기록\n${"가".repeat(30)} Milk 우유`, { created_at: "2" }),
+  ];
+  assert.deepEqual(seek(list, " 우유 ").map((h) => h.m.id), ["b", "a", "c"]);
+  assert.equal(seek(list, "우유")[1].line, "우유 사기");
+  assert.match(seek(list, "milk 우유")[0].line, /^….*Milk 우유$/);
+  assert.deepEqual(seek(list, "우유 없는말"), []);
+  assert.deepEqual(seek(list, "  "), []);
+});
+
+test("a tag stands on its own; headings, numbers and web addresses are not tags", () => {
+  const tags = (c) => [...tagsOf(memo("a", c))];
+  assert.deepEqual(tags("#여행 (#Trip) **#짐**\n- [ ] 표 #2026여름, #여행"), ["여행", "trip", "짐", "2026여름"]);
+  assert.deepEqual(tags("# 제목\n#1 https://a.test/#top a#b ##"), []);
+  assert.match(markdown("표 #여행"), /<a [^>]*data-tag="여행">#여행<\/a>/);
+  assert.match(markdown("[[a #b]]"), /data-link="a #b">a #b<\/a>/);
+  assert.match(markdown("it's"), /^<p>it&#39;s<\/p>$/);
+});
+
+test("a line of tags is not the title, and nothing is hidden for it", () => {
+  assert.deepEqual(face(memo("a", "#여행\n표 예약\n짐")), { t: "표 예약", rest: "#여행\n표 예약\n짐", from: 0 });
+  assert.equal(titleOf(memo("a", "#여행")), "#여행");
+});
+
+test("memos with the same tag are joined with as few lines as reach them all", () => {
+  const at = (id, x, content, more) => memo(id, content, { board_x: x, board_y: 0, ...more });
+  const list = [at("a", 0, "#여행"), at("d", 600, "끝 #여행"), at("b", 200, "표 #여행"), at("c", 400, "짐 #여행", { links: ["a"] }), at("e", 0, "없음")];
+  assert.deepEqual(kin(list[0], list).map((m) => m.id), ["d", "b", "c"]);
+  assert.deepEqual(linked(list[0], list), []);
+  assert.deepEqual(edges(list).map((e) => [e[0].id, e[1].id].sort().join("") + (e[2] ? " tag" : "")).sort(), ["ab tag", "ac", "bc tag", "cd tag"]);
+  assert.deepEqual(seek(list, "#여").length, 4);
+  assert.deepEqual(seek(list, "#여행 짐").map((h) => h.m.id), ["c"]);
+});
+
+test("a thousand tagged memos are worked out quickly", () => {
+  const list = Array.from({ length: 1000 }, (_, i) => memo("m" + i, `줄 ${i} #하나`, { board_x: (i % 32) * 160, board_y: Math.floor(i / 32) * 160 }));
+  const start = performance.now();
+  assert.equal(edges(list).length, 999);
+  assert.ok(performance.now() - start < 1500);
 });
