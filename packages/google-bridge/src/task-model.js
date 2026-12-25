@@ -270,8 +270,24 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
       return { ok: true, code: "TASK_REOPENED", task: view(result, slot) };
     }
     if (verb === "delete") {
-      if (!row.parent || children.length) stop("TASK_DELETE_FORBIDDEN");
-      await send(url(row), "DELETE", undefined, row.etag);
+      // A whole task goes only when the owner asked for exactly that, and only as they saw it.
+      if (!row.parent || children.length) {
+        if (input.whole !== true || !input.expected || row.parent) stop("TASK_DELETE_FORBIDDEN");
+        const current = view(row, slot);
+        if (row.status === "completed" || Object.keys(input.expected).some(key => current[key] !== input.expected[key])) {
+          return failed("TASK_CHANGED");
+        }
+      }
+      // Google does not promise what happens to subtasks, so they go first.
+      for (const child of children) {
+        try {
+          await send(url(child), "DELETE", undefined, child.etag);
+        } catch (error) {
+          if (error.taskCode !== "TASK_NOT_FOUND") throw error;
+        }
+      }
+      // Removing subtasks may give the parent a new etag.
+      await send(url(row), "DELETE", undefined, children.length ? undefined : row.etag);
       return { ok: true, code: "TASK_DELETED", task_id: row.id };
     }
     if (verb === "reorder") {

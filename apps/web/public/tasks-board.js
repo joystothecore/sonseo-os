@@ -1307,6 +1307,16 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       find, resolve, refresh, enqueue,
       listen(fn) { onMutation = fn; },
       touch: (ids) => onMutation(ids),
+      // Takes a task off the screen while it is being deleted. The result puts it back.
+      detach(id) {
+        const x = find(id),
+          i = S.items.indexOf(x);
+        if (i < 0) return () => {};
+        S.items.splice(i, 1);
+        return () => {
+          if (!find(x.id)) S.items.splice(i, 0, x);
+        };
+      },
       async read() {
         if (!liveMode) return S.items;
         const r = await api("/api/tasks", {timeoutMs:20000});

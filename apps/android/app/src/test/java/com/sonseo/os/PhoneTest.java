@@ -280,4 +280,28 @@ public class PhoneTest {
         assertEquals("popup", shadowOf(c.getSystemService(NotificationManager.class))
                 .getNotification(Phone.BELL).getChannelId());
     }
+
+    @Test
+    public void onlyOurPageMayReadThePlaceAndOnlyOnceAllowed() {
+        var activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        var page = (android.view.ViewGroup) ((android.view.ViewGroup) activity.findViewById(android.R.id.content))
+                .getChildAt(0);
+        var client = shadowOf((android.webkit.WebView) page.getChildAt(0)).getWebChromeClient();
+        var answers = new java.util.ArrayList<Boolean>();
+        android.webkit.GeolocationPermissions.Callback answer = (origin, allow, retain) -> answers.add(allow);
+
+        client.onGeolocationPermissionsShowPrompt("https://example.com/", answer);
+        assertEquals(java.util.List.of(false), answers);
+
+        client.onGeolocationPermissionsShowPrompt("https://" + Sync.HOST + "/", answer);
+        assertEquals(1, answers.size());
+        String[] place = {android.Manifest.permission.ACCESS_COARSE_LOCATION};
+        activity.onRequestPermissionsResult(3, place, new int[] {-1});
+        assertEquals(java.util.List.of(false, false), answers);
+        assertFalse(Phone.store(c).getBoolean("asked", false));
+
+        shadowOf(c).grantPermissions(place);
+        client.onGeolocationPermissionsShowPrompt("https://" + Sync.HOST + "/", answer);
+        assertEquals(java.util.List.of(false, false, true), answers);
+    }
 }

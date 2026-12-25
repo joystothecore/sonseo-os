@@ -1,5 +1,5 @@
 <!doctype html>
-<html data-screen="50" lang="ko">
+<html data-screen="51" lang="ko">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -139,49 +139,17 @@
             <h2 class="tab-title">메모</h2>
             <span id="memoArchiveCount" class="pill">0건</span>
           </div>
-          <form id="memoArchiveAddForm" class="inline-form">
-        <input id="memoArchiveAddInput" type="text" placeholder="빠른 메모 바로 추가..." maxlength="300" />
-        <button class="btn primary sm" type="submit">저장</button>
-      </form>
-            <!-- 상담 후 할 일 검토함 (Feature B · 통화/메일 추출 -> 수정 -> 승인 카드 -> 일정/할 일 등록) -->
-            <div id="s2PanelInbox" class="card">
-              <div class="s2-core-box">
-                <div class="card-head">
-                  <span class="micro-label">📋 상담 후 할 일 추출 (외부 AI 전송 0건 · 승인 전 등록 0건)</span>
-                  <span id="s2InboxEmailScopeBadge" class="pill">메일 기본 꺼짐</span>
-                </div>
-                <div class="s2-inbox-controls">
-                  <label class="s2-metric-tile">
-                    <span class="micro-label">출처 선택</span>
-                    <select id="s2InboxSource">
-                      <option value="call">📞 통화 메모·문장</option>
-                      <option value="email">✉️ 메일 문장 (읽기 범위 켜짐 시)</option>
-                    </select>
-                  </label>
-                  <label class="s2-metric-tile">
-                    <span class="micro-label">상대방·제목 메모 (선택)</span>
-                    <input id="s2InboxCounterpart" type="text" maxlength="40" placeholder="예: 김팀장 / 파트너 미팅" />
-                  </label>
-                </div>
-                <textarea id="s2InboxText" rows="2" placeholder="직접 선택한 상담 문장을 적어주세요. 예: 금요일에 다시 연락드리기. 내일 오후 3시에 자료 검토 미팅 잡기."></textarea>
-                <label class="s2-check-row">
-                  <input id="s2InboxAccessApproved" type="checkbox" />
-                  <span>내가 직접 선택한 문장이며 후보 추출 접근을 승인합니다 (비밀번호·계좌·카드·인증번호 자동 차단)</span>
-                </label>
-                <div class="btn-row" style="flex-wrap:wrap;">
-                  <button id="btnS2ExtractInbox" class="btn primary sm" type="button">🔍 후보 추출하기</button>
-                  <button id="btnS2RefreshInbox" class="btn outline sm" type="button">↻ 검토함 새로고침</button>
-                </div>
-              </div>
-
-              <div class="s2-core-box">
-                <div class="card-head">
-                  <span class="micro-label">🗂 후보 검토 목록 (제목·날짜·시간 수정 후 승인 카드 → 등록)</span>
-                  <span id="s2InboxCountBadge" class="pill">0건</span>
-                </div>
-                <div id="s2InboxCandidatesList" class="stack-list"></div>
-              </div>
+          <form id="memoArchiveAddForm" class="memo-form">
+            <textarea id="memoArchiveAddInput" rows="3" placeholder="떠오른 것이나, 통화와 메일에서 나온 말" aria-label="메모 내용"></textarea>
+            <div class="btn-row">
+              <button class="btn outline" type="submit">메모로 저장</button>
+              <button id="btnFindTasks" class="btn primary" type="button">할 일 찾기</button>
             </div>
+          </form>
+          <section id="foundTasks" class="card" aria-label="찾은 것" hidden>
+            <h3>찾은 것 <span id="foundCount"></span></h3>
+            <div id="foundList"></div>
+          </section>
           <div class="search-bar-form">
         <span class="search-glyph" aria-hidden="true">🔍</span>
         <input id="memoArchiveFilter" type="search" placeholder="메모 키워드 또는 일정명으로 검색..." autocomplete="off" />
@@ -497,10 +465,6 @@
                 <input id="s2PrefDndEnd" type="time" value="06:30" />
               </label>
             </div>
-            <label class="s2-check-row">
-              <input id="s2PrefEmailScope" type="checkbox" />
-              <span>✉️ 메일 후보 추출 최소 읽기 범위 허용 (기본 비활성화 유지 권장)</span>
-            </label>
             <div class="btn-row" style="flex-wrap:wrap;">
               <button id="btnS2SavePrefs" class="btn primary sm" type="button">저장</button>
               <span id="s2PrefStatus" class="body-muted" style="margin:0;">비필수 안내 일 최대 2회</span>
@@ -714,7 +678,7 @@
   <dialog id="weatherModal" class="modal">
     <div class="modal-card">
       <div class="modal-head">
-        <h3>실시간 날씨 (Open-Meteo · ₩0)</h3>
+        <h3>날씨</h3>
         <button class="icon-btn" data-close-modal="weatherModal" type="button" aria-label="닫기">✕</button>
       </div>
       <div id="weatherDetailBody" class="stack-list"></div>

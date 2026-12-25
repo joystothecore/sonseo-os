@@ -488,7 +488,8 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: 68px minmax(0, 1fr);
   align-items: center;
-  padding: 6px 0;
+  row-gap: 8px;
+  padding: 10px 0;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
 .f > label,
@@ -504,13 +505,16 @@ dialog::backdrop {
   min-height: 40px;
   font-weight: 650;
   width: 100%;
+  padding: 0;
+}
+.f input:focus-visible {
+  outline-offset: -2px;
 }
 .ch {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
   grid-column: 2;
-  padding-bottom: 5px;
 }
 #night {
   grid-column: 2;
@@ -519,8 +523,9 @@ dialog::backdrop {
   color: var(--mute);
 }
 .ch button {
-  min-height: 38px;
-  padding: 0 9px;
+  flex: 1 0 auto;
+  min-height: 42px;
+  padding: 0 8px;
   border-radius: 0;
   background: var(--sub);
   font-size: 14px;

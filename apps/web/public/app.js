@@ -1,5 +1,6 @@
 import { mountTasks } from "./tasks-board.js";
 import { mountNow } from "./now-board.js";
+import { readWeather } from "./weather.js";
 import { mountCalendar } from "./calendar-board.js";
 /**
  * SONSEO OS mobile and PC PWA client
@@ -7,7 +8,7 @@ import { mountCalendar } from "./calendar-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "50";
+const SCREEN_VERSION = "51";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -229,7 +230,7 @@ function switchTab(tabName, direction = null) {
   if (tabName === "calendar") calendar?.show();
   if (tabName === "memo") {
     openMemoArchive();
-    loadS2InboxCandidates();
+    loadFound();
   }
 }
 
@@ -1283,26 +1284,23 @@ function renderStatus(healthData = null) {
     .join("");
 }
 
-async function loadWeather() {
-  try {
-    const url =
-      "https://api.open-meteo.com/v1/forecast?latitude=37.5665&longitude=126.9780&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=Asia%2FSeoul&forecast_days=5";
-    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error("weather_http");
-    const data = await res.json();
-    const temp = Math.round(data.current?.temperature_2m ?? 12);
-    const code = Number(data.current?.weather_code ?? 0);
-    const isRain = code >= 51;
-    const isCloudy = code >= 2 && code < 51;
-    nowCard?.setWeather(isRain ? "rain" : isCloudy ? "cloud" : "sun");
-    const days = (data.daily?.time || []).map(
-      (d, i) => `<div class="item-row"><span>${escapeHtml(d)}</span><strong>${Math.round(data.daily.temperature_2m_min[i])}° / ${Math.round(data.daily.temperature_2m_max[i])}°</strong></div>`
-    );
-    $("weatherDetailBody").innerHTML =
-      `<div class="item-row"><span>서울 현재 기온</span><strong>${temp}°C</strong></div>` + days.join("");
-  } catch {
-    $("weatherDetailBody").innerHTML = `<div class="item-row">날씨를 불러오지 못했어요.</div>`;
+async function loadWeather(ask = false) {
+  const body = $("weatherDetailBody");
+  const w = await readWeather(ask);
+  if (!w) return;
+  if (w.failed) {
+    body.innerHTML = `<div class="item-row">날씨를 불러오지 못했어요.</div>`;
+    return;
   }
+  nowCard?.setWeather(w.kind);
+  body.innerHTML =
+    `<div class="item-row"><span>${w.here ? "지금 있는 곳" : "서울"} 현재 기온</span><strong>${w.temp}°C</strong></div>` +
+    (ask && !w.here
+      ? `<div class="item-row">위치를 읽지 못해서 서울 날씨를 보여줘요. 폰 설정에서 위치를 허용하면 지금 있는 곳으로 바뀌어요.</div>`
+      : "") +
+    w.days
+      .map((d) => `<div class="item-row"><span>${escapeHtml(d.date)}</span><strong>${d.min}° / ${d.max}°</strong></div>`)
+      .join("");
 }
 
 async function syncWithBackend() {
@@ -2510,7 +2508,6 @@ function wireM3PurposeAndRecovery() {
 /* ==================== Stage 2 Daily Life Cycle UI (S2-M1~M3 + Option A) ==================== */
 const S2_STATE = {
   prefs: null,
-  inboxCandidates: [],
   deliveryStatus: null
 };
 
@@ -2524,11 +2521,6 @@ async function loadS2Prefs() {
     if ($("s2PrefEvening")) $("s2PrefEvening").value = S2_STATE.prefs.evening_time_kst || "21:30";
     if ($("s2PrefDndStart")) $("s2PrefDndStart").value = S2_STATE.prefs.dnd_start_kst || "22:30";
     if ($("s2PrefDndEnd")) $("s2PrefDndEnd").value = S2_STATE.prefs.dnd_end_kst || "06:30";
-    const emailOn = Boolean(S2_STATE.prefs.channel_prefs?.email_extraction_enabled);
-    if ($("s2PrefEmailScope")) $("s2PrefEmailScope").checked = emailOn;
-    if ($("s2InboxEmailScopeBadge")) {
-      $("s2InboxEmailScopeBadge").textContent = emailOn ? "✉️ 메일 범위 켜짐" : "메일 기본 꺼짐";
-    }
   }
 }
 
@@ -2548,292 +2540,178 @@ async function runS2GoalCheck(saveAsIdea = false) {
   if (saveAsIdea) showToast("💡 D1 메모함에 아이디어를 안전 보관했습니다!");
 }
 
-/* --- Feature B: 상담 후 할 일 검토함 (통화/메일 추출 -> 수정 -> 승인 카드 -> 실제 등록) --- */
-async function loadS2InboxCandidates() {
-  const [candRes, apprRes] = await Promise.all([
-    apiFetch("/api/proactive/candidates"),
-    apiFetch("/api/approvals?status=pending")
-  ]);
-  if (apprRes.ok && Array.isArray(apprRes.data?.items)) {
-    state.approvals = apprRes.data.items;
-    renderApprovals();
-  }
-  if (!candRes.ok || !candRes.data?.ok) return;
-  S2_STATE.inboxCandidates = candRes.data.candidates || [];
-  renderS2InboxCandidates();
+/* --- 메모에서 할 일 찾기: 적은 글에서 약속과 할 일을 찾아 하나씩 넣는다. 외부 AI는 쓰지 않는다. --- */
+async function loadFound() {
+  const res = await apiFetch("/api/proactive/candidates");
+  if (!res.ok || !res.data?.ok) return;
+  state.found = res.data.candidates || [];
+  renderFound();
 }
 
-function renderS2InboxCandidates() {
-  const listEl = $("s2InboxCandidatesList");
-  const countBadge = $("s2InboxCountBadge");
-  if (!listEl) return;
-  const items = S2_STATE.inboxCandidates || [];
-  const pendingCount = items.filter((c) => c.review_status === "pending").length;
-  if (countBadge) countBadge.textContent = `대기 ${pendingCount}건 / 전체 ${items.length}건`;
+// Only what still needs the owner: new finds, and ones that were not saved for certain.
+const foundOpen = (c) =>
+  c.review_status === "pending" || (c.review_status === "approved" && c.registration?.state !== "done");
 
-  listEl.innerHTML = "";
-  if (items.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "item-row";
-    empty.textContent = "검토 중인 상담 후보가 없습니다. 위 입력란에 통화·메일 문장을 넣고 [후보 추출하기]를 눌러보세요.";
-    listEl.appendChild(empty);
-    return;
-  }
+const FOUND_ERRORS = {
+  EMPTY_CANDIDATE_TITLE: "제목을 적어 주세요",
+  SECRET_CONTENT_BLOCKED: "비밀번호나 계좌, 카드 번호가 들어 있어서 넣지 않았어요",
+  FORMULA_INJECTION_BLOCKED: "=, +, -, @로 시작하는 제목은 넣을 수 없어요",
+  PROACTIVE_CANDIDATE_ALREADY_REVIEWED: "이미 정리한 일이에요"
+};
 
-  const pendingApprovalIds = new Set((state.approvals || []).map((a) => a.id));
+function renderFound() {
+  const items = (state.found || []).filter(foundOpen).slice(0, 20);
+  $("foundTasks").hidden = !items.length;
+  $("foundCount").textContent = items.length;
+  $("foundList").replaceChildren(...items.map(foundRow));
+}
 
-  for (const c of items.slice(0, 20)) {
-    const card = document.createElement("div");
-    card.className = "list-item";
-    card.style.display = "flex";
-    card.style.flexDirection = "column";
-    card.style.gap = "6px";
-
-    const head = document.createElement("div");
-    head.className = "card-head";
-    const badgesWrap = document.createElement("div");
-    badgesWrap.className = "s2-chips-row";
-
-    const srcPill = document.createElement("span");
-    srcPill.className = "pill";
-    srcPill.textContent = c.source_kind === "email_readonly" ? "✉️ 메일" : "📞 통화";
-    badgesWrap.appendChild(srcPill);
-
-    const typePill = document.createElement("span");
-    typePill.className = "pill";
-    typePill.textContent = c.candidate_type === "schedule_candidate" ? "📅 일정 후보" : "✅ 할 일 후보";
-    badgesWrap.appendChild(typePill);
-
-    if (c.date_needs_confirmation && c.review_status === "pending") {
-      const warnPill = document.createElement("span");
-      warnPill.className = "pill warn";
-      warnPill.textContent = "⚠️ 제안 날짜 확인 필요";
-      badgesWrap.appendChild(warnPill);
+function foundRow(c) {
+  const row = document.createElement("form");
+  row.className = "found-row";
+  const el = (tag, props, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+  const button = (text, kind, run) => {
+    const b = el("button", { type: run ? "button" : "submit", className: `btn ${kind} sm`, textContent: text });
+    if (run) b.onclick = () => work(run);
+    return b;
+  };
+  const work = async (run) => {
+    const buttons = [...row.querySelectorAll("button")];
+    buttons.forEach((b) => (b.disabled = true));
+    try {
+      await run();
+    } finally {
+      buttons.forEach((b) => (b.disabled = false));
     }
+  };
 
-    const stPill = document.createElement("span");
-    stPill.className = c.review_status === "approved" ? "pill ok" : "pill";
-    stPill.textContent =
-      c.review_status === "pending"
-        ? "검토 대기"
-        : c.review_status === "approved"
-          ? "승인 카드 연결됨"
-          : "거절됨";
-
-    head.appendChild(badgesWrap);
-    head.appendChild(stPill);
-    card.appendChild(head);
-
-    if (c.review_status === "pending") {
-      const titleIn = document.createElement("input");
-      titleIn.type = "text";
-      titleIn.maxLength = 160;
-      titleIn.value = c.title || "";
-      titleIn.setAttribute("aria-label", "후보 제목 수정");
-      card.appendChild(titleIn);
-
-      const editGrid = document.createElement("div");
-      editGrid.className = "s2-cand-edit-grid";
-
-      const typeSel = document.createElement("select");
-      const optTask = document.createElement("option");
-      optTask.value = "task_candidate";
-      optTask.textContent = "✅ 할 일(Task)";
-      const optSched = document.createElement("option");
-      optSched.value = "schedule_candidate";
-      optSched.textContent = "📅 일정(Calendar)";
-      typeSel.appendChild(optTask);
-      typeSel.appendChild(optSched);
-      typeSel.value = c.candidate_type === "schedule_candidate" ? "schedule_candidate" : "task_candidate";
-
-      const dateIn = document.createElement("input");
-      dateIn.type = "date";
-      dateIn.value = c.due_date_kst || "";
-      dateIn.setAttribute("aria-label", "예정일 확정");
-
-      const timeIn = document.createElement("input");
-      timeIn.type = "time";
-      timeIn.value = c.due_time_kst || "";
-      timeIn.setAttribute("aria-label", "예정 시각 확정");
-
-      editGrid.appendChild(typeSel);
-      editGrid.appendChild(dateIn);
-      editGrid.appendChild(timeIn);
-      card.appendChild(editGrid);
-
-      const btnRow = document.createElement("div");
-      btnRow.className = "btn-row";
-      btnRow.style.flexWrap = "wrap";
-
-      const approveBtn = document.createElement("button");
-      approveBtn.type = "button";
-      approveBtn.className = "btn primary sm";
-      approveBtn.textContent = "✓ 수정 확정 · 승인 카드 만들기";
-      approveBtn.addEventListener("click", async () => {
-        approveBtn.disabled = true;
-        await reviewS2InboxCandidate(c.id, "approve", {
-          title: titleIn.value,
-          candidate_type: typeSel.value,
-          due_date_kst: dateIn.value,
-          due_time_kst: timeIn.value
-        });
-        approveBtn.disabled = false;
-      });
-
-      const rejectBtn = document.createElement("button");
-      rejectBtn.type = "button";
-      rejectBtn.className = "btn outline sm";
-      rejectBtn.textContent = "✕ 거절";
-      rejectBtn.addEventListener("click", async () => {
-        rejectBtn.disabled = true;
-        await reviewS2InboxCandidate(c.id, "reject", {});
-        rejectBtn.disabled = false;
-      });
-
-      btnRow.appendChild(approveBtn);
-      btnRow.appendChild(rejectBtn);
-      card.appendChild(btnRow);
-    } else {
-      const summaryLine = document.createElement("div");
-      summaryLine.style.fontSize = "12.5px";
-      const dateLabel = c.due_date_kst ? ` · ${c.due_date_kst}${c.due_time_kst ? ` ${c.due_time_kst}` : ""}` : " · 기한 미지정";
-      summaryLine.textContent = `${c.title || ""}${dateLabel}`;
-      card.appendChild(summaryLine);
-
-      if (c.review_status === "approved" && c.approved_approval_id) {
-        const execRow = document.createElement("div");
-        execRow.className = "btn-row";
-        execRow.style.flexWrap = "wrap";
-        // An older Worker sends no registration, and a missing card alone proves nothing.
-        const reg = c.registration || {
-          state: pendingApprovalIds.has(c.approved_approval_id) ? "waiting" : "unknown"
-        };
-        const addTag = (text, ok = false) => {
-          const tag = document.createElement("span");
-          tag.className = ok ? "pill ok" : "pill warn";
-          tag.textContent = text;
-          execRow.appendChild(tag);
-        };
-        const addButton = (text, path, body) => {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "btn secondary sm";
-          btn.textContent = text;
-          btn.addEventListener("click", () => {
-            btn.disabled = true;
-            registerS2InboxCandidate(path, body);
-          });
-          execRow.appendChild(btn);
-        };
-        if (reg.state === "waiting") {
-          addButton(
-            "🚀 승인 카드 확정 → 실제 일정·할 일에 등록",
-            `/api/approvals/${encodeURIComponent(c.approved_approval_id)}/approve`
-          );
-        } else if (reg.state === "done") {
-          addTag("✅ 일정·할 일 최종 등록 완료", true);
-        } else {
-          const none = reg.state === "none";
-          const why = { expired: "10분이 지남", cancelled: "취소함", failed: "저장 실패" }[reg.reason];
-          addTag(none ? `⚠️ 등록 안 됨${why ? ` · ${why}` : ""}` : "⚠️ 등록 확인 필요 · 할 일과 캘린더를 봐 주세요");
-          if (reg.can_retry) {
-            addButton(
-              none ? "↻ 다시 등록하기" : "↻ 없으면 등록하기",
-              `/api/proactive/candidates/${encodeURIComponent(c.id)}/review`,
-              { decision: "retry" }
-            );
-          }
-        }
-        card.appendChild(execRow);
+  if (c.review_status === "pending") {
+    const title = el("input", { type: "text", maxLength: 160, value: c.title || "", ariaLabel: "제목" });
+    const kind = el(
+      "select",
+      { ariaLabel: "종류" },
+      el("option", { value: "task_candidate", textContent: "할 일" }),
+      el("option", { value: "schedule_candidate", textContent: "약속" })
+    );
+    kind.value = c.candidate_type === "schedule_candidate" ? "schedule_candidate" : "task_candidate";
+    const date = el("input", { type: "date", value: c.due_date_kst || "", ariaLabel: "날짜" });
+    const time = el("input", { type: "time", value: c.due_time_kst || "", ariaLabel: "시간" });
+    row.append(title, el("div", { className: "found-when" }, kind, date, time));
+    if (c.date_needs_confirmation) row.append(el("p", { textContent: "날짜가 맞는지 확인해 주세요" }));
+    row.append(
+      el("div", { className: "btn-row" }, button("빼기", "outline", () => dropFound(c.id)), button("넣기", "primary"))
+    );
+    row.onsubmit = (e) => {
+      e.preventDefault();
+      if (!title.value.trim()) return title.focus();
+      // The server would quietly pick a day and an hour for an appointment without them.
+      if (kind.value === "schedule_candidate" && !(date.value && time.value)) {
+        showToast("약속은 날짜와 시간이 필요해요");
+        return (date.value ? time : date).focus();
       }
-    }
-
-    listEl.appendChild(card);
+      work(() =>
+        putFound(c.id, {
+          title: title.value,
+          candidate_type: kind.value,
+          due_date_kst: date.value,
+          due_time_kst: time.value
+        })
+      );
+    };
+    return row;
   }
+
+  // An older Worker sends no registration, and a missing card alone proves nothing.
+  const reg = c.registration || { state: "unknown" };
+  const none = reg.state !== "unknown";
+  const why = { expired: "시간이 지나서", cancelled: "취소해서", failed: "저장에 실패해서" }[reg.reason];
+  const when = [c.due_date_kst, c.due_time_kst].filter(Boolean).join(" ");
+  row.append(
+    el("b", { textContent: c.title || "" }),
+    el("p", {
+      textContent:
+        (when ? `${when}. ` : "") +
+        (none ? `${why ? `${why} ` : ""}아직 안 넣었어요` : "넣었는지 확인하지 못했어요. 할 일과 캘린더를 봐 주세요")
+    })
+  );
+  const again =
+    reg.state === "waiting"
+      ? () => finishFound(c.id, `/api/approvals/${encodeURIComponent(c.approved_approval_id)}/approve`)
+      : reg.can_retry
+        ? () => finishFound(c.id, `/api/proactive/candidates/${encodeURIComponent(c.id)}/review`, { decision: "retry" })
+        : null;
+  if (again) row.append(el("div", { className: "btn-row" }, button(none ? "넣기" : "없으면 넣기", "primary", again)));
+  return row;
 }
 
-async function registerS2InboxCandidate(path, body) {
+async function reviewFound(id, body) {
+  let res = null;
+  try {
+    res = await apiFetch(`/api/proactive/candidates/${encodeURIComponent(id)}/review`, {
+      method: "POST",
+      body: JSON.stringify(body)
+    });
+  } catch {
+    // The answer was lost, so the list shows what the server knows.
+  }
+  if (res?.ok && res.data?.ok) return res.data;
+  showToast(FOUND_ERRORS[res?.data?.code] || "저장하지 못했어요. 다시 눌러 주세요");
+  // A typing mistake keeps what was typed; anything else may have changed the list.
+  if (!FOUND_ERRORS[res?.data?.code] || res.status === 409) await loadFound();
+  return null;
+}
+
+// Pressing 넣기 is the owner's approval, so the one-time card it makes is used right away.
+async function putFound(id, fields) {
+  const data = await reviewFound(id, { decision: "approve", ...fields });
+  if (!data) return;
+  if (!data.approval?.id) return loadFound();
+  await finishFound(id, `/api/approvals/${encodeURIComponent(data.approval.id)}/approve`);
+}
+
+async function dropFound(id) {
+  if (await reviewFound(id, { decision: "reject" })) await loadFound();
+}
+
+async function finishFound(id, path, body) {
   let res = null;
   try {
     res = await apiFetch(path, { method: "POST", timeoutMs: 20000, ...(body && { body: JSON.stringify(body) }) });
   } catch {
     // The answer was lost, so the list below shows what the server knows.
   }
-  const ok = Boolean(res?.ok && res.data?.ok);
-  showToast(ok ? "✅ 실제 일정·할 일에 안전하게 등록되었습니다!" : "등록을 확인하지 못했어요. 검토함의 표시를 봐 주세요.");
+  await loadFound();
+  const ok =
+    Boolean(res?.ok && res.data?.ok) || state.found?.find((c) => c.id === id)?.registration?.state === "done";
+  showToast(ok ? "넣었어요" : "넣었는지 확인하지 못했어요. 아래 목록을 봐 주세요");
+  if (ok) await syncWithBackend();
+}
+
+async function findTasks() {
+  const input = $("memoArchiveAddInput");
+  const text = input.value.trim();
+  if (!text) return input.focus();
+  let res = null;
   try {
-    if (ok) await syncWithBackend();
-  } finally {
-    await loadS2InboxCandidates();
+    res = await apiFetch("/api/proactive/extract/call", {
+      method: "POST",
+      // Pressing the button on text the owner typed is the consent this asks for.
+      body: JSON.stringify({ source_access_approved: true, call_meta: { counterpart_label: null }, transcript: text })
+    });
+  } catch {
+    // Told below.
   }
-}
-
-async function extractS2InboxCandidates() {
-  const source = $("s2InboxSource")?.value === "email" ? "email" : "call";
-  const text = String($("s2InboxText")?.value || "").trim();
-  const counterpart = String($("s2InboxCounterpart")?.value || "").trim();
-  const approved = Boolean($("s2InboxAccessApproved")?.checked);
-
-  if (!text) return showToast("추출할 상담 문장을 입력해 주세요.");
-
-  const endpoint = source === "email" ? "/api/proactive/extract/email" : "/api/proactive/extract/call";
-  const body =
-    source === "email"
-      ? {
-          source_access_approved: approved,
-          email: {
-            subject: counterpart || "직접 선택한 메일 메모",
-            snippet: text
-          }
-        }
-      : {
-          source_access_approved: approved,
-          call_meta: { counterpart_label: counterpart || null },
-          transcript: text
-        };
-
-  const res = await apiFetch(endpoint, {
-    method: "POST",
-    body: JSON.stringify(body)
-  });
-
-  if (!res.ok || !res.data?.ok) {
-    const msg =
-      res.data?.code === "EMAIL_SCOPE_DISABLED"
-        ? "메일 추출 범위가 꺼져 있어요. [🔔 알림·DND] 탭에서 최소 읽기 범위를 먼저 켜주세요."
-        : res.data?.code === "SOURCE_ACCESS_NOT_APPROVED"
-          ? "출처 접근 승인 체크박스를 먼저 선택해 주세요."
-          : res.data?.message || `추출 차단됨 (${res.data?.code || res.status})`;
-    return showToast(msg);
+  if (!res?.ok || !res.data?.ok) {
+    return showToast(FOUND_ERRORS[res?.data?.code] || res?.data?.message || "찾지 못했어요. 연결을 확인하고 다시 눌러 주세요");
   }
-
-  const count = (res.data.candidates || []).length;
-  if (count === 0) {
-    showToast("추출된 약속·할 일 문장이 없어요. 연락/미팅/확인/예약 같은 행동 표현을 포함해 보세요.");
-  } else {
-    if ($("s2InboxText")) $("s2InboxText").value = "";
-    showToast(`📋 후보 ${count}건을 검토함에 담았습니다! (승인 전 실제 등록 0건)`);
-  }
-  await loadS2InboxCandidates();
-}
-
-async function reviewS2InboxCandidate(candidateId, decision, patch = {}) {
-  const res = await apiFetch(`/api/proactive/candidates/${encodeURIComponent(candidateId)}/review`, {
-    method: "POST",
-    body: JSON.stringify({
-      decision,
-      ...patch
-    })
-  });
-  if (!res.ok || !res.data?.ok) {
-    return showToast(`처리 실패 (${res.data?.code || res.status})`);
-  }
-  if (decision === "approve") {
-    showToast("🪪 1회용 승인 카드가 생성되었습니다! [🚀 실제 일정·할 일에 등록]을 눌러 확정하세요.");
-  } else {
-    showToast("거절 처리했습니다 (등록 0건).");
-  }
-  await loadS2InboxCandidates();
+  if (!res.data.candidates?.length) return showToast("약속이나 할 일을 찾지 못했어요");
+  input.value = "";
+  await loadFound();
+  $("foundTasks").scrollIntoView({ block: "nearest" });
 }
 
 /* --- Feature C: 알림 설정의 '발송 상태' 확인란 --- */
@@ -2922,24 +2800,17 @@ async function actS2ScheduledSlot(slot, action) {
 }
 
 async function saveS2Prefs() {
-  const emailOn = Boolean($("s2PrefEmailScope")?.checked);
   const res = await apiFetch("/api/proactive/prefs", {
     method: "PATCH",
     body: JSON.stringify({
       morning_time_kst: $("s2PrefMorning")?.value || "06:30",
       evening_time_kst: $("s2PrefEvening")?.value || "21:30",
       dnd_start_kst: $("s2PrefDndStart")?.value || "22:30",
-      dnd_end_kst: $("s2PrefDndEnd")?.value || "06:30",
-      channel_prefs: {
-        email_extraction_enabled: emailOn
-      }
+      dnd_end_kst: $("s2PrefDndEnd")?.value || "06:30"
     })
   });
   if (!res.ok || !res.data?.ok) return showToast("설정 저장에 실패했습니다.");
   S2_STATE.prefs = res.data.prefs;
-  if ($("s2InboxEmailScopeBadge")) {
-    $("s2InboxEmailScopeBadge").textContent = emailOn ? "✉️ 메일 범위 켜짐" : "메일 기본 꺼짐";
-  }
   showToast("✅ 알림·DND 설정이 저장되었습니다!");
   await loadS2DeliveryStatus();
 }
@@ -2951,8 +2822,14 @@ function wireS2DailyLifecycle() {
   $("btnS2GoalCheck")?.addEventListener("click", () => runS2GoalCheck(false));
   $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
 
-  $("btnS2ExtractInbox")?.addEventListener("click", extractS2InboxCandidates);
-  $("btnS2RefreshInbox")?.addEventListener("click", loadS2InboxCandidates);
+  $("btnFindTasks").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      await findTasks();
+    } finally {
+      e.target.disabled = false;
+    }
+  });
 
   $("btnS2SavePrefs")?.addEventListener("click", saveS2Prefs);
   $("btnS2RefreshDelivery")?.addEventListener("click", loadS2DeliveryStatus);
@@ -2989,7 +2866,10 @@ nowCard = mountNow({
     switchTab("memo");
     $("memoArchiveAddInput").focus();
   },
-  onOpenWeather: () => $("weatherModal").showModal(),
+  onOpenWeather: () => {
+    $("weatherModal").showModal();
+    loadWeather(true);
+  },
   onOpenEvent: (evt) => openEventModal(evt),
   onEnergy: applyEnergyMode,
   eventNote: (evt) => {

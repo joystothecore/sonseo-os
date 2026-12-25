@@ -205,12 +205,13 @@ export async function handleTaskAction({ method, requestId, taskActionMatch, req
   if (typeof action !== "function") {
     return jsonResponse({ ok: false, code: "TASK_ACTION_UNSUPPORTED", request_id: requestId }, { status: 501, requestId });
   }
-  const guarded = ["archive", "unarchive"].includes(verb) && "expected" in parsed.data;
+  const guarded = ["archive", "unarchive", "delete"].includes(verb) && "expected" in parsed.data;
   if (guarded && !validExpected(parsed.data, false)) {
     return jsonResponse({ ok: false, code: "INVALID_TASK_EXPECTED", request_id: requestId }, { status: 400, requestId });
   }
   const done = await action.call(runtime.calendarTasks, {
     ...(guarded && { expected: snapshotFields(parsed.data.expected) }),
+    ...(verb === "delete" && { whole: parsed.data.whole === true }),
     taskId, previousId: parsed.data.previous_id, approvalId: `owner_web_${requestId}`
   });
   await safeAudit(store, {

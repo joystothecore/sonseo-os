@@ -2805,7 +2805,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
         ? "지난 기록을 불러오지 못했어요"
         : gardenLoading
           ? "지난 기록을 불러오는 중이에요"
-          : `지금까지 산 ${info.mountainCount}개`;
+          : `지금까지 산 ${info.mountainCount}개. ${info.currentMonth}월은 나무 ${info.treeCount}그루를 심었고, 달이 끝나면 산이 돼요`;
       for (let i = 0; i < 12; i++) {
         lab(String(i + 1), (W / 12.6) * (i + 0.8) * s, sc.clientHeight - 15 * s);
       }

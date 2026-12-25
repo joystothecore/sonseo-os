@@ -35,7 +35,7 @@ export const received = (task) => ({
 
 // What a choice changes: "today", "day" with a date ("" for none), or "box".
 export function change(x, pick, date, today = iso()) {
-  if (pick === "box") return {};
+  if (pick === "box" || pick === "del") return {};
   if (pick === "today") return { due_date: today, due_time: null };
   if (date) return { due_date: realDate(date, x.time) };
   return {

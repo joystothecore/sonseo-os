@@ -35,8 +35,8 @@ test("the calendar, inbox and memos live in their own tabs", () => {
   const section = id => html.split(`<section id="${id}"`)[1].split(/<section id="tab-/)[0];
   assert.match(section("tab-calendar"), /id="calendarCard"/);
   assert.match(source("calendar-board.js"), /id="calendarViewToggle"/);
-  assert.match(section("tab-memo"), /id="memoArchiveAddForm"[\s\S]*id="s2PanelInbox"[\s\S]*id="memoArchiveList"/);
-  assert.doesNotMatch(section("tab-today"), /calendarCard|s2PanelInbox/);
+  assert.match(section("tab-memo"), /id="memoArchiveAddForm"[\s\S]*id="foundTasks"[\s\S]*id="memoArchiveList"/);
+  assert.doesNotMatch(section("tab-today"), /calendarCard|foundTasks/);
   const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
   assert.equal(new Set(ids).size, ids.length);
 });

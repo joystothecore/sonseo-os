@@ -7,6 +7,7 @@ import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.MediaPlayer;
 import android.media.Ringtone;
@@ -16,9 +17,10 @@ import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -34,11 +36,14 @@ public class MainActivity extends Activity {
     private static final String HOST = Sync.HOST;
     private static final int ASK = 1;
     private static final int PICK = 2;
+    private static final int PLACE = 3;
     /** True while the page is on screen and can speak for itself. */
     static volatile boolean visible;
     private static final String LOGIN = ".cloudflareaccess.com";
     private WebView web;
     private MediaPlayer sample;
+    /** The page is waiting to hear if it may read where the phone is. */
+    private GeolocationPermissions.Callback placeAsked;
     private volatile String hearing = "";
     private volatile String action = "";
 
@@ -56,15 +61,13 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         page.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(page);
-        int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        getWindow().getInsetsController().setSystemBarsAppearance(light, light);
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Place());
         web.addJavascriptInterface(new Bridge(), "SonseoPhone");
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, () -> {
             if (web.canGoBack()) web.goBack();
@@ -160,6 +163,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Lets our own page, and no other, read the rough place of the phone for the weather. */
+    private final class Place extends WebChromeClient {
+        @Override
+        public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback answer) {
+            Uri from = Uri.parse(origin);
+            if (!"https".equals(from.getScheme()) || !HOST.equals(from.getHost())) {
+                answer.invoke(origin, false, false);
+            } else if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED) {
+                answer.invoke(origin, true, false);
+            } else {
+                placeAsked = answer;
+                requestPermissions(new String[] {Manifest.permission.ACCESS_COARSE_LOCATION}, PLACE);
+            }
+        }
+
+        @Override
+        public void onGeolocationPermissionsHidePrompt() {
+            placeAsked = null;
+        }
+    }
+
     private void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
@@ -185,6 +210,12 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code, names, results);
+        if (code == PLACE) {
+            boolean allowed = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (placeAsked != null) placeAsked.invoke("https://" + HOST, allowed, false);
+            placeAsked = null;
+            return;
+        }
         Phone.store(this).edit().putBoolean("asked", true).commit();
         tell();
     }

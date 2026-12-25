@@ -41,6 +41,10 @@ function fixture() {
       }
       if (id) {
         if (init.headers["If-Match"] && init.headers["If-Match"] !== item.etag) return new Response(null, { status: 412 });
+        if (init.method === "DELETE") {
+          rows[key].splice(rows[key].indexOf(item), 1);
+          return new Response(null, { status: 204 });
+        }
         if (item.parent && body.status === "completed") task.etag = "v2";
         const next = { ...body };
         if (init.method === "PUT") {
@@ -321,4 +325,30 @@ test("unconfirmed deadline change and clear never report success or move", async
     assert.equal(result.ok, false);
   }
   assert.equal(writes.length, 2);
+});
+
+test("a whole task is deleted only when asked for as it was seen, subtasks first", async () => {
+  const { ws, task, rows, writes, failures } = fixture();
+  Object.assign(task, { due: "2026-12-24T00:00:00.000Z", notes: "" });
+  rows["@default"].push({ id: "s1", title: "sub", parent: "a", etag: "c1" }, { id: "s2", title: "sub", parent: "a", etag: "c2" });
+  const expected = { dueDate: "2026-12-24", dueTime: null, durationMin: null, deadline: null };
+  const remove = patch => ws.deleteTask({ ...approved, taskId: "a", whole: true, expected, ...patch });
+
+  assert.equal((await ws.deleteTask({ taskId: "a", whole: true, expected })).code, "APPROVAL_REQUIRED");
+  assert.equal((await remove({ whole: undefined })).code, "TASK_DELETE_FORBIDDEN");
+  assert.equal((await remove({ expected: undefined })).code, "TASK_DELETE_FORBIDDEN");
+  assert.equal((await remove({ expected: { ...expected, dueDate: "2026-12-25" } })).code, "TASK_CHANGED");
+  task.status = "completed";
+  assert.equal((await remove()).code, "TASK_CHANGED");
+  delete task.status;
+  assert.equal(writes.length, 0);
+
+  // A subtask that could not be deleted stops the rest, once.
+  failures.s2 = 503;
+  assert.equal((await remove()).code, "PROVIDER_WRITE_UNCERTAIN_NO_RETRY");
+  assert.deepEqual(writes.map(w => w.method + w.id), ["DELETEs1", "DELETEs2"]);
+  delete failures.s2;
+  assert.equal((await remove()).code, "TASK_DELETED");
+  assert.deepEqual(writes.slice(2).map(w => w.id), ["s2", "a"]);
+  assert.equal(rows["@default"].length, 0);
 });

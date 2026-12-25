@@ -40,6 +40,8 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
       ? "오늘로"
       : l.pick === "box"
         ? "보관함으로"
+        : l.pick === "del"
+          ? "삭제했어요"
         : l.pick === "skip"
           ? "그대로 두기"
           : !l.date
@@ -50,7 +52,7 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
   const lastPick = () => {
     const l = S.log.at(-1);
     return l
-      ? `<div class="oz"><span>${esc(l.title)}, ${did(l)}</span><button type="button" data-o="undo">되돌리기</button></div>`
+      ? `<div class="oz"><span>${esc(l.title)}, ${did(l)}</span>${l.pick === "del" ? "" : '<button type="button" data-o="undo">되돌리기</button>'}</div>`
       : "";
   };
 
@@ -61,7 +63,15 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
       return (
         head(back(), "close", `${end - from}개 중 ${S.i - from + 1}개`) +
         `<h3 tabindex="-1">이거, 아직 할까요?</h3><p class="od">${[x.d && md(x.d), x.rank && x.rank + "순위"].filter(Boolean).join(", ")}</p><p class="bt2 ${x.t.length > 18 ? "long" : ""}">${esc(x.t)}</p><div class="ox">${dead(x)}${x.sub.length ? `<p>하위 할 일 ${x.sub.length}개</p>` : ""}${x.m ? `<p>${esc(x.m)}</p>` : ""}</div>` +
-        `<div class="en">${lastPick()}${btn("today", "오늘 할래")}${btn("later", "다른 날로", "sb")}${btn("box", "버리기", "sb", "보관함에 넣어요. 다시 꺼낼 수 있어요")}${btn("skip", "모르겠어요, 넘기기", "qt")}</div>`
+        `<div class="en">${lastPick()}${btn("today", "오늘 할래")}${btn("later", "다른 날로", "sb")}<div class="o2">${btn("box", "버리기", "sb", "보관함에 넣기")}${btn("ask", "삭제하기", "sb", "완전히 지우기")}</div>${btn("skip", "모르겠어요, 넘기기", "qt")}</div>`
+      );
+    },
+    ask() {
+      const x = io.find(S.ids[S.i]);
+      return (
+        head("뒤로", "one") +
+        `<h3 tabindex="-1">완전히 지울까요?</h3><p class="bt2 ${x.t.length > 18 ? "long" : ""}" style="margin-top:14px">${esc(x.t)}</p><p class="inf" style="font-size:16px">구글 할 일에서도 지워지고 되돌릴 수 없어요.${x.sub.length ? ` 하위 할 일 ${x.sub.length}개도 함께 지워요.` : ""}</p>` +
+        `<div class="en">${btn("del", "삭제하기")}${btn("one", "그만두기", "sb")}</div>`
       );
     },
     day() {
@@ -82,6 +92,7 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
         ["다른 날로", count((l) => l.pick === "day" && l.date)],
         ["날짜 없이", count((l) => l.pick === "day" && !l.date)],
         ["보관함으로", count((l) => l.pick === "box")],
+        ["삭제", count((l) => l.pick === "del")],
         ["그대로 두기", count((l) => l.pick === "skip")],
       ].filter(([, n]) => n);
       return (
@@ -152,8 +163,8 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
       say(`${s.undoFailed}개는 되돌리지 못했어요`);
       s.undoFailed = s.reverted = 0;
     } else if (s.reverted) {
+      say(s.reverted > 1 ? "삭제한 것 말고는 고르기 전으로 돌렸어요" : "고르기 전으로 돌렸어요");
       s.reverted = 0;
-      say("고르기 전으로 돌렸어요");
     }
     if (s.finished && failed(s).length) {
       s.wait = false;
@@ -171,6 +182,10 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
       put(x, l[side]);
       x.arc = side === "after" && l.pick === "box";
     }
+    if (l.pick === "del") {
+      if (side === "after") l.restore = io.detach(l.id);
+      else l.restore?.();
+    }
     if (l.pick === "today") picks[side === "after" ? "add" : "delete"](l.id);
   }
   function save(s, l) {
@@ -179,7 +194,8 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
     enqueue(s, async () => {
       if (l.undone) return;
       l.status = "sending";
-      const r = await io.update(l.id, { ...l.fields, expected: l.before }, l.pick === "box" ? "archive" : "update");
+      const verb = { box: "archive", del: "delete" }[l.pick] || "update";
+      const r = await io.update(l.id, { ...l.fields, expected: l.before, ...(l.pick === "del" && { whole: true }) }, verb);
       l.id = io.resolve(l.id);
       l.status = result(r);
       // An old task can keep a time written in its title, so undo from what Google has.
@@ -192,12 +208,14 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
   }
   function revert(s, l) {
     const untouched = l.status === "queued";
+    if (l.pick === "del" && l.status === "done") return;
     l.undone = true;
     apply(l, "before");
     if (untouched) return;
     enqueue(s, async () => {
       // Anything else never reached Google, or belongs to a newer edit.
       if (!["done", "unknown"].includes(l.status)) return;
+      if (l.pick === "del") return;
       const fields = Object.fromEntries(Object.keys(l.fields).map((k) => [k, l.before[k]]));
       const r = await io.update(l.id, { ...fields, expected: l.after }, l.pick === "box" ? "unarchive" : "update");
       if (!r.ok) s.undoFailed++;
@@ -264,7 +282,7 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
     if (!b || !S) return;
     const [action, value] = b.dataset.o.split(":");
     // The next task takes over the same spot, so a double tap must not answer for it.
-    if (["today", "box", "skip", "later"].includes(action) && performance.now() - pickedAt < 350) return;
+    if (["today", "box", "skip", "later", "ask"].includes(action) && performance.now() - pickedAt < 350) return;
     overlay("toast").hidden = true;
     buzz();
     const s = S;
@@ -272,7 +290,10 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
       case "today":
       case "box":
       case "skip":
+      case "del":
         return pick(action);
+      case "ask":
+        return show(io.find(s.ids[s.i]) ? "ask" : "one");
       case "later": {
         if (!io.find(s.ids[s.i])) return pick("skip");
         const days = saturday();
@@ -328,7 +349,7 @@ export function mountOverdue({ tasks, now, say, buzz, render, overlay, goHome, g
       case "all": {
         const rows = saved(s).reverse();
         s.log = [];
-        s.reverted = 1;
+        s.reverted = rows.some((l) => l.pick === "del" && l.status === "done") ? 2 : 1;
         io.touch(rows.map((l) => l.id));
         for (const l of rows) revert(s, l);
         io.refresh();

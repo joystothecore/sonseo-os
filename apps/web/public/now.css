@@ -1632,6 +1632,15 @@ dialog::backdrop {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.o2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+:is(#rp, #ov, #as) .en .o2 .ab {
+  margin-top: 0;
+}
 .oz {
   display: flex;
   justify-content: space-between;
