@@ -20,6 +20,7 @@
     "AI_DAILY_LIMIT": "100",
     "AI_MONTHLY_BUDGET_USD": "2",
     "EXTERNAL_SEND_ENABLED": "false",
+    "SUGGEST_AI_ENABLED": "false",
     "TELEGRAM_SEND_ENABLED": "false",
     "EMERGENCY_KILL_SWITCH": "false"
   },
@@ -46,6 +47,7 @@
         "AI_DAILY_LIMIT": "100",
         "AI_MONTHLY_BUDGET_USD": "2",
         "EXTERNAL_SEND_ENABLED": "false",
+        "SUGGEST_AI_ENABLED": "true",
         "TELEGRAM_SEND_ENABLED": "false",
         "EMERGENCY_KILL_SWITCH": "false"
       }

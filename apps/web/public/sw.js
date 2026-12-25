@@ -23,6 +23,9 @@ const STATIC_TYPES = new Map([
   ["/today-board.js", "javascript"],
   ["/calendar-model.js", "javascript"],
   ["/weather.js", "javascript"],
+  ["/places.js", "javascript"],
+  ["/suggest-model.js", "javascript"],
+  ["/suggest-board.js", "javascript"],
   ["/calendar-board.js", "javascript"],
   ["/calendar.css", "text/css"],
   ["/pixel-ui.js", "javascript"],
@@ -69,6 +72,7 @@ const STATIC_TYPES = new Map([
   ["/assets/icons/water.svg", "image/svg+xml"],
   ["/assets/icons/weather-cloud.svg", "image/svg+xml"],
   ["/assets/icons/weather-rain.svg", "image/svg+xml"],
+  ["/assets/icons/weather-snow.svg", "image/svg+xml"],
   ["/assets/window.webp", "image/webp"],
   ["/assets/icons/app-192.png", "image/png"],
   ["/assets/icons/app-512.png", "image/png"]

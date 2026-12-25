@@ -3237,3 +3237,79 @@ dialog {
 #now.pl #why {
   margin-top: 38px;
 }
+
+/* Something to do when nothing is left */
+#sug {
+  max-width: 692px;
+  margin: 0 3px 17px;
+  padding: 10px 14px 4px;
+  background: var(--p-card);
+  box-shadow: var(--card-shadow);
+}
+#sug[hidden] {
+  display: none;
+}
+#sug header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+}
+#sug header .tx {
+  margin: -6px 0;
+}
+#sug h3 {
+  margin: 0;
+  font: 400 20px/1.3 var(--font-title);
+}
+#sug .tx:disabled,
+.or .pb:disabled {
+  opacity: 0.6;
+}
+#sug .empty {
+  margin: 6px 0 8px;
+}
+.or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 54px;
+}
+.or + .or {
+  border-top: 2px solid var(--p-line);
+}
+.or > div {
+  flex: 1;
+  min-width: 0;
+}
+.or b {
+  display: block;
+  overflow: hidden;
+  font: 400 17px/1.3 var(--font-button);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.or small {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--p-text-sub);
+}
+.or .pb {
+  flex: none;
+}
+.sheet dl {
+  margin: 8px 0 0;
+}
+.sheet dt {
+  font: 400 15px/1.4 var(--font-button);
+  color: var(--p-reward);
+}
+.sheet dd {
+  margin: 2px 0 10px;
+  font-size: 15px;
+  line-height: 23px;
+}
+#aiq .hint {
+  margin: 12px 0 0;
+}

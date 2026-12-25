@@ -43,6 +43,7 @@ import { handleLocalBatch } from "./handlers/local-batch.js";
 import { handleDailyToday } from "./handlers/daily-today.js";
 import { handleDailyHandoff } from "./handlers/daily-handoff.js";
 import { handleMorning } from "./handlers/morning.js";
+import { handleSuggest, suggestAiEnabled } from "./handlers/suggest.js";
 import { handleCoreTaskDecision, handleCoreTaskStatus, handleDayCondition, handleGoalCheck } from "./handlers/daytime.js";
 import { handleEvening, handleEveningReview } from "./handlers/evening.js";
 import { handlePatterns } from "./handlers/patterns.js";
@@ -259,6 +260,13 @@ export function createWorkerApp(deps = {}) {
       // 6b-8. Stage 2 S2-M1 Morning Start & Core Task Proposal: POST /api/daily/morning/start
       if (pathname === "/daily/morning/start" || pathname === "/api/daily/morning/start") {
         return await handleMorning({ method, requestId, request, nowFn, store, ownerId, runtime, memoryCore, executeSharedM5CloudCall, env });
+      }
+
+      // Something to do when the day is empty, asked for by a button: POST /api/suggest
+      if (pathname === "/suggest" || pathname === "/api/suggest") {
+        // Its own switch opens this one button while the rest of the outside AI stays closed.
+        const open = suggestAiEnabled(env) ? { ...env, EXTERNAL_SEND_ENABLED: "true" } : env;
+        return await handleSuggest({ method, requestId, request, nowFn, env: open, store, ownerId, runtime: resolveRuntime(open), executeSharedM5CloudCall });
       }
 
       // 6b-9. Stage 2 S2-M1 Core Task Decision (approve / reduce / defer / reject): POST /api/daily/core-task/:id/decision

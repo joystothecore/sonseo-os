@@ -6,6 +6,7 @@ import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from
 import { artLabel, artNames, artOf, lightRing, plantImage, ringSvg } from "./pixel-ui.js";
 import * as PX from "./pixel-plants.js";
 import { isNight, mountSky } from "./sky.js";
+import { mountSuggest } from "./suggest-board.js";
 import { TODAY_CARDS, TODAY_DIALOGS, mountToday } from "./today-board.js";
 import {
   CAT_VIDEOS,
@@ -95,6 +96,7 @@ export function mountNow({
   onNavigateCalendar = () => {},
   onNavigateMemo = () => {},
   onOpenWeather = () => {},
+  suggestAi = () => false,
   onOpenEvent = () => {},
   onEnergy = () => {},
   eventNote = () => "",
@@ -243,6 +245,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   }
 
   let serverAvailable = true;
+  let countedDay = ""; // The day whose finished count the server has told.
   let serverVersion = 0;
   let serverBank = 0;
   let serverPostponed = 0;
@@ -252,7 +255,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   let flushing = false;
   const sentEvents = new Map();
   let flushTimer = null;
-  let weather = "sun";
+  let weather = "";
   let currentKey = "";
   let currentView = null;
   let afterKey = "";
@@ -738,6 +741,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     serverPostponed = Number(res.data.postponed_today) || 0;
     const dayEntry = (res.data.days || []).find((d) => d.day === today);
     serverDoneToday = Number(dayEntry?.done) || 0;
+    countedDay = today;
     applyServerState(res.data.state);
     persistLocal();
     // Another device moved the day start: these counts belong to a different day.
@@ -1696,6 +1700,19 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       $c("fin").focus({ preventScroll: true });
     },
   });
+  const suggest = mountSuggest({
+    card: $c, overlay: $o, tasks, api, connected, nowFn, storage, say, render,
+    mode: () => daily.mode(),
+    aiReady: () => connected() && suggestAi(),
+    bringForward(id) {
+      pass = pass.filter((p) => p !== id);
+      front = id;
+      scrollTo(0, 0);
+    },
+    letGo(id) {
+      if (front === id) front = null;
+    },
+  });
   const sky = mountSky({ canvas: $c("sky"), frame: $c("frm"), shade: $c("shd"), nowFn });
   $c("wth").onclick = () => onOpenWeather();
   // A tapped notice brings its task to the front; "go" starts it as well.
@@ -1781,7 +1798,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     $c("now").classList.toggle("bk", greet);
     $c("now").classList.toggle("pl", Boolean(L.timer.play));
     $c("nd").textContent = greet ? "" : formatHeaderDate(today);
-    $c("wti").src = `/assets/icons/${weather !== "sun" ? `weather-${weather}` : isNight(now) ? "moon" : "sun"}.svg`;
+    $c("wti").src = `/assets/icons/${/^(cloud|rain|snow)$/.test(weather) ? `weather-${weather}` : isNight(now) ? "moon" : "sun"}.svg`;
     const view = pickCurrent({
       items: tState.items,
       chk: tState.chk,
@@ -1794,6 +1811,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     });
     pass = view.pass;
     currentView = view;
+    if (!view.task) front = null;
 
     const todayLeft = todayTopTasks(tState.items, today).length;
     const todayDone = getDoneToday();
@@ -1813,6 +1831,15 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       unavailableTasks || greet || inUse || front
         ? null
         : daily.card({ task: x, title: step?.t ?? x?.t, left: todayLeft, done: todayDone });
+    // Nothing left today: say whether something was done, and offer what is written down.
+    const idle =
+      !unavailableTasks && !greet && !inUse && !front && !x && !todayLeft && mode !== "rest" && !instead?.big && !rp.finished && !rp.open;
+    const counted = !connected() || (serverAvailable && countedDay === today);
+    if (idle && counted) {
+      const text = mode === "low" ? todayDone && "이만하면 충분해요" : todayDone ? "이제 마음 편히 쉬어도 돼요" : "화분은 그대로 있어요";
+      if (text) instead = { ...instead, plant: { ...instead?.plant, text } };
+    }
+    suggest.sync(idle && !reviewing);
     renderPlant(todayDone, todayLeft, instead?.plant);
     $c("other").textContent = "다른 일";
     $c("hate").textContent = "하기 싫어";
@@ -1835,9 +1862,9 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       $c("hate").hidden = true;
     } else {
       $c("nh").textContent = !x ? "오늘" : later ? "다음" : "지금";
-      const big = !x ? (rp.finished ? "오늘은 여기까지예요" : "오늘 할 일을 다 했어요") : step ? step.t : x.t;
+      const big = !x ? (rp.finished ? "오늘은 여기까지예요" : !idle || (counted && todayDone) ? "할 일을 다 했어요" : "오늘 할 일이 없어요") : step ? step.t : x.t;
       const whyParts = !x
-        ? []
+        ? idle && counted ? [todayDone ? `오늘 ${todayDone}개 해냈어요` : "비어 있는 날이에요"] : []
         : step
           ? [
               later ? `${x.time}부터` : "",
@@ -1858,7 +1885,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       $c("sub").textContent = !x
         ? todayLeft
           ? "체크한 할 일은 PUSH를 눌러야 완료돼요."
-          : "쉬어도 되고, 더 하고 싶으면 추가해도 돼요."
+          : "쉬어도 되고, 더 해도 돼요."
         : step
           ? ""
           : view.totalSteps && !view.remainingSteps

@@ -1,6 +1,6 @@
 import { mountTasks } from "./tasks-board.js";
 import { mountNow } from "./now-board.js";
-import { readWeather } from "./weather.js";
+import { readWeather, weatherHtml } from "./weather.js";
 import { mountCalendar } from "./calendar-board.js";
 /**
  * SONSEO OS mobile and PC PWA client
@@ -1272,7 +1272,7 @@ function renderStatus(healthData = null) {
     { label: "Cloudflare Access", val: g.authEnforced ? "OWNER ONLY" : "OFF", cls: "ok" },
     { label: "Worker ↔ D1 연결", val: state.liveConnected ? "LIVE · D1" : (state.lastSyncError || "DEMO"), cls: state.liveConnected ? "ok" : "" },
     { label: "Google Memory Core", val: healthData?.memoryBackend === "google_live_sheets" ? "LIVE · SHEETS" : "SYNTHETIC", cls: healthData?.memoryBackend === "google_live_sheets" ? "ok" : "" },
-    { label: "Open-Meteo 날씨 API", val: "₩0 · FREE", cls: "ok" },
+    { label: "날씨 자료 Open-Meteo", val: "₩0 · CC BY 4.0", cls: "ok" },
     { label: "OpenAI 선불 월 한도", val: g.externalSendEnabled ? "ACTIVE / $2 CAP" : "₩0 / ₩3,000", cls: "" },
     { label: "무료 Gemini PII 전송", val: g.freeGeminiPiiBlocked ? "LOCKED 🔒" : "WARN", cls: "locked" }
   ];
@@ -1284,24 +1284,30 @@ function renderStatus(healthData = null) {
     .join("");
 }
 
+let weatherShown = false;
 async function loadWeather(ask = false) {
   const body = $("weatherDetailBody");
+  if (!weatherShown) body.innerHTML = `<p class="wx-note">날씨를 불러오고 있어요.</p>`;
   const w = await readWeather(ask);
   if (!w) return;
   if (w.failed) {
-    body.innerHTML = `<div class="item-row">날씨를 불러오지 못했어요.</div>`;
+    weatherShown = false;
+    body.innerHTML = `<p class="wx-note">날씨를 불러오지 못했어요.</p><button type="button" class="btn primary" data-locate>다시 불러오기</button>`;
     return;
   }
-  nowCard?.setWeather(w.kind);
-  body.innerHTML =
-    `<div class="item-row"><span>${w.here ? "지금 있는 곳" : "서울"} 현재 기온</span><strong>${w.temp}°C</strong></div>` +
-    (ask && !w.here
-      ? `<div class="item-row">위치를 읽지 못해서 서울 날씨를 보여줘요. 폰 설정에서 위치를 허용하면 지금 있는 곳으로 바뀌어요.</div>`
-      : "") +
-    w.days
-      .map((d) => `<div class="item-row"><span>${escapeHtml(d.date)}</span><strong>${d.min}° / ${d.max}°</strong></div>`)
-      .join("");
+  weatherShown = true;
+  nowCard?.setWeather(w.now.art);
+  body.innerHTML = weatherHtml(w);
+  return w.from;
 }
+$("weatherDetailBody").addEventListener("click", async (e) => {
+  const button = e.target.closest("[data-locate]");
+  if (!button) return;
+  button.disabled = true;
+  const from = await loadWeather(true);
+  if (from === "seoul")
+    $("weatherDetailBody").querySelector("[data-locate]").insertAdjacentHTML("afterend", `<p class="wx-note" role="status">위치를 읽지 못했어요. 폰 설정에서 이 앱의 위치를 허용해 주세요.</p>`);
+});
 
 async function syncWithBackend() {
   try {
@@ -1345,6 +1351,7 @@ async function syncWithBackend() {
     if (!state.aiUserToggled) {
       state.aiChatEnabled = aiReady;
     }
+    state.suggestAi = Boolean(readiness.data?.checks?.suggest_ai_ready);
     renderChatAiControls();
 
     const brief = await apiFetch("/api/briefing");
@@ -2866,6 +2873,7 @@ nowCard = mountNow({
     switchTab("memo");
     $("memoArchiveAddInput").focus();
   },
+  suggestAi: () => Boolean(state.suggestAi),
   onOpenWeather: () => {
     $("weatherModal").showModal();
     loadWeather(true);
