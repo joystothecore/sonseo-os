@@ -9,6 +9,16 @@
 - 알려진 제한: 통화 녹음을 글로 바꾸는 기능은 없다(5단계). 메모 검색 칸이 없다. 버린 메모는 직후 알림의 '되돌리기'로만 되살린다.
 - 알려진 제한: '할 일 찾기'는 정해진 규칙으로 찾는다. 돌려 말한 약속은 놓칠 수 있다.
 
+## 폰에서 써 보고 고친 것, 날씨 창, 할 일 없을 때 제안
+
+`fix/phone-notes`. `feat/purple-calendar` 위에 만들었다. 화면 v51, 안드로이드 앱 1.2. Worker가 바뀌었고 D1 변경은 없다. **Worker를 먼저 배포한다.** 규칙은 `docs/DECISIONS.md`에 있다.
+
+- 서버: 할 일을 통째로 지우려면 `whole: true`와 `expected`가 필요하다. `POST /api/suggest`는 버튼을 눌렀을 때만 AI에게 한 번 묻는다. `SUGGEST_AI_ENABLED`는 이 버튼만 열고, 다른 외부 AI는 `EXTERNAL_SEND_ENABLED`를 그대로 따른다.
+- 웹: `weather.js`(날씨), `places.js`(시군구 이름 표), `suggest-model.js`와 `suggest-board.js`(제안).
+- 앱 1.2: 위아래 막대 색을 화면과 맞추고, 날씨에 쓸 대략 위치 권한을 넣었다. 1.1에서는 날씨가 서울 기준으로 나온다.
+- 알려진 제한: 지역 이름은 가까운 점으로 찾아서 구 경계 근처에서는 옆 구로 나올 수 있다.
+- 알려진 제한: 실제 AI 답과 비용은 배포한 뒤에 확인한다.
+
 ## 보라 화면 3단계 (캘린더)
 
 `feat/purple-calendar`. 화면 v50. Worker가 바뀌었고 D1 변경은 없다. **Worker를 먼저 배포한다.** 예전 Worker에서는 약속을 옮기지 못하고 끝낸 할 일이 시간표에 나오지 않는다. 규칙은 `docs/DECISIONS.md`에 있다.

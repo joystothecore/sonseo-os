@@ -197,14 +197,16 @@ export function mountCalendar(host, {
     return `<section id="tt" data-no-swipe="true"><div class="wh">${head}</div><div class="wg"><div class="wb" style="height:${24 * h}px">${hours(h, String)}${cols}</div></div></section>${drawTray(tray)}`;
   }
   const said = (other) => (moved ? `<span>${esc(moved.text)}</span>${moved.undo ? '<button type="button" class="undo" data-do="undo">되돌리기</button>' : ""}` : other);
-  function drawTray(tray) {
-    const rest = energy() === "rest";
-    const cards = tray
+  const trayCards = (tray) =>
+    tray
       .map((r) => `<button type="button" class="cd k${r.why}" data-k="${key(r)}"><span>${esc(r.t)}</span><small>${esc(r.note)}</small></button>`)
       .join("");
+  function drawTray(tray) {
+    const rest = energy() === "rest";
+    const cards = trayCards(tray);
     return `<section id="ty" class="ty" data-no-swipe="true"><header><h3>시간 잡을 일 ${tray.length}</h3><div>${said(`<small>${rest ? "쉬는 날, 약속만 보여요" : "꾹 눌러서 시간표로 끌기"}</small>`)}</div></header><div class="tl">${cards || `<p class="empty">${rest ? "쉬는 날에는 숨겨 뒀어요." : "시간 잡을 일이 없어요."}</p>`}</div></section>`;
   }
-  function drawMonth({ days, by, today }) {
+  function drawMonth({ days, by, tray, today }) {
     const month = date.slice(0, 7);
     let grown = 0;
     const cells = days
@@ -220,10 +222,16 @@ export function mountCalendar(host, {
     const cards = list
       .map((r) => `<button type="button" class="cd ${r.kind}${r.done ? " done" : ""}" data-k="${key(r)}"><span>${r.done ? CHECK : ""}${esc(r.t)}</span><small>${r.kind === "plan" ? "약속" : "할 일"} ${r.allDay ? "하루 종일" : r.s == null ? "시간 없음" : clock(r.s)}</small></button>`)
       .join("");
+    const loose = below === "tray";
+    const rest = energy() === "rest";
+    const none = loose ? (rest ? "쉬는 날에는 숨겨 뒀어요." : "시간 잡을 일이 없어요.") : rest && date >= today ? "쉬는 날, 약속만 보여요." : "일정이 없어요.";
+    const tab = (id, text) => `<button type="button" data-below="${id}" aria-pressed="${below === id}">${text}</button>`;
     return `<section id="mo"><header><h3>화분 ${grown}포기</h3><button type="button" class="lnk" data-do="pattern">패턴 보기</button><button type="button" class="lnk" data-do="garden">정원 보기</button></header><div class="mg">${[..."월화수목금토일"].map((d) => `<b>${d}</b>`).join("")}${cells}</div></section>
-<section class="ty mt" data-no-swipe="true"><header><h3>${mondayDay(date)}, ${list.length}건</h3><div>${said(`<button type="button" class="lnk" data-go="${date}">일간 보기</button>`)}</div></header><div class="tl">${cards || `<p class="empty">${energy() === "rest" && date >= today ? "쉬는 날, 약속만 보여요." : "일정이 없어요."}</p>`}</div></section>`;
+<section class="ty${loose ? "" : " mt"}" data-no-swipe="true"><header><div class="two" role="group" aria-label="아래에 볼 목록">${tab("day", `${mondayDay(date)}, ${list.length}건`)}${tab("tray", `시간 잡을 일 ${tray.length}`)}</div>${loose ? "" : `<button type="button" class="lnk" data-go="${date}">일간 보기</button>`}</header>${moved ? `<div class="said">${said("")}</div>` : ""}<div class="tl">${(loose ? trayCards(tray) : cards) || `<p class="empty">${none}</p>`}</div></section>`;
   }
 
+  // Under the month: what is on the chosen day, or what still has no date.
+  let below = "day";
   let drawn = "";
   function render() {
     if (drag || hold) return void (stale = true);
@@ -513,7 +521,15 @@ export function mountCalendar(host, {
     const { k, go, md, do: act } = b.dataset;
     if (k) return openRow(rows.get(k));
     if (go) return open("day", go);
-    if (md) return open("month", md);
+    if (b.dataset.below) {
+      below = b.dataset.below;
+      drawn = "";
+      return render();
+    }
+    if (md) {
+      below = "day";
+      return open("month", md);
+    }
     if (act === "undo") return moved?.undo();
     if (act === "garden") return day.garden();
     if (act === "pattern") return openPattern();

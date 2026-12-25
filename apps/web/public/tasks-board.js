@@ -1163,7 +1163,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   turn(0);
   refresh();
   // Without a date unless one is given.
-  function addNoDate(title, date = "") {
+  function addNoDate(title, date = "", len = null) {
     const clean = String(title || "").trim();
     if (!clean) return Promise.resolve({ ok: false, code: "INVALID_TITLE" });
     if (!writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
@@ -1176,6 +1176,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       rank: 0,
       star: false,
       sub: [],
+      len,
     };
     const draft = attempt(null, patch(null, x));
     x.key = draft.key;

@@ -1,4 +1,5 @@
 import { isConfiguredValue, jsonResponse } from "../security.js";
+import { suggestAiEnabled } from "./suggest.js";
 
 export async function handleReadiness({ method, requestId, corsHeaders, env, externalSendEnabled, telegramSendEnabled, emergencyKillSwitch }) {
   if (method !== "GET") {
@@ -31,6 +32,7 @@ export async function handleReadiness({ method, requestId, corsHeaders, env, ext
         gemini_paid_configured:
           isConfiguredValue(env.GEMINI_PAID_API_KEY) &&
           String(env.GEMINI_PAID_BILLING_CONFIRMED ?? "false").trim().toLowerCase() === "true",
+        suggest_ai_ready: suggestAiEnabled(env) && isConfiguredValue(env.OPENAI_API_KEY) && !emergencyKillSwitch,
         ai_daily_limit: Number(env.AI_DAILY_LIMIT ?? 100)
       },
       request_id: requestId
