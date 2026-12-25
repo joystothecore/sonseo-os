@@ -59,6 +59,7 @@ export {
   evaluateProactiveEvent,
   parseKoreanDateHintWithMeta,
   extractCallTranscriptCandidates,
+  extractMemoCandidates,
   extractEmailCandidates,
   mapProactiveReasonToKorean,
   computeScheduledProactivePlan

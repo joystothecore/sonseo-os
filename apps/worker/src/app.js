@@ -14,7 +14,7 @@ import { handleDoneTasks, handlePrioritizedTasks, handleDecomposeTask, handleTas
 import { handleTimer } from "./handlers/timer.js";
 import { handleSchedule, handleScheduleMove } from "./handlers/schedule.js";
 import { handleApprovals, handleApprovalAction } from "./handlers/approvals.js";
-import { handleMemos, handleMemoEdit } from "./handlers/memos.js";
+import { handleMemos, handleMemoEdit, handleMemoPlaces } from "./handlers/memos.js";
 import { handleNowGet, handleNowSeen, handleNowStatePatch, handleNowEventsPost, handleNowEventUndo } from "./handlers/now.js";
 import { handleMemorySearch, handleMemoryList, handleMemoryViews } from "./handlers/memory-read.js";
 import {
@@ -34,7 +34,7 @@ import { handleRecovery, handleRecoveryOutcome, handleRecoverySessions } from ".
 import { handleRecoveryDialogue, handleRecoveryChoice, handleRecoveryFeedback } from "./handlers/recovery-dialogue.js";
 import { handleProactivePrefs } from "./handlers/proactive-prefs.js";
 import { handleProactiveEvents, handleEventAction } from "./handlers/proactive-events.js";
-import { handleCallExtraction, handleEmailExtraction } from "./handlers/extraction.js";
+import { handleCallExtraction, handleEmailExtraction, handleMemoExtraction } from "./handlers/extraction.js";
 import { handleDeliveryStatus, handleScheduleSlotAction } from "./handlers/delivery-status.js";
 import { handleProactiveCandidates, handleCandidateAction } from "./handlers/proactive-candidates.js";
 import { handleAiExternal } from "./handlers/ai-external.js";
@@ -378,9 +378,13 @@ export function createWorkerApp(deps = {}) {
         return await handleMemos({ method, url, core, ownerId, requestId, request });
       }
 
-      const memoEdit = pathname.match(/^\/(?:api\/)?memos\/(memo_[A-Za-z0-9_-]{3,80})$/);
+      if (pathname === "/memos/places" || pathname === "/api/memos/places") {
+        return await handleMemoPlaces({ method, request, requestId, ownerId, store });
+      }
+
+      const memoEdit = pathname.match(/^\/(?:api\/)?memos\/(memo_[A-Za-z0-9_-]{3,80})(\/restore)?$/);
       if (memoEdit) {
-        return await handleMemoEdit({ method, request, requestId, ownerId, store, nowFn, memoId: memoEdit[1] });
+        return await handleMemoEdit({ method, request, requestId, ownerId, store, nowFn, memoId: memoEdit[1], restore: Boolean(memoEdit[2]) });
       }
 
       // 10. Synthetic Memory Core Search (M2-05 + M2-07 P0 access-level enforcement & failure fallback)
@@ -483,6 +487,11 @@ export function createWorkerApp(deps = {}) {
       // S2-M4-03: POST /api/proactive/extract/call (P0: source_access_approved required, zero external AI)
       if (pathname === "/proactive/extract/call" || pathname === "/api/proactive/extract/call") {
         return await handleCallExtraction({ method, requestId, request, nowFn, safeAudit, store, ownerId });
+      }
+
+      // POST /api/proactive/extract/memo (the same checks, for the text on the memo tab)
+      if (pathname === "/proactive/extract/memo" || pathname === "/api/proactive/extract/memo") {
+        return await handleMemoExtraction({ method, requestId, request, nowFn, safeAudit, store, ownerId });
       }
 
       // S2-M4-04: POST /api/proactive/extract/email (P0: email scope opt-in + source_access_approved, zero external AI)

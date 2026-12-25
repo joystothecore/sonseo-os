@@ -410,9 +410,9 @@ export function createCoreEngine({
   const goals = goalStore || createInMemoryGoalStore();
   const recovery = recoveryStore || createInMemoryRecoveryStore();
 
-  async function saveMemo({ ownerId, content, kind = "memo", tags = [], sourceChannel = "web", idempotencyKey }) {
+  async function saveMemo({ ownerId, content, kind = "memo", tags = [], sourceChannel = "web", idempotencyKey, title = null, x = null, y = null, color = null }) {
     const clean = String(content ?? "").trim();
-    if (!clean) {
+    if (!clean && !title) {
       return { ok: false, code: "EMPTY_MEMO_CONTENT", memo: null };
     }
     const input = {
@@ -421,6 +421,10 @@ export function createCoreEngine({
       content: clean,
       tags,
       sourceChannel,
+      title,
+      x,
+      y,
+      color,
       nowIso: new Date(now()).toISOString()
     };
     if (idempotencyKey) {

@@ -26,12 +26,18 @@ function memoFromRow(row) {
     tags: safeParseJson(row.tags_json || "[]", []),
     source_channel: row.source_channel,
     created_at: row.created_at,
-    updated_at: row.updated_at ?? row.created_at
+    updated_at: row.updated_at ?? row.created_at,
+    title: row.title ?? null,
+    board_x: row.board_x ?? null,
+    board_y: row.board_y ?? null,
+    color: row.color ?? null,
+    links: safeParseJson(row.links_json || "[]", [])
   };
 }
 
-async function memoFingerprint({ kind, content, tags, sourceChannel }) {
-  return sha256Hex(JSON.stringify([kind, content, tags, sourceChannel]));
+// The title joins only when there is one, so keys used before titles existed still match.
+async function memoFingerprint({ kind, content, tags, sourceChannel, title }) {
+  return sha256Hex(JSON.stringify([kind, content, tags, sourceChannel, ...(title ? [title] : [])]));
 }
 
 function memoReplay(memo, originalHash, hash) {
@@ -40,17 +46,26 @@ function memoReplay(memo, originalHash, hash) {
 }
 
 function memoEditError(row, ownerId, expectedUpdatedAt) {
-  if (!row) return { ok: false, status: 404, code: "MEMO_NOT_FOUND" };
+  if (!row || row.deleted_at) return { ok: false, status: 404, code: "MEMO_NOT_FOUND" };
   if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "MEMO_FORBIDDEN" };
   if ((row.updated_at ?? row.created_at) !== expectedUpdatedAt) return versionConflict();
 }
 
-function makeMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso }) {
+function makeMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso,
+  title = null, x = null, y = null, color = null }) {
   return {
     id: generateId("memo"), owner_id: ownerId, kind, content: String(content),
     tags: Array.isArray(tags) ? tags.map(String) : [], source_channel: sourceChannel,
-    created_at: nowIso, updated_at: nowIso
+    created_at: nowIso, updated_at: nowIso,
+    title: title || null, board_x: x, board_y: y, color, links: []
   };
+}
+
+const MEMO_LIMIT = 1000;
+const linkText = (title) => `[[${title}]]`;
+// Only the fields that were sent change.
+function memoChange(row, { content = row.content, title = row.title ?? null, links }) {
+  return { content, title, links_json: links ? JSON.stringify(links) : row.links_json ?? null };
 }
 
 // Keep the comparison token distinct even under a fixed or low-resolution clock.
@@ -262,6 +277,12 @@ export function createInMemoryOperationalStore() {
           updated_at: m.updated_at ?? m.created_at,
           idempotency_key: null,
           request_hash: null,
+          title: m.title ?? null,
+          board_x: m.board_x ?? null,
+          board_y: m.board_y ?? null,
+          color: m.color ?? null,
+          links_json: m.links?.length ? JSON.stringify(m.links) : null,
+          deleted_at: m.deleted_at ?? null,
           ...metadata.get(m.id)
         })),
         recovery_tasks: owned(recoveryTasks),
@@ -313,22 +334,48 @@ export function createInMemoryOperationalStore() {
       return { ok: true, status: 201, code: "MEMO_SAVED", memo: structuredClone(memo) };
     },
 
-    async updateMemo({ ownerId, memoId, content, expectedUpdatedAt, nowIso }) {
+    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, nowIso, ...fields }) {
       const memo = memos.find(item => item.id === memoId);
       const error = memoEditError(memo, ownerId, expectedUpdatedAt);
       if (error) return error;
-      memo.content = content;
+      const next = memoChange(memo, fields);
+      memo.content = next.content;
+      memo.title = next.title;
+      if (fields.links) memo.links = [...fields.links];
       memo.updated_at = nextTimestamp(expectedUpdatedAt, nowIso);
-      return { ok: true, memo: structuredClone(memo) };
+      if (relinkFrom && memo.title) {
+        for (const other of memos) {
+          if (other.owner_id !== ownerId || other.id === memoId || other.deleted_at) continue;
+          if (!other.content.includes(linkText(relinkFrom))) continue;
+          other.content = other.content.replaceAll(linkText(relinkFrom), () => linkText(memo.title));
+          other.updated_at = nextTimestamp(other.updated_at, nowIso);
+        }
+      }
+      return { ok: true, memo: memoFromRow({ ...memo, links_json: JSON.stringify(memo.links ?? []), tags_json: JSON.stringify(memo.tags) }) };
+    },
+
+    async placeMemos({ ownerId, items, onlyEmpty }) {
+      for (const { id, x, y, color } of items) {
+        const memo = memos.find((m) => m.id === id && m.owner_id === ownerId && !m.deleted_at);
+        if (!memo || (onlyEmpty && memo.board_x != null)) continue;
+        Object.assign(memo, { board_x: x, board_y: y, color: memo.color ?? color ?? null });
+      }
+    },
+
+    async setMemoDeleted({ ownerId, memoId, deletedAt }) {
+      const memo = memos.find((m) => m.id === memoId && m.owner_id === ownerId);
+      if (!memo) return false;
+      memo.deleted_at = deletedAt;
+      return true;
     },
 
     async searchMemos({ ownerId, query = "", limit = 20 }) {
       const q = String(query ?? "").trim().toLowerCase();
       return memos
-        .filter((m) => m.owner_id === ownerId)
-        .filter((m) => !q || m.content.toLowerCase().includes(q) || m.tags.some((t) => t.toLowerCase().includes(q)))
+        .filter((m) => m.owner_id === ownerId && !m.deleted_at)
+        .filter((m) => !q || [m.title ?? "", m.content, ...m.tags].some((t) => t.toLowerCase().includes(q)))
         .slice(0, limit)
-        .map((m) => structuredClone(m));
+        .map(({ deleted_at, ...m }) => structuredClone(m));
     },
 
     async createApproval({ ownerId, actionType, payload, idempotencyKey, expiresAtIso, nowIso }) {
@@ -1499,6 +1546,13 @@ export function createInMemoryOperationalStore() {
 }
 
 export function createD1OperationalStore(db) {
+  const insertMemo = (memo, key, hash) => db.prepare(
+    `INSERT INTO memos (id, owner_id, kind, content, tags_json, source_channel, created_at,
+      updated_at, idempotency_key, request_hash, title, board_x, board_y, color)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(owner_id, idempotency_key) DO NOTHING`
+  ).bind(memo.id, memo.owner_id, memo.kind, memo.content, JSON.stringify(memo.tags), memo.source_channel,
+    memo.created_at, memo.updated_at, key, hash, memo.title, memo.board_x, memo.board_y, memo.color);
   function mapApprovalRow(row) {
     if (!row) return null;
     return {
@@ -1636,36 +1690,16 @@ export function createD1OperationalStore(db) {
       }));
     },
 
-    async saveMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso }) {
-      const id = generateId("memo");
-      const tagsList = Array.isArray(tags) ? tags.map(String) : [];
-      await db
-        .prepare(
-          "INSERT INTO memos (id, owner_id, kind, content, tags_json, source_channel, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-        )
-        .bind(id, ownerId, kind, String(content), JSON.stringify(tagsList), sourceChannel, nowIso)
-        .run();
-      return {
-        id,
-        owner_id: ownerId,
-        kind,
-        content: String(content),
-        tags: tagsList,
-        source_channel: sourceChannel,
-        created_at: nowIso,
-        updated_at: nowIso
-      };
+    async saveMemo(input) {
+      const memo = makeMemo(input);
+      await insertMemo(memo, null, null).run();
+      return memo;
     },
 
     async saveMemoOnce(input, key) {
       const memo = makeMemo(input);
       const hash = await memoFingerprint(input);
-      const result = await db.prepare(
-        `INSERT INTO memos (id, owner_id, kind, content, tags_json, source_channel, created_at,
-          updated_at, idempotency_key, request_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(owner_id, idempotency_key) DO NOTHING`
-      ).bind(memo.id, memo.owner_id, memo.kind, memo.content, JSON.stringify(memo.tags), memo.source_channel,
-        memo.created_at, memo.updated_at, key, hash).run();
+      const result = await insertMemo(memo, key, hash).run();
       if (result.meta.changes === 1) return { ok: true, status: 201, code: "MEMO_SAVED", memo };
       const prior = await db.prepare("SELECT * FROM memos WHERE owner_id = ? AND idempotency_key = ?")
         .bind(input.ownerId, key).first();
@@ -1673,40 +1707,52 @@ export function createD1OperationalStore(db) {
       return memoReplay(memoFromRow(prior), prior.request_hash, hash);
     },
 
-    async updateMemo({ ownerId, memoId, content, expectedUpdatedAt, nowIso }) {
+    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, nowIso, ...fields }) {
       const row = await db.prepare("SELECT * FROM memos WHERE id = ?").bind(memoId).first();
       const error = memoEditError(row, ownerId, expectedUpdatedAt);
       if (error) return error;
       const updatedAt = nextTimestamp(expectedUpdatedAt, nowIso);
+      const next = memoChange(row, fields);
       const result = await db.prepare(
-        `UPDATE memos SET content = ?, updated_at = ?
-         WHERE id = ? AND owner_id = ? AND COALESCE(updated_at, created_at) = ?`
-      ).bind(content, updatedAt, memoId, ownerId, expectedUpdatedAt).run();
+        `UPDATE memos SET content = ?, title = ?, links_json = ?, updated_at = ?
+         WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND COALESCE(updated_at, created_at) = ?`
+      ).bind(next.content, next.title, next.links_json, updatedAt, memoId, ownerId, expectedUpdatedAt).run();
       if (result.meta.changes !== 1) return versionConflict();
-      return { ok: true, memo: memoFromRow({ ...row, content, updated_at: updatedAt }) };
+      if (relinkFrom && next.title) {
+        const from = linkText(relinkFrom);
+        await db.prepare(
+          `UPDATE memos SET content = replace(content, ?, ?),
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', max(julianday(?), julianday(COALESCE(updated_at, created_at)) + 0.00000002))
+           WHERE owner_id = ? AND id <> ? AND deleted_at IS NULL AND instr(content, ?) > 0`
+        ).bind(from, linkText(next.title), nowIso, ownerId, memoId, from).run();
+      }
+      return { ok: true, memo: memoFromRow({ ...row, ...next, updated_at: updatedAt }) };
+    },
+
+    // Where a memo sits is not part of its text, so this never touches updated_at.
+    async placeMemos({ ownerId, items, onlyEmpty }) {
+      await db.batch(items.map(({ id, x, y, color }) => db.prepare(
+        `UPDATE memos SET board_x = ?, board_y = ?, color = COALESCE(color, ?)
+         WHERE id = ? AND owner_id = ? AND deleted_at IS NULL${onlyEmpty ? " AND board_x IS NULL" : ""}`
+      ).bind(x, y, color ?? null, id, ownerId)));
+    },
+
+    async setMemoDeleted({ ownerId, memoId, deletedAt }) {
+      const result = await db.prepare("UPDATE memos SET deleted_at = ? WHERE id = ? AND owner_id = ?")
+        .bind(deletedAt, memoId, ownerId).run();
+      return result.meta.changes === 1;
     },
 
     async searchMemos({ ownerId, query = "", limit = 20 }) {
-      const q = String(query ?? "").trim();
-      const clampedLimit = Math.min(Math.max(1, Number(limit) || 20), 100);
-      let res;
-      if (q) {
-        const escaped = q.replace(/[\\%_]/g, "\\$&");
-        const pattern = `%${escaped}%`;
-        res = await db
-          .prepare(
-            "SELECT id, owner_id, kind, content, tags_json, source_channel, created_at, updated_at FROM memos WHERE owner_id = ? AND (content LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\') ORDER BY created_at DESC LIMIT ?"
-          )
-          .bind(ownerId, pattern, pattern, clampedLimit)
-          .all();
-      } else {
-        res = await db
-          .prepare(
-            "SELECT id, owner_id, kind, content, tags_json, source_channel, created_at, updated_at FROM memos WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?"
-          )
-          .bind(ownerId, clampedLimit)
-          .all();
-      }
+      const pattern = `%${String(query ?? "").trim().replace(/[\\%_]/g, "\\$&")}%`;
+      const res = await db
+        .prepare(
+          `SELECT * FROM memos WHERE owner_id = ? AND deleted_at IS NULL
+             AND (content LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\')
+           ORDER BY created_at DESC LIMIT ?`
+        )
+        .bind(ownerId, pattern, pattern, pattern, Math.min(Math.max(1, Number(limit) || 20), MEMO_LIMIT))
+        .all();
       return (res?.results || []).map(memoFromRow);
     },
 

@@ -22,10 +22,15 @@ function countsForTables(data, tables) {
   return Object.fromEntries(tables.map(table => [table, data[table].length]));
 }
 
+// Columns added after some backups were made. A backup without them restores as empty.
+const LATER = { memos: ["title", "board_x", "board_y", "color", "links_json", "deleted_at"] };
+
 function restoreTable(db, table, rows) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
   const placeholders = columns.map(() => "?").join(",");
   const insert = db.prepare(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${placeholders})`);
+  const later = LATER[table] ?? [];
+  rows = rows.map(row => later.some(key => Object.hasOwn(row, key)) ? row : { ...row, ...Object.fromEntries(later.map(key => [key, null])) });
   for (const row of rows) {
     assert.equal(Object.keys(row).length, columns.length);
     assert.ok(columns.every(key => Object.hasOwn(row, key)));

@@ -121,6 +121,12 @@ export async function handleCandidateAction({ method, requestId, pcndReviewMatch
       : target.candidate_type;
   const cleanedRefId = target.source_ref_id ? String(target.source_ref_id).replace(/#confirm_date$/i, "") : null;
 
+  // '넣기' on the memo tab: the press is the approval, so the card is made and used in one go.
+  const register = decision === "approve" && parsed.data.register === true;
+  if (register && finalType === "schedule_candidate" && !(finalDate && finalTime)) {
+    return jsonResponse({ ok: false, code: "SCHEDULE_TIME_REQUIRED", request_id: requestId }, { status: 400, requestId });
+  }
+
   let approvalCard = null;
   if (decision === "approve") {
     const actionType = finalType === "schedule_candidate" ? "calendar_create" : "task_create";
@@ -142,7 +148,7 @@ export async function handleCandidateAction({ method, requestId, pcndReviewMatch
             title: editedTitle,
             dueDate: finalDate || "unscheduled",
             dueTime: finalTime,
-            notes: `상담 검토함 승인 (${target.source_kind})`,
+            ...(target.source_kind !== "memo" && { notes: `상담 검토함 승인 (${target.source_kind})` }),
             source_kind: target.source_kind,
             source_ref_id: cleanedRefId
           };
@@ -170,6 +176,20 @@ export async function handleCandidateAction({ method, requestId, pcndReviewMatch
     },
     nowIso
   });
+  if (register) {
+    if (!res.ok || !approvalCard) {
+      return jsonResponse({ ok: false, code: res.code || "APPROVAL_UNAVAILABLE", request_id: requestId }, { status: res.ok ? 409 : res.status, requestId });
+    }
+    const written = await core.approveCard({ ownerId, approvalId: approvalCard.id });
+    await safeAudit(store, {
+      layer: "WORKER_API",
+      requestId,
+      action: "APPROVAL_APPROVE",
+      decision: written.ok ? "ALLOW" : "DENY",
+      code: written.code
+    });
+    return jsonResponse({ ...written, request_id: requestId }, { status: written.status || (written.ok ? 200 : 400), requestId });
+  }
   return jsonResponse(
     {
       ...res,

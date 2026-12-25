@@ -418,6 +418,100 @@ export function extractCallTranscriptCandidates({
   };
 }
 
+const MEMO_CUE_REGEX = new RegExp(`${ACTION_CUE_REGEX.source}|치과|병원|진료|면접|모임|수업|신청|등록|구매|주문|납부`, "i");
+const MEMO_PLAN_REGEX = /약속|미팅|회의|예약|방문|만나|치과|병원|진료|면접|모임|수업|meeting/i;
+const MEMO_TIME_REGEX = /(오전|오후|아침|점심|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)(?:\s*(\d{1,2})\s*분|(\s*반))?/;
+const MEMO_MAX = 20;
+
+function memoTime(s) {
+  const clock = s.match(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)/);
+  if (clock) return `${clock[1].padStart(2, "0")}:${clock[2]}`;
+  const ko = s.match(MEMO_TIME_REGEX);
+  if (!ko) return null;
+  const [, part, hour, min, half] = ko;
+  let h = Number(hour);
+  const m = half ? 30 : Number(min || 0);
+  if (/오후|저녁|점심/.test(part || "") && h < 12 && !(part === "점심" && h === 11)) h += 12;
+  else if (part === "밤" && h >= 6 && h < 12) h += 12;
+  else if (/오전|새벽|밤/.test(part || "") && h === 12) h = 0;
+  // "3시" on its own means the afternoon.
+  else if (!part && h >= 1 && h <= 7) h += 12;
+  return h <= 23 && m <= 59 ? `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}` : null;
+}
+
+function memoDate(s, today) {
+  const { date, needsConfirmation } = parseKoreanDateHintWithMeta(s.replace(/내일\s*모레/g, "모레"), today);
+  if (!date) return { date: null, needsConfirmation: false };
+  // Without a year, a day that has passed is next year's.
+  const next = date < today && !/20\d{2}-/.test(s) ? `${Number(date.slice(0, 4)) + 1}${date.slice(4)}` : date;
+  const real = new Date(`${next}T00:00:00Z`);
+  return Number.isNaN(real.getTime()) || real.toISOString().slice(0, 10) !== next
+    ? { date: null, needsConfirmation: false }
+    : { date: next, needsConfirmation };
+}
+
+// The date and time have their own fields, so the title keeps only what there is to do.
+function memoTitle(s) {
+  const short = s
+    .replace(/20\d{2}-\d{2}-\d{2}(?:에|까지)?/g, " ")
+    .replace(/(?:20\d{2}\s*년\s*)?\d{1,2}\s*월\s*\d{1,2}\s*일(?:에|까지)?/g, " ")
+    .replace(/(?:(?:다음|이번)\s*주\s*)?[월화수목금토일]요일(?:에|까지)?/g, " ")
+    .replace(/(?:내일\s*모레|모레|내일|오늘)(?:까지)?(?=\s|$)/g, " ")
+    .replace(new RegExp(MEMO_TIME_REGEX.source + "(?:에|까지|부터)?", "g"), " ")
+    .replace(/(?<!\d)\d{1,2}:\d{2}(?!\d)(?:에|까지|부터)?/g, " ")
+    .trim()
+    .replace(/\s*(?:할게요|하기로 했어요|부탁드려요|잡기|해요)$/, "");
+  return sanitizeCandidateTitle(short.length >= 2 ? short : s, 90);
+}
+
+/**
+ * '할 일 찾기' on the memo tab. Reads the markdown of one memo: an unticked box is always
+ * something to do, a ticked one never is, and other sentences need an action word.
+ * Deterministic ₩0 local parsing only — zero external AI transmission.
+ */
+export function extractMemoCandidates({ text = "", memoId = null, sourceAccessApproved = false, kstDate = isoToKstDate() }) {
+  const refuse = (code, message) => ({ ok: false, code, message, external_ai_sent: false, auto_mutated: false, candidates: [] });
+  if (sourceAccessApproved !== true) return refuse("SOURCE_ACCESS_NOT_APPROVED", "직접 고른 글에서만 찾을 수 있어요.");
+  const raw = String(text ?? "");
+  if (hasProactiveSecret(raw)) {
+    return refuse("SECRET_CONTENT_BLOCKED", "비밀번호나 계좌, 카드 번호 같은 글이 있어서 찾지 않았어요.");
+  }
+  const ref = /^memo_[A-Za-z0-9_-]{3,40}$/.test(memoId || "") ? memoId : "memo";
+  const candidates = [];
+  const seen = new Set();
+  const add = (sentence, always) => {
+    const s = sentence.trim();
+    if (candidates.length >= MEMO_MAX || s.length < 2 || (!always && (s.length < 4 || !MEMO_CUE_REGEX.test(s)))) return;
+    const { date, needsConfirmation } = memoDate(s, kstDate);
+    const time = memoTime(s);
+    const title = memoTitle(s);
+    const key = [title, date, time].join("|");
+    if (!title || seen.has(key)) return;
+    seen.add(key);
+    candidates.push({
+      candidate_type: time && MEMO_PLAN_REGEX.test(s) ? "schedule_candidate" : "task_candidate",
+      source_kind: "memo",
+      source_ref_id: needsConfirmation ? `${ref}#confirm_date` : ref,
+      title,
+      due_date_kst: date,
+      due_time_kst: time,
+      review_status: "pending"
+    });
+  };
+  for (const line of raw.split("\n")) {
+    if (/^\s*(?:#{1,6}\s|[-*]\s+\[[xX]\])/.test(line)) continue;
+    const box = /^\s*[-*]\s+\[ \]\s*/;
+    const plain = line
+      .replace(box, "")
+      .replace(/^\s*(?:[-*>]|\d+\.)\s+/, "")
+      .replace(/\[\[[^\]]*\]\]/g, " ")
+      .replace(/\*\*|`/g, "");
+    if (box.test(line)) add(plain, true);
+    else for (const s of plain.split(/[!?]+|\.(?!\d)|(?<=(?<![필중주])요)\s+|(?<=[니했한된었았겠있없]다)\s+/)) add(s, false);
+  }
+  return { ok: true, code: "EXTRACTED_TO_PENDING", external_ai_sent: false, auto_mutated: false, candidates };
+}
+
 /**
  * S2-M4-04: Read-only email schedule/task candidate extraction (P0 boundary).
  * Fail-closed unless emailExtractionEnabled === true AND sourceAccessApproved === true.
