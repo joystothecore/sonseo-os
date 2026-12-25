@@ -2,13 +2,14 @@ import { mountTasks } from "./tasks-board.js";
 import { mountNow } from "./now-board.js";
 import { readWeather } from "./weather.js";
 import { mountCalendar } from "./calendar-board.js";
+import { mountMemos } from "./memo-board.js";
 /**
  * SONSEO OS mobile and PC PWA client
  * Same-origin `/api/*` via Cloudflare Pages Functions Service Binding on *.pages.dev,
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "51";
+const SCREEN_VERSION = "52";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -57,7 +58,6 @@ const state = {
   selectedEvent: null,
   memosByEvent: {},
   savedMemos: [],
-  memoArchiveFilter: "",
   subTodosByEvent: {
     evt_m5_test: [
       { text: "M5-01 Shared Profile 생성 (비민감 전용 확인)", done: false },
@@ -228,10 +228,7 @@ function switchTab(tabName, direction = null) {
   if (tabName === "today") nowCard?.showToday();
   if (tabName !== "tasks") tasks.setEnergy(state.energyMode);
   if (tabName === "calendar") calendar?.show();
-  if (tabName === "memo") {
-    openMemoArchive();
-    loadFound();
-  }
+  if (tabName === "memo") memoBoard?.show();
 }
 
 function formatHHMMFromMinutes(totalMin) {
@@ -411,10 +408,9 @@ async function submitMemo(input, event = null) {
       showToast("연결이 끊겨 메모를 저장하지 못했습니다. 연결 후 다시 시도해 주세요.");
       return;
     }
-    state.savedMemos.unshift({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
+    memoBoard.add({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
     input.value = "";
-    if (event) renderEventMemos();
-    else renderMemoArchive();
+    renderEventMemos();
     showToast("합성 데모: 메모가 저장되었습니다.");
     return;
   }
@@ -443,62 +439,8 @@ async function submitMemo(input, event = null) {
   }
   memoAttempts.delete(input);
   if (input.value === initial) input.value = "";
-  showToast(event ? "현재 일정 메모를 저장했습니다. (📝 메모함에서 모아볼 수 있어요)" : "메모가 저장되었습니다.");
-  if (!(await loadSavedMemos())) showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
-}
-
-async function loadSavedMemos() {
-  if (!state.liveConnected) {
-    renderMemoArchive();
-    return true;
-  }
-  const res = await apiFetch("/api/memos").catch(() => null);
-  if (!res?.ok || !Array.isArray(res.data?.items)) return false;
-  state.savedMemos = res.data.items;
-  if (state.activeTab === "memo") renderMemoArchive();
-  return true;
-}
-
-function renderMemoArchive() {
-  const listEl = $("memoArchiveList");
-  if (!listEl) return;
-  const q = String(state.memoArchiveFilter || "").trim().toLowerCase();
-  const filtered = (state.savedMemos || []).filter((m) => {
-    if (!q) return true;
-    const hay = `${m.content || ""} ${(m.tags || []).join(" ")}`.toLowerCase();
-    return hay.includes(q);
-  });
-  if ($("memoArchiveCount")) {
-    $("memoArchiveCount").textContent = `${filtered.length}건`;
-  }
-  listEl.innerHTML = "";
-  if (filtered.length === 0) {
-    listEl.innerHTML = `<div class="item-row">${q ? `"${escapeHtml(state.memoArchiveFilter)}"와 일치하는 메모가 없습니다.` : "저장된 메모가 아직 없습니다. 위 입력창이나 현재 일정 메모에서 기록해 보세요."}</div>`;
-    return;
-  }
-  for (const m of filtered) {
-    const raw = String(m.content || "");
-    const match = raw.match(/^\[([^\]]+)\]\s*(.+)$/);
-    const badge = match ? match[1] : m.kind === "idea" ? "아이디어" : "빠른 메모";
-    const body = match ? match[2] : raw;
-    const card = document.createElement("div");
-    card.className = "card";
-    card.innerHTML = `
-      <div class="mem-card-top">
-        <div class="micro-label">${escapeHtml(badge)}</div>
-        <span class="slot-meta">${escapeHtml(formatMemoTimestampKst(m.created_at))}</span>
-      </div>
-      <strong>${escapeHtml(body)}</strong>
-    `;
-    listEl.appendChild(card);
-  }
-}
-
-async function openMemoArchive() {
-  state.memoArchiveFilter = "";
-  if ($("memoArchiveFilter")) $("memoArchiveFilter").value = "";
-  renderMemoArchive();
-  if (!(await loadSavedMemos())) showToast("메모 목록을 새로 불러오지 못했습니다.");
+  showToast(event ? "현재 일정 메모를 저장했습니다. (메모 탭에서 모아볼 수 있어요)" : "메모가 저장되었습니다.");
+  if (!(await memoBoard.load())) showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
 }
 
 function renderChatAiControls(usageSnapshot = null) {
@@ -1352,10 +1294,7 @@ async function syncWithBackend() {
 
     const appr = await apiFetch("/api/approvals?status=pending");
     if (appr.ok) state.approvals = appr.data.items || [];
-    const memosRes = await apiFetch("/api/memos");
-    if (memosRes.ok && Array.isArray(memosRes.data?.items)) {
-      state.savedMemos = memosRes.data.items;
-    }
+    await memoBoard?.load();
     const cands = await apiFetch("/api/memory/candidates");
     if (cands.ok) state.candidates = cands.data.candidates || [];
     const tHist = await apiFetch("/api/timer/history?limit=30");
@@ -1707,15 +1646,6 @@ function wireEvents() {
       if (e.target === $(modalId)) $(modalId).close();
     });
   }
-
-  $("memoArchiveFilter")?.addEventListener("input", (e) => {
-    state.memoArchiveFilter = e.target.value || "";
-    renderMemoArchive();
-  });
-  $("memoArchiveAddForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    await submitMemo($("memoArchiveAddInput"));
-  });
 
   $("memoryEditForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2540,180 +2470,6 @@ async function runS2GoalCheck(saveAsIdea = false) {
   if (saveAsIdea) showToast("💡 D1 메모함에 아이디어를 안전 보관했습니다!");
 }
 
-/* --- 메모에서 할 일 찾기: 적은 글에서 약속과 할 일을 찾아 하나씩 넣는다. 외부 AI는 쓰지 않는다. --- */
-async function loadFound() {
-  const res = await apiFetch("/api/proactive/candidates");
-  if (!res.ok || !res.data?.ok) return;
-  state.found = res.data.candidates || [];
-  renderFound();
-}
-
-// Only what still needs the owner: new finds, and ones that were not saved for certain.
-const foundOpen = (c) =>
-  c.review_status === "pending" || (c.review_status === "approved" && c.registration?.state !== "done");
-
-const FOUND_ERRORS = {
-  EMPTY_CANDIDATE_TITLE: "제목을 적어 주세요",
-  SECRET_CONTENT_BLOCKED: "비밀번호나 계좌, 카드 번호가 들어 있어서 넣지 않았어요",
-  FORMULA_INJECTION_BLOCKED: "=, +, -, @로 시작하는 제목은 넣을 수 없어요",
-  PROACTIVE_CANDIDATE_ALREADY_REVIEWED: "이미 정리한 일이에요"
-};
-
-function renderFound() {
-  const items = (state.found || []).filter(foundOpen).slice(0, 20);
-  $("foundTasks").hidden = !items.length;
-  $("foundCount").textContent = items.length;
-  $("foundList").replaceChildren(...items.map(foundRow));
-}
-
-function foundRow(c) {
-  const row = document.createElement("form");
-  row.className = "found-row";
-  const el = (tag, props, ...children) => {
-    const node = Object.assign(document.createElement(tag), props);
-    node.append(...children);
-    return node;
-  };
-  const button = (text, kind, run) => {
-    const b = el("button", { type: run ? "button" : "submit", className: `btn ${kind} sm`, textContent: text });
-    if (run) b.onclick = () => work(run);
-    return b;
-  };
-  const work = async (run) => {
-    const buttons = [...row.querySelectorAll("button")];
-    buttons.forEach((b) => (b.disabled = true));
-    try {
-      await run();
-    } finally {
-      buttons.forEach((b) => (b.disabled = false));
-    }
-  };
-
-  if (c.review_status === "pending") {
-    const title = el("input", { type: "text", maxLength: 160, value: c.title || "", ariaLabel: "제목" });
-    const kind = el(
-      "select",
-      { ariaLabel: "종류" },
-      el("option", { value: "task_candidate", textContent: "할 일" }),
-      el("option", { value: "schedule_candidate", textContent: "약속" })
-    );
-    kind.value = c.candidate_type === "schedule_candidate" ? "schedule_candidate" : "task_candidate";
-    const date = el("input", { type: "date", value: c.due_date_kst || "", ariaLabel: "날짜" });
-    const time = el("input", { type: "time", value: c.due_time_kst || "", ariaLabel: "시간" });
-    row.append(title, el("div", { className: "found-when" }, kind, date, time));
-    if (c.date_needs_confirmation) row.append(el("p", { textContent: "날짜가 맞는지 확인해 주세요" }));
-    row.append(
-      el("div", { className: "btn-row" }, button("빼기", "outline", () => dropFound(c.id)), button("넣기", "primary"))
-    );
-    row.onsubmit = (e) => {
-      e.preventDefault();
-      if (!title.value.trim()) return title.focus();
-      // The server would quietly pick a day and an hour for an appointment without them.
-      if (kind.value === "schedule_candidate" && !(date.value && time.value)) {
-        showToast("약속은 날짜와 시간이 필요해요");
-        return (date.value ? time : date).focus();
-      }
-      work(() =>
-        putFound(c.id, {
-          title: title.value,
-          candidate_type: kind.value,
-          due_date_kst: date.value,
-          due_time_kst: time.value
-        })
-      );
-    };
-    return row;
-  }
-
-  // An older Worker sends no registration, and a missing card alone proves nothing.
-  const reg = c.registration || { state: "unknown" };
-  const none = reg.state !== "unknown";
-  const why = { expired: "시간이 지나서", cancelled: "취소해서", failed: "저장에 실패해서" }[reg.reason];
-  const when = [c.due_date_kst, c.due_time_kst].filter(Boolean).join(" ");
-  row.append(
-    el("b", { textContent: c.title || "" }),
-    el("p", {
-      textContent:
-        (when ? `${when}. ` : "") +
-        (none ? `${why ? `${why} ` : ""}아직 안 넣었어요` : "넣었는지 확인하지 못했어요. 할 일과 캘린더를 봐 주세요")
-    })
-  );
-  const again =
-    reg.state === "waiting"
-      ? () => finishFound(c.id, `/api/approvals/${encodeURIComponent(c.approved_approval_id)}/approve`)
-      : reg.can_retry
-        ? () => finishFound(c.id, `/api/proactive/candidates/${encodeURIComponent(c.id)}/review`, { decision: "retry" })
-        : null;
-  if (again) row.append(el("div", { className: "btn-row" }, button(none ? "넣기" : "없으면 넣기", "primary", again)));
-  return row;
-}
-
-async function reviewFound(id, body) {
-  let res = null;
-  try {
-    res = await apiFetch(`/api/proactive/candidates/${encodeURIComponent(id)}/review`, {
-      method: "POST",
-      body: JSON.stringify(body)
-    });
-  } catch {
-    // The answer was lost, so the list shows what the server knows.
-  }
-  if (res?.ok && res.data?.ok) return res.data;
-  showToast(FOUND_ERRORS[res?.data?.code] || "저장하지 못했어요. 다시 눌러 주세요");
-  // A typing mistake keeps what was typed; anything else may have changed the list.
-  if (!FOUND_ERRORS[res?.data?.code] || res.status === 409) await loadFound();
-  return null;
-}
-
-// Pressing 넣기 is the owner's approval, so the one-time card it makes is used right away.
-async function putFound(id, fields) {
-  const data = await reviewFound(id, { decision: "approve", ...fields });
-  if (!data) return;
-  if (!data.approval?.id) return loadFound();
-  await finishFound(id, `/api/approvals/${encodeURIComponent(data.approval.id)}/approve`);
-}
-
-async function dropFound(id) {
-  if (await reviewFound(id, { decision: "reject" })) await loadFound();
-}
-
-async function finishFound(id, path, body) {
-  let res = null;
-  try {
-    res = await apiFetch(path, { method: "POST", timeoutMs: 20000, ...(body && { body: JSON.stringify(body) }) });
-  } catch {
-    // The answer was lost, so the list below shows what the server knows.
-  }
-  await loadFound();
-  const ok =
-    Boolean(res?.ok && res.data?.ok) || state.found?.find((c) => c.id === id)?.registration?.state === "done";
-  showToast(ok ? "넣었어요" : "넣었는지 확인하지 못했어요. 아래 목록을 봐 주세요");
-  if (ok) await syncWithBackend();
-}
-
-async function findTasks() {
-  const input = $("memoArchiveAddInput");
-  const text = input.value.trim();
-  if (!text) return input.focus();
-  let res = null;
-  try {
-    res = await apiFetch("/api/proactive/extract/call", {
-      method: "POST",
-      // Pressing the button on text the owner typed is the consent this asks for.
-      body: JSON.stringify({ source_access_approved: true, call_meta: { counterpart_label: null }, transcript: text })
-    });
-  } catch {
-    // Told below.
-  }
-  if (!res?.ok || !res.data?.ok) {
-    return showToast(FOUND_ERRORS[res?.data?.code] || res?.data?.message || "찾지 못했어요. 연결을 확인하고 다시 눌러 주세요");
-  }
-  if (!res.data.candidates?.length) return showToast("약속이나 할 일을 찾지 못했어요");
-  input.value = "";
-  await loadFound();
-  $("foundTasks").scrollIntoView({ block: "nearest" });
-}
-
 /* --- Feature C: 알림 설정의 '발송 상태' 확인란 --- */
 async function loadS2DeliveryStatus() {
   const res = await apiFetch("/api/proactive/delivery-status");
@@ -2822,15 +2578,6 @@ function wireS2DailyLifecycle() {
   $("btnS2GoalCheck")?.addEventListener("click", () => runS2GoalCheck(false));
   $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
 
-  $("btnFindTasks").addEventListener("click", async (e) => {
-    e.target.disabled = true;
-    try {
-      await findTasks();
-    } finally {
-      e.target.disabled = false;
-    }
-  });
-
   $("btnS2SavePrefs")?.addEventListener("click", saveS2Prefs);
   $("btnS2RefreshDelivery")?.addEventListener("click", loadS2DeliveryStatus);
   $("btnS2SnoozeMorningSlot")?.addEventListener("click", () => actS2ScheduledSlot("morning", "snooze"));
@@ -2841,6 +2588,7 @@ function wireS2DailyLifecycle() {
 
 let nowCard = null;
 let calendar = null;
+let memoBoard = null;
 const tasks = mountTasks(
   $("googleTasksCard"),
   apiFetch,
@@ -2864,7 +2612,7 @@ nowCard = mountNow({
   },
   onNavigateMemo: () => {
     switchTab("memo");
-    $("memoArchiveAddInput").focus();
+    memoBoard.compose();
   },
   onOpenWeather: () => {
     $("weatherModal").showModal();
@@ -2889,6 +2637,17 @@ calendar = mountCalendar($("calendarCard"), {
   onOpenEvent: (evt) => openEventModal(evt),
   demoEvents: () => state.events,
   onEventsChanged: () => nowCard.refresh()
+});
+memoBoard = mountMemos($("memoCard"), {
+  api: apiFetch,
+  connected: () => state.liveConnected,
+  // Before the first connection there is only made-up data, so nothing real can be lost.
+  demo: () => !state.liveConnected && !hadLiveConnection,
+  onChange: (memos) => { state.savedMemos = memos; },
+  onRegistered: async () => {
+    await tasks.load();
+    nowCard.refresh();
+  }
 });
 $("dayStartForm").addEventListener("submit", async (e) => {
   e.preventDefault();

@@ -1,5 +1,5 @@
 <!doctype html>
-<html data-screen="51" lang="ko">
+<html data-screen="52" lang="ko">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -135,26 +135,7 @@
 
         <!-- 메모 -->
         <section id="tab-memo" class="tab-panel" aria-label="메모">
-          <div class="tab-head">
-            <h2 class="tab-title">메모</h2>
-            <span id="memoArchiveCount" class="pill">0건</span>
-          </div>
-          <form id="memoArchiveAddForm" class="memo-form">
-            <textarea id="memoArchiveAddInput" rows="3" placeholder="떠오른 것이나, 통화와 메일에서 나온 말" aria-label="메모 내용"></textarea>
-            <div class="btn-row">
-              <button class="btn outline" type="submit">메모로 저장</button>
-              <button id="btnFindTasks" class="btn primary" type="button">할 일 찾기</button>
-            </div>
-          </form>
-          <section id="foundTasks" class="card" aria-label="찾은 것" hidden>
-            <h3>찾은 것 <span id="foundCount"></span></h3>
-            <div id="foundList"></div>
-          </section>
-          <div class="search-bar-form">
-        <span class="search-glyph" aria-hidden="true">🔍</span>
-        <input id="memoArchiveFilter" type="search" placeholder="메모 키워드 또는 일정명으로 검색..." autocomplete="off" />
-      </div>
-          <div id="memoArchiveList" class="stack-list"></div>
+          <section id="memoCard" aria-label="메모" data-no-swipe="true"></section>
         </section>
 
         <!-- 재시작 ("하기 싫어"에서 들어옴) -->
@@ -714,7 +695,6 @@
 
   <!-- Modal: Google Task Edit -->
 
-  <!-- Modal: Saved Memos Archive Popup -->
   <!-- Modal: Memory Category Detail Popup -->
   <dialog id="memoryCategoryModal" class="modal modal-wide">
     <div class="modal-card mem-modal-card">

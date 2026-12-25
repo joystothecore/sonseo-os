@@ -1,0 +1,798 @@
+// The memo tab: writing, the board of sticky notes, one memo, and finding things to do in it.
+import { esc } from "./now-model.js";
+import {
+  COLORS, SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, linked, markdown, tick, titleOf, unsettled, when,
+} from "./memo-model.js";
+
+// Below MAP the board becomes a map of dots; past MAX the nearest memo opens.
+const MIN = 0.3;
+const MAP = 0.68;
+const MAX = 2.4;
+const HOLD = 280;
+const TOOLS = [["# ", "제목"], ["- ", "목록"], ["- [ ] ", "체크"], ["**", "굵게"], ["> ", "인용"]];
+
+export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onChange = () => {}, onRegistered = () => {} }) {
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = `<link rel="stylesheet" href="/now.css"><link rel="stylesheet" href="/memo.css">
+<main id="memo"><section id="desk">
+<header id="mh"><h2>메모</h2><button type="button" id="left" class="tx" hidden></button></header>
+<div id="cmp"><input id="mt" maxlength="100" autocomplete="off" placeholder="제목" aria-label="제목"><textarea id="mb" rows="2" placeholder="떠오른 것이나, 통화와 메일에서 나온 말" aria-label="내용"></textarea></div>
+<div class="two2 bt"><button type="button" class="pb sub" id="save">메모로 저장</button><button type="button" class="pb" id="find">할 일 찾기</button></div>
+<p id="mnote" role="status" hidden><span></span><button type="button" class="tx">다시 부르기</button></p>
+<div id="brd"><div id="wld"><svg id="ln" aria-hidden="true"></svg></div><p id="none" hidden>적어 둔 메모가 여기에 붙어요</p>
+<div id="mapbar"><b>관계 지도</b><button type="button" class="pb sub" id="back">메모 보기</button></div>
+<div id="zm"><button type="button" class="pb sub" id="zin" aria-label="확대">+</button><button type="button" class="pb sub" id="zout" aria-label="축소">−</button></div></div>
+</section>
+<section id="one" hidden></section></main>
+<div id="cmsg" role="status" hidden><span></span><button type="button"></button></div>
+<dialog id="fs" class="sheet" aria-labelledby="fsh"><div class="hd"><h2 id="fsh"></h2><button type="button" data-close aria-label="닫기">✕</button></div><div id="fsl"></div><p class="hint" id="fsm" role="status"></p><p class="hint">누르면 날짜와 시간을 고칠 수 있어요. 글은 외부 AI로 보내지 않아요.</p></dialog>
+<dialog id="fe" class="sheet" aria-labelledby="feh"><div class="hd"><h2 id="feh">고치기</h2><button type="button" data-close aria-label="닫기">✕</button></div><form id="fef">
+<input id="fet" class="in" maxlength="160" autocomplete="off" aria-label="제목">
+<div class="ch two2" id="fek"><button type="button" data-k="schedule_candidate">약속</button><button type="button" data-k="task_candidate">할 일</button></div>
+<div class="two2"><input id="fed" class="in" type="date" aria-label="날짜"><input id="fes" class="in" type="time" aria-label="시간"></div>
+<p class="hint" id="fee" role="status"></p><button class="go" type="submit">이대로 넣기</button></form></dialog>`;
+  const $ = (id) => root.getElementById(id);
+
+  let memos = [];
+  let loaded = false;
+  let open = null; // The memo on screen, and the draft while it is being edited.
+  let draft = null;
+  let view = null; // Where the board is looking: { x, y, z }.
+  let found = [];
+  let seq = 0;
+  let writing = 0;
+  let tail = Promise.resolve();
+  let pinching = false; // While two fingers are down the layout must not change under them.
+
+  const get = (id) => memos.find((m) => m.id === id);
+
+  let msgTimer;
+  function say(text, action) {
+    clearTimeout(msgTimer);
+    const [span, button] = $("cmsg").children;
+    span.textContent = text;
+    button.textContent = action ? "되돌리기" : "";
+    button.hidden = !action;
+    button.onclick = () => {
+      $("cmsg").hidden = true;
+      action();
+    };
+    $("cmsg").hidden = false;
+    msgTimer = setTimeout(() => ($("cmsg").hidden = true), action ? 7000 : 4500);
+  }
+
+  // ---- Reading and writing ----
+  const call = async (path, method, body, headers) => {
+    const r = await api(path, { method, timeoutMs: 20000, headers, ...(body && { body: JSON.stringify(body) }) }).catch(() => null);
+    return { ok: !!(r?.ok && r.data?.ok), code: r?.data?.code || "", status: r?.status || 0, data: r?.data || {} };
+  };
+  const online = () => {
+    if (connected() || demo()) return true;
+    say("연결이 끊겨서 저장할 수 없어요. 연결되면 다시 눌러 주세요");
+    return false;
+  };
+  async function load() {
+    if (!connected()) {
+      render();
+      return demo();
+    }
+    const run = ++seq;
+    const r = await call("/api/memos", "GET");
+    // A change that is still being saved knows more than this answer.
+    if (run !== seq || writing) return true;
+    const ok = r.ok && Array.isArray(r.data.items);
+    $("mnote").hidden = ok;
+    $("mnote").firstChild.textContent = "메모를 불러오지 못했어요";
+    if (!ok) return false;
+    memos = r.data.items;
+    loaded = true;
+    settle();
+    if (open && !get(open)) shut();
+    onChange(memos);
+    render();
+    return true;
+  }
+  // Memos from before the board, and ones saved elsewhere, get a place that every device shares.
+  function settle() {
+    const items = firstPlaces(memos);
+    for (const { id, x, y, color } of items) {
+      const m = get(id);
+      Object.assign(m, { board_x: x, board_y: y, color: m.color ?? color });
+    }
+    if (!connected()) return;
+    for (let i = 0; i < items.length; i += 100) {
+      const part = items.slice(i, i + 100);
+      call("/api/memos/places", "POST", { only_empty: true, items: part });
+    }
+  }
+  // Changes are sent one after another, so each starts from the version before it.
+  function queue(job) {
+    if (!connected()) return Promise.resolve({ ok: true });
+    writing++;
+    seq++;
+    const run = tail.then(job).finally(() => writing--);
+    tail = run.catch(() => {});
+    return run;
+  }
+  // Sends what `fields` says at that moment. When it fails, `undo` puts the screen back.
+  function patch(m, fields, undo) {
+    onChange(memos);
+    return queue(async () => {
+      const r = await call("/api/memos/" + m.id, "PATCH", { ...fields(), expected_updated_at: m.updated_at });
+      if (r.ok) {
+        m.updated_at = r.data.memo.updated_at;
+        return r;
+      }
+      undo?.();
+      return r;
+    }).then((r) => {
+      if (!r.ok && undo) {
+        say(r.code === "VERSION_CONFLICT" ? "다른 곳에서 먼저 바뀌어서 다시 불러왔어요" : "저장하지 못해서 원래대로 돌렸어요");
+        load();
+      }
+      return r;
+    });
+  }
+
+  // ---- The board ----
+  const pin = (m) => {
+    const f = face(m);
+    const n = edges(memos).filter((e) => e.includes(m)).length;
+    return `<div class="pi c${m.color ?? 0}" role="button" tabindex="0" data-id="${esc(m.id)}" aria-label="${esc(f.t)}" style="left:${m.board_x}px;top:${m.board_y}px;--d:${18 + Math.min(5, n) * 7}px"><div class="pt"><h4>${esc(f.t)}</h4><div class="bd" inert>${card(f.rest)}</div></div><div class="nd" aria-hidden="true"><i></i><span>${esc(f.t)}</span></div></div>`;
+  };
+  const el = (id) => $("wld").querySelector(`[data-id="${id}"]`);
+  let drag = null;
+  let stale = false;
+  function render() {
+    if (drag) return void (stale = true);
+    stale = false;
+    $("desk").hidden = !!open;
+    $("one").hidden = !open;
+    if (open) return draft ? undefined : drawOne();
+    $("wld").querySelectorAll(".pi").forEach((x) => x.remove());
+    $("wld").insertAdjacentHTML("beforeend", memos.map(pin).join(""));
+    $("none").hidden = memos.length > 0 || (connected() && !loaded);
+    const n = left().length;
+    $("left").hidden = !n;
+    $("left").textContent = `확인할 일 ${n}`;
+    drawLines();
+    if (!memos.length) view = null; // An empty board has no map to be left in.
+    else if (!view) return home();
+    look();
+  }
+  function drawLines(extra) {
+    const line = (a, b, c = "") => `<line${c} x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`;
+    const mid = (m) => [m.board_x + SIZE / 2, m.board_y + SIZE / 2];
+    $("ln").innerHTML = edges(memos).map(([a, b]) => line(mid(a), mid(b))).join("") + (extra ? line(extra[0], mid(extra[1]), ' class="ex"') : "");
+  }
+  function look() {
+    const v = view || { x: 0, y: 0, z: 1 };
+    const map = v.z < MAP;
+    $("wld").style.transform = `translate(${v.x}px,${v.y}px) scale(${v.z})`;
+    $("wld").style.setProperty("--iz", 1 / v.z);
+    $("brd").classList.toggle("map", map);
+    if (!pinching) $("memo").classList.toggle("full", map);
+  }
+  const center = (m, z = 1) => {
+    view = { x: $("brd").clientWidth / 2 - (m.board_x + SIZE / 2) * z, y: $("brd").clientHeight / 2 - (m.board_y + SIZE / 2) * z, z };
+  };
+  // The newest memo in the top left corner.
+  function home() {
+    const m = memos.reduce((a, b) => ((b.created_at || "") > (a?.created_at || "") ? b : a), null);
+    view = m ? { x: 14 - m.board_x, y: 14 - m.board_y, z: 1 } : null;
+    look();
+  }
+  function zoomAt(z, x, y) {
+    if (!memos.length) return;
+    view ??= { x: 0, y: 0, z: 1 };
+    z = Math.max(MIN, Math.min(MAX, z));
+    const k = z / view.z;
+    view = { x: x - (x - view.x) * k, y: y - (y - view.y) * k, z };
+    look();
+  }
+  function fitMap() {
+    if (!memos.length) return;
+    view = { ...view, z: MAP - 0.02 };
+    look(); // The board grows to the whole screen first, then its size is read.
+    const xs = memos.map((m) => m.board_x + SIZE / 2);
+    const ys = memos.map((m) => m.board_y + SIZE / 2);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const { clientWidth: w, clientHeight: h } = $("brd");
+    const z = Math.max(MIN, Math.min(MAP - 0.02, (w - 110) / Math.max(1, x1 - x0), (h - 190) / Math.max(1, y1 - y0)));
+    view = { z, x: w / 2 - ((x0 + x1) / 2) * z, y: h / 2 - ((y0 + y1) / 2) * z };
+    look();
+  }
+  function nearest([x, y]) {
+    const far = (m) => Math.hypot(view.x + (m.board_x + SIZE / 2) * view.z - x, view.y + (m.board_y + SIZE / 2) * view.z - y);
+    return memos.reduce((a, b) => (!a || far(b) < far(a) ? b : a), null);
+  }
+  const middle = () => [$("brd").clientWidth / 2, $("brd").clientHeight / 2];
+  $("zin").onclick = () => {
+    if (!memos.length) return;
+    if (view.z < MAP) return home();
+    const z = view.z * 1.6;
+    z > MAX ? openMemo(nearest(middle()).id) : zoomAt(z, ...middle());
+  };
+  $("zout").onclick = () => {
+    if (!memos.length) return;
+    view.z * 0.62 < MAP ? fitMap() : zoomAt(view.z * 0.62, ...middle());
+  };
+  $("back").onclick = home;
+
+  // ---- Fingers on the board ----
+  const brd = $("brd");
+  const fingers = new Map();
+  let one = null;
+  let two = null;
+  let hold = 0;
+  const at = (e) => {
+    const b = brd.getBoundingClientRect();
+    return [e.clientX - b.left, e.clientY - b.top];
+  };
+  const spread = () => {
+    const [a, b] = [...fingers.values()];
+    return { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
+  };
+  function lift() {
+    if (!one?.m || !view || view.z < MAP) return;
+    one.up = true;
+    drag = one;
+    el(one.m.id).classList.add("up");
+    navigator.vibrate?.(15);
+  }
+  function carry(p) {
+    const { m, old, start } = one;
+    m.board_x = old[0] + (p[0] - start[0]) / view.z;
+    m.board_y = old[1] + (p[1] - start[1]) / view.z;
+    const pinned = el(m.id);
+    pinned.style.left = m.board_x + "px";
+    pinned.style.top = m.board_y + "px";
+    const [x, y] = [(p[0] - view.x) / view.z, (p[1] - view.y) / view.z];
+    one.over = memos.find((o) => o !== m && x > o.board_x + 10 && x < o.board_x + SIZE - 10 && y > o.board_y + 10 && y < o.board_y + SIZE - 10);
+    root.querySelectorAll(".hit").forEach((e) => e.classList.remove("hit"));
+    if (one.over) el(one.over.id).classList.add("hit");
+    drawLines(one.over && [[old[0] + SIZE / 2, old[1] + SIZE / 2], one.over]);
+  }
+  function putDown(ok) {
+    const { m, old, over } = one;
+    drag = null;
+    if (!ok || over) [m.board_x, m.board_y] = old;
+    else [m.board_x, m.board_y] = [Math.round(m.board_x), Math.round(m.board_y)];
+    if (ok && over) join(m, over);
+    else if (ok && (m.board_x !== old[0] || m.board_y !== old[1])) move(m, old);
+    if (stale) load();
+    render();
+  }
+  function move(m, old) {
+    if (!online()) return void ([m.board_x, m.board_y] = old);
+    const to = [m.board_x, m.board_y];
+    queue(() => call("/api/memos/places", "POST", { items: [{ id: m.id, x: to[0], y: to[1] }] })).then((r) => {
+      if (r.ok) return;
+      if (m.board_x === to[0] && m.board_y === to[1]) [m.board_x, m.board_y] = old;
+      render();
+      say("자리를 저장하지 못해서 원래대로 돌렸어요");
+    });
+  }
+  function join(a, b) {
+    if (linked(a, memos).includes(b) || linked(b, memos).includes(a)) return say("이미 이어진 메모예요");
+    if (!online()) return;
+    setLinks(a, [...(a.links || []), b.id]);
+    say("두 메모를 이었어요", () => unlink(a, b));
+  }
+  function setLinks(m, links) {
+    const old = m.links || [];
+    m.links = links;
+    return patch(m, () => ({ links: m.links }), () => (m.links = old));
+  }
+  function unlink(a, b) {
+    if (!online()) return;
+    for (const [m, o] of [[a, b], [b, a]]) if (m.links?.includes(o.id)) setLinks(m, m.links.filter((id) => id !== o.id));
+    render();
+  }
+
+  brd.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button") || (e.pointerType === "mouse" && e.button)) return;
+    if (fingers.size >= 2) return;
+    const p = at(e);
+    try {
+      brd.setPointerCapture(e.pointerId);
+    } catch {}
+    fingers.set(e.pointerId, p);
+    view ??= { x: 0, y: 0, z: 1 };
+    clearTimeout(hold);
+    if (fingers.size === 2) {
+      if (one?.up) putDown(false);
+      one = null;
+      pinching = true;
+      two = { ...spread(), z: view.z, raw: view.z };
+      return;
+    }
+    const m = get(e.target.closest(".pi")?.dataset.id);
+    one = { m, start: p, from: [view.x, view.y], old: m && [m.board_x, m.board_y] };
+    if (m) hold = setTimeout(lift, HOLD);
+  });
+  brd.addEventListener("pointermove", (e) => {
+    if (!fingers.has(e.pointerId)) return;
+    const p = at(e);
+    fingers.set(e.pointerId, p);
+    if (two) {
+      const s = spread();
+      view.x += s.m[0] - two.m[0];
+      view.y += s.m[1] - two.m[1];
+      two.m = s.m;
+      two.raw = (two.z * s.d) / two.d;
+      return zoomAt(two.raw, ...s.m);
+    }
+    if (!one) return;
+    if (one.up) return carry(p);
+    const [dx, dy] = [p[0] - one.start[0], p[1] - one.start[1]];
+    if (!one.pan && Math.hypot(dx, dy) <= 8) return;
+    clearTimeout(hold);
+    one.pan = true;
+    view.x = one.from[0] + dx;
+    view.y = one.from[1] + dy;
+    look();
+  });
+  const release = (ok) => (e) => {
+    if (!fingers.delete(e.pointerId)) return;
+    clearTimeout(hold);
+    if (two) {
+      const { raw, m } = two;
+      two = null;
+      one = null;
+      pinching = false;
+      look();
+      if (!memos.length) return;
+      if (ok && raw > MAX * 1.08) openMemo(nearest(m).id);
+      else if (view.z < MAP) fitMap();
+      return;
+    }
+    if (!one) return;
+    if (one.up) putDown(ok);
+    else if (ok && !one.pan && one.m) openMemo(one.m.id);
+    one = null;
+  };
+  brd.addEventListener("pointerup", release(true));
+  brd.addEventListener("pointercancel", release(false));
+  brd.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    if (!memos.length || drag) return;
+    const z = view.z * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
+    z > MAX * 1.05 ? openMemo(nearest(at(e)).id) : zoomAt(z, ...at(e));
+  }, { passive: false });
+  // Focus can make the browser scroll the board by itself. That becomes part of the view.
+  brd.addEventListener("scroll", () => {
+    const { scrollLeft: x, scrollTop: y } = brd;
+    if (!x && !y) return;
+    brd.scrollTo(0, 0);
+    view = { x: view.x - x, y: view.y - y, z: view.z };
+    look();
+  });
+  brd.addEventListener("contextmenu", (e) => e.preventDefault());
+  brd.addEventListener("keydown", (e) => {
+    const id = e.target.closest(".pi")?.dataset.id;
+    if (!id || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    openMemo(id);
+  });
+
+  // ---- Writing a new one ----
+  let sending = false;
+  let attempt = null;
+  async function create({ title, content, near }) {
+    const [w, h] = middle();
+    const v = !near && view && view.z >= MAP ? view : { x: 0, y: 0, z: 1 };
+    const spot = near
+      ? freeSpot(memos, near.board_x + SIZE, near.board_y)
+      : freeSpot(memos, ((w || 200) - v.x) / v.z - SIZE / 2, ((h || 200) - v.y) / v.z - SIZE / 2);
+    const same = JSON.stringify([title, content]);
+    // The same draft keeps its key and place, so pressing again cannot stick it on twice.
+    if (attempt?.same !== same) attempt = { same, key: crypto.randomUUID(), body: { title, content, ...spot, color: memos.length % COLORS } };
+    const { key, body } = attempt;
+    let memo;
+    if (connected()) {
+      const r = await queue(() => call("/api/memos", "POST", body, { "Idempotency-Key": key }));
+      if (!r.ok) return { code: r.status === 413 ? "LONG" : "FAILED" };
+      memo = r.data.memo;
+    } else {
+      const at = new Date(nowFn()).toISOString();
+      memo = { id: "memo_demo_" + key, title, content, board_x: body.x, board_y: body.y, color: body.color, links: [], created_at: at, updated_at: at };
+    }
+    attempt = null;
+    if (!get(memo.id)) memos.unshift(memo);
+    onChange(memos);
+    return { memo };
+  }
+  const LONG = "글이 너무 길어요. 나눠서 저장해 주세요";
+  $("save").onclick = async () => {
+    const [title, content] = [$("mt").value.trim(), $("mb").value.trim()];
+    if (!title && !content) return $("mt").focus();
+    if (sending || !online()) return;
+    sending = true;
+    $("save").textContent = "붙이고 있어요";
+    const { memo, code } = await create({ title, content });
+    sending = false;
+    $("save").textContent = "메모로 저장";
+    if (!memo) return say(code === "LONG" ? LONG : "저장하지 못했어요. 적은 글은 그대로 있어요");
+    // What was typed while it was being saved stays.
+    if ($("mt").value.trim() === title && $("mb").value.trim() === content) $("mt").value = $("mb").value = "";
+    root.activeElement?.blur();
+    center(memo);
+    render();
+    say("보드에 붙였어요");
+  };
+
+  // ---- One memo ----
+  function openMemo(id) {
+    open = id;
+    draft = null;
+    render();
+  }
+  function shut() {
+    const m = get(open);
+    open = null;
+    draft = null;
+    if (m && view && (view.z > 1.6 || view.z < MAP)) {
+      $("desk").hidden = false;
+      $("memo").classList.remove("full");
+      center(m);
+    }
+    render();
+  }
+  function drawOne() {
+    const m = get(open);
+    const f = face(m);
+    const near = memos.filter((o) => o !== m && (linked(m, memos).includes(o) || linked(o, memos).includes(m)));
+    const byHand = (o) => m.links?.includes(o.id) || o.links?.includes(m.id);
+    $("memo").classList.remove("full");
+    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">〈 보드로</button><button type="button" class="tx" data-do="mode">${draft ? "다 썼어요" : "고치기"}</button></div>
+${draft
+  ? `<input id="nh" maxlength="100" autocomplete="off" aria-label="제목" placeholder="제목" value="${esc(draft.title)}"><div class="ch tb">${TOOLS.map(([k, t]) => `<button type="button" data-tool="${k}">${t}</button>`).join("")}</div><textarea class="in" id="nb" aria-label="내용">${esc(draft.content)}</textarea>`
+  : `<h2 id="nh">${esc(f.t)}</h2><div class="read c${m.color ?? 0}">${f.rest.trim() ? markdown(f.rest, f.from) : '<p class="empty">제목만 있는 메모예요. 고치기를 눌러 이어서 적을 수 있어요.</p>'}</div>`}
+<h3>이어진 메모 ${near.length}</h3><div class="near">${near.map((o) => (draft && byHand(o) ? `<button type="button" class="ch1" data-cut="${esc(o.id)}" aria-label="${esc(titleOf(o))} 잇기 풀기">${esc(titleOf(o))} ✕</button>` : `<button type="button" class="ch1" data-go="${esc(o.id)}"${draft ? " disabled" : ""}>${esc(titleOf(o))}</button>`)).join("") || '<span class="hint">보드에서 이 메모를 꾹 눌러 다른 메모 위에 놓으면 이어져요.</span>'}</div>
+<div class="two2 bt"><button type="button" class="pb sub" data-do="del">버리기</button><button type="button" class="pb" data-do="find">할 일 찾기</button></div>`;
+    if (draft) {
+      $("nh").oninput = () => (draft.title = $("nh").value);
+      $("nb").oninput = () => (draft.content = $("nb").value);
+    }
+  }
+  function edit() {
+    const m = get(open);
+    draft = { title: titleOf(m) === "새 메모" && !m.title ? "" : titleOf(m), content: m.content, base: { title: titleOf(m), content: m.content, version: m.updated_at } };
+    drawOne();
+    $("nb").focus();
+  }
+  // Saves the draft. Resolves to false while something typed is still only on the screen.
+  async function finish(quiet = false) {
+    if (!draft) return true;
+    if (draft.busy) return draft.busy;
+    const mine = draft;
+    const m = get(open);
+    const { base } = mine;
+    const title = mine.title.trim();
+    const content = mine.content.trim();
+    const fields = {
+      ...(content !== base.content.trim() && { content }),
+      // A title that was only shown, not chosen, is kept as part of the text.
+      ...(title !== base.title && (title || m.title) && { title }),
+    };
+    if (!Object.keys(fields).length) return (draft = null), true;
+    if (!content && !(title && (m.title || fields.title))) return say("제목이나 내용을 적어 주세요. 지우려면 버리기를 눌러 주세요"), false;
+    if (!connected() && !demo()) return quiet || online(), false;
+    // Others point here by title only when no other memo has the same one.
+    const alone = memos.filter((o) => titleOf(o) === base.title).length === 1;
+    const relink = fields.title && alone && memos.some((o) => o !== m && o.content.includes(`[[${base.title}]]`));
+    mine.busy = (async () => {
+      let r = { ok: true };
+      if (connected()) {
+        r = await queue(() => call("/api/memos/" + m.id, "PATCH", { ...fields, ...(relink && { relink_from: base.title }), expected_updated_at: base.version }));
+      }
+      if (r.code === "VERSION_CONFLICT" || r.code === "MEMO_NOT_FOUND") {
+        await load();
+        const now = get(m.id);
+        // The answer to an earlier try may have been lost: then it is already there.
+        if (now && now.content === content && titleOf(now) === (title || titleOf(now))) return true;
+        const copy = await create({ title: title || base.title, content, near: now || m });
+        if (!copy.memo) return say("다른 곳에서 먼저 바뀌었고, 지금 적은 글은 아직 저장하지 못했어요"), false;
+        say("다른 곳에서 먼저 바뀌어서, 지금 적은 글은 새 메모로 붙였어요");
+        if (open === m.id) open = copy.memo.id;
+        return true;
+      }
+      if (!r.ok) {
+        if (!quiet) say(r.status === 413 ? LONG : "저장하지 못했어요. 적은 글은 그대로 있어요");
+        return false;
+      }
+      if (r.data) Object.assign(m, r.data.memo, { board_x: m.board_x, board_y: m.board_y });
+      else Object.assign(m, fields);
+      if (relink) {
+        if (!connected()) for (const o of memos) o.content = o.content.replaceAll(`[[${base.title}]]`, () => `[[${m.title}]]`);
+        else load();
+      }
+      onChange(memos);
+      return true;
+    })();
+    const ok = await mine.busy;
+    mine.busy = null;
+    if (!ok || draft !== mine) return ok;
+    // Anything typed while it was being saved starts the next draft.
+    if (mine.title.trim() !== title || mine.content.trim() !== content) {
+      const now = get(open);
+      mine.base = { title: titleOf(now), content: now.content, version: now.updated_at };
+      return false;
+    }
+    if (!quiet) draft = null;
+    else mine.base = { title: titleOf(get(open)), content: get(open).content, version: get(open).updated_at };
+    return true;
+  }
+  async function leave() {
+    if (await finish()) shut();
+  }
+  function toggle(line) {
+    const m = get(open);
+    if (!online()) return;
+    const old = m.content;
+    const next = tick(old, line);
+    if (next === old) return;
+    m.content = next;
+    patch(m, () => ({ content: m.content }), () => (m.content = old));
+    drawOne();
+  }
+  async function toss() {
+    const m = get(open);
+    if (!online()) return;
+    draft = null;
+    memos = memos.filter((o) => o !== m);
+    open = null;
+    onChange(memos);
+    render();
+    const bring = () => {
+      if (!get(m.id)) memos.unshift(m);
+      onChange(memos);
+      render();
+    };
+    say("메모를 버렸어요", async () => {
+      bring();
+      const back = await queue(() => call(`/api/memos/${m.id}/restore`, "POST"));
+      if (!back.ok) say("되돌리지 못했어요. 연결을 확인해 주세요"), load();
+    });
+    const r = await queue(() => call("/api/memos/" + m.id, "DELETE"));
+    if (!r.ok && r.code !== "MEMO_NOT_FOUND") bring(), say("버리지 못해서 다시 붙여 뒀어요");
+  }
+  const page = $("one");
+  page.addEventListener("click", async (e) => {
+    const b = e.target.closest("button, [data-link], [data-line]");
+    if (!b) return;
+    const { do: act, tool, go, cut, link, line } = b.dataset;
+    if (act === "back") return leave();
+    if (act === "mode") {
+      if (!draft) return edit();
+      if (await finish()) drawOne();
+    } else if (act === "del") return toss();
+    else if (act === "find") {
+      if (!(await finish())) return;
+      drawOne();
+      const m = get(open);
+      return search(m.title ? m.content || m.title : m.content, m.id, b);
+    } else if (tool) return mark(tool);
+    else if (go) return openMemo(go);
+    else if (cut) return unlink(get(open), get(cut)), drawOne();
+    else if (line !== undefined) return toggle(Number(line));
+    else if (link) {
+      const m = memos.find((o) => titleOf(o) === link && o.id !== open);
+      m ? openMemo(m.id) : say("그 제목의 메모가 없어요");
+    }
+  });
+  page.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-link], [data-line]")) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
+  function mark(tool) {
+    const t = $("nb");
+    const { value: v, selectionStart: a, selectionEnd: b } = t;
+    if (tool === "**") t.setRangeText(`**${v.slice(a, b) || "굵게"}**`, a, b, "end");
+    else {
+      const s = v.lastIndexOf("\n", a - 1) + 1;
+      t.setRangeText(tool, s, s, "end");
+      t.setSelectionRange(b + tool.length, b + tool.length);
+    }
+    draft.content = t.value;
+    t.focus();
+  }
+  // Two fingers coming together go back to the board.
+  let wide = 0;
+  page.addEventListener("touchmove", (e) => {
+    if (e.touches.length < 2) return;
+    e.preventDefault();
+    const [a, b] = e.touches;
+    const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    wide ||= d;
+    if (d > wide * 0.72) return;
+    wide = Infinity;
+    leave();
+  }, { passive: false });
+  for (const t of ["touchend", "touchcancel"]) page.addEventListener(t, (e) => !e.touches.length && (wide = 0));
+  // A phone can close the app without asking, so what is being written goes out first.
+  document.addEventListener("visibilitychange", () => document.hidden && draft && finish(true));
+
+  // ---- Finding things to do ----
+  const left = () => unsettled(found, nowFn());
+  async function loadFound() {
+    if (!connected()) return false;
+    const r = await call("/api/proactive/candidates", "GET");
+    if (!r.ok) return false;
+    found = r.data.candidates || [];
+    if (!open) render();
+    if ($("fs").open) drawFound();
+    return true;
+  }
+  let looking = false;
+  async function search(text, id, button) {
+    if (looking) return;
+    if (!connected()) return say("연결되면 할 일을 찾을 수 있어요");
+    looking = true;
+    const label = button.textContent;
+    button.textContent = "찾고 있어요";
+    const r = await call("/api/proactive/extract/memo", "POST", { source_access_approved: true, text, memo_id: id });
+    button.textContent = label;
+    looking = false;
+    if (!r.ok) return say(r.status === 413 ? LONG : r.data.message || "찾지 못했어요. 잠시 뒤에 다시 눌러 주세요");
+    const next = r.data.candidates;
+    if (!next.length) return say("약속이나 할 일을 찾지 못했어요");
+    found = [...next, ...found.filter((c) => !next.some((n) => n.id === c.id))];
+    // Only what this text held, not everything still waiting.
+    only = new Set(next.map((c) => c.id));
+    showFound();
+  }
+  $("find").onclick = () => {
+    const [title, text] = [$("mt").value.trim(), $("mb").value.trim()];
+    if (!text && !title) return $("mb").focus();
+    search(text || title, null, $("find"));
+  };
+  let only = null;
+  let picked = null;
+  const busy = new Set();
+  const listed = () => left().filter((c) => !only || only.has(c.id));
+  function showFound() {
+    $("fsm").textContent = "";
+    drawFound();
+    $("fs").showModal();
+  }
+  $("left").onclick = () => {
+    only = null;
+    showFound();
+  };
+  function state(c) {
+    if (c.review_status === "pending") return { text: `${isPlan(c) ? "약속" : "할 일"}, ${when(c)}${c.due_date_kst && !c.due_time_kst ? ", 시간 없음" : ""}`, put: "넣기" };
+    const reg = c.registration;
+    if (reg.state === "waiting") return { text: `넣기 전이에요, ${when(c)}`, put: "넣기", bad: true };
+    if (reg.state === "none") return { text: "넣지 못했어요", put: reg.can_retry && "다시 넣기", bad: true };
+    return { text: "들어갔는지 몰라요. 할 일과 캘린더를 봐 주세요", put: reg.can_retry && "없으면 넣기", bad: true };
+  }
+  function drawFound() {
+    const list = listed();
+    if (!list.length) {
+      if ($("fs").open) $("fs").close();
+      return;
+    }
+    $("fsh").textContent = `찾은 것 ${list.length}`;
+    $("fsl").innerHTML = list
+      .map((c) => {
+        const s = state(c);
+        const wait = busy.has(c.id) ? " disabled" : "";
+        return `<div class="fd ${isPlan(c) ? "plan" : "task"}" data-id="${esc(c.id)}"><button type="button" class="ft" data-a="edit"${c.review_status === "pending" ? wait : " disabled"}><b>${esc(c.title)}</b><small${s.bad ? ' class="bad"' : ""}>${esc(s.text)}</small></button>${s.put ? `<button type="button" class="pb" data-a="put"${wait}>${busy.has(c.id) ? "넣는 중" : s.put}</button>` : ""}<button type="button" class="tx" data-a="no"${wait}>${s.bad ? "닫기" : "빼기"}</button></div>`;
+      })
+      .join("");
+  }
+  const review = (id, body) => call(`/api/proactive/candidates/${encodeURIComponent(id)}/review`, "POST", body);
+  $("fsl").onclick = (e) => {
+    const a = e.target.closest("[data-a]")?.dataset.a;
+    const c = found.find((x) => x.id === e.target.closest(".fd")?.dataset.id);
+    if (!a || !c) return;
+    if (a === "edit") return openEdit(c);
+    if (a === "put") return put(c);
+    drop(c);
+  };
+  async function drop(c) {
+    if (c.review_status !== "pending") {
+      found = found.filter((x) => x !== c);
+      return finishFound();
+    }
+    busy.add(c.id);
+    drawFound();
+    const r = await review(c.id, { decision: "reject" });
+    busy.delete(c.id);
+    if (r.ok) found = found.filter((x) => x !== c);
+    else $("fsm").textContent = "빼지 못했어요. 다시 눌러 주세요";
+    finishFound();
+  }
+  function finishFound(text) {
+    const more = listed().length;
+    drawFound();
+    if (!open) render();
+    if (more) $("fsm").textContent = text || $("fsm").textContent;
+    else say(text || "다 정리했어요");
+  }
+  async function put(c) {
+    if (busy.has(c.id)) return;
+    busy.add(c.id);
+    $("fsm").textContent = "";
+    drawFound();
+    const plan = isPlan(c);
+    const r =
+      c.review_status === "pending"
+        ? await review(c.id, {
+            decision: "approve", register: true, title: c.title, due_date_kst: c.due_date_kst || "", due_time_kst: c.due_time_kst || "",
+            // An event without a time cannot go on the calendar, so it waits as a task.
+            candidate_type: plan ? "schedule_candidate" : "task_candidate",
+          })
+        : c.registration.state === "waiting"
+          ? await call(`/api/approvals/${encodeURIComponent(c.approved_approval_id)}/approve`, "POST")
+          : await review(c.id, { decision: "retry" });
+    busy.delete(c.id);
+    const done = () => {
+      found = found.filter((x) => x.id !== c.id);
+      finishFound(plan ? `${c.title}, 캘린더에 넣었어요` : c.due_date_kst && c.due_time_kst ? `${c.title}, ${when(c)}에 넣었어요` : `${c.title}, 시간 잡을 일에 넣었어요`);
+      onRegistered();
+    };
+    if (r.ok) return done();
+    // The list says what the server really knows. It never sends again by itself.
+    const sure = await loadFound();
+    const now = sure && found.find((x) => x.id === c.id);
+    if (now && !left().includes(now)) return done();
+    $("fsm").textContent = now?.review_status === "pending" ? "아직 넣지 못했어요. 다시 눌러 주세요" : "넣었는지 확인하지 못했어요. 목록의 표시를 봐 주세요";
+    drawFound();
+  }
+  let kind = "";
+  const drawKind = () => {
+    for (const b of $("fek").children) b.setAttribute("aria-pressed", String(b.dataset.k === kind));
+  };
+  function openEdit(c) {
+    picked = c;
+    $("fet").value = c.title;
+    $("fed").value = c.due_date_kst || "";
+    $("fes").value = c.due_time_kst || "";
+    $("fee").textContent = "";
+    kind = c.candidate_type;
+    drawKind();
+    $("fe").showModal();
+  }
+  $("fek").onclick = (e) => {
+    kind = e.target.closest("button")?.dataset.k || kind;
+    drawKind();
+  };
+  $("fef").onsubmit = (e) => {
+    e.preventDefault();
+    const [title, date, time] = [$("fet").value.trim(), $("fed").value, $("fes").value];
+    if (!title) return void ($("fee").textContent = "제목을 적어 주세요");
+    if (kind === "schedule_candidate" && !(date && time)) return void ($("fee").textContent = "약속은 날짜와 시간을 모두 정해 주세요");
+    if (time && !date) return void ($("fee").textContent = "시간을 정하려면 날짜도 골라 주세요");
+    Object.assign(picked, { title, due_date_kst: date || null, due_time_kst: time || null, candidate_type: kind });
+    $("fe").close();
+    put(picked);
+  };
+  root.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
+  $("mnote").lastChild.onclick = load;
+
+  render();
+  return {
+    load,
+    // Only for the made-up data before the first connection.
+    add(memo) {
+      memos.unshift(memo);
+      settle();
+      onChange(memos);
+      render();
+    },
+    async show() {
+      render();
+      const [ok] = await Promise.all([load(), loadFound()]);
+      return ok;
+    },
+    compose() {
+      if (open && !draft) shut();
+      if (!open) $("mt").focus();
+    },
+  };
+}
