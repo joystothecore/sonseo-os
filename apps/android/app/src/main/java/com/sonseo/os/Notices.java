@@ -52,7 +52,7 @@ final class Notices {
     }
 
     static Notification build(Context c, Alarm a, boolean ringing) {
-        return builder(c, a, a.id() == Phone.BELL ? TIMER : a.level(), ringing).build();
+        return builder(c, a, a.id() == Phone.BELL && a.level().equals(Alarm.SOUND) ? TIMER : a.level(), ringing).build();
     }
 
     /** What stays in the list, without popping up, after a song nobody answered. */

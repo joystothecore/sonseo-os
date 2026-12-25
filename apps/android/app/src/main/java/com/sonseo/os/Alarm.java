@@ -34,8 +34,8 @@ record Alarm(int id, String level, List<String> tasks, String head, String body,
         return new Alarm(id, NONE, tasks, "", "", "", "", at, due, false);
     }
 
-    static Alarm notice(int id, String head, String body, long at) {
-        return new Alarm(id, SOUND, List.of(), head, body, head, "", at, at, false);
+    static Alarm notice(int id, String level, String head, String body, long at) {
+        return new Alarm(id, level, List.of(), head, body, head, "", at, at, false);
     }
 
     Alarm later(long when, boolean repeated) {

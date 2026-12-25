@@ -12,7 +12,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
-/** Reads the tasks with the app's own login while the app is closed. */
+/** Reads the tasks and the energy mode with the app's own login while the app is closed. */
 final class Sync {
     static final String HOST = "sonseo-os-web.pages.dev";
     private static final int WAIT_MS = 12_000;
@@ -32,7 +32,9 @@ final class Sync {
             try {
                 JSONObject tasks = login == null ? null : get("/api/tasks", login);
                 JSONObject now = tasks == null ? null : get("/api/now", login);
-                Phone.fetched(c, tasks, now, asked);
+                JSONObject day = now == null ? null
+                        : get("/api/daily/today?date=" + Phone.today(now, asked), login);
+                Phone.fetched(c, tasks, now, day, asked);
             } finally {
                 done.run();
             }

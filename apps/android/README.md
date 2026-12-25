@@ -9,7 +9,7 @@
 | 파일 | 하는 일 |
 |---|---|
 | `Phone` | 할 일, 설정, 남은 알람을 저장하고 다음 알람 하나를 맞춘다 |
-| `Sync` | 앱이 닫혀 있을 때 로그인 쿠키로 할 일과 타이머를 읽는다 |
+| `Sync` | 앱이 닫혀 있을 때 로그인 쿠키로 할 일과 타이머, 에너지 모드를 읽는다 |
 | `AlarmReceiver`, `RingService`, `RingActivity` | 울리기, 노래, 전체 화면 |
 | `Notices` | 단계별 알림 |
 | `MainActivity` | 웹 화면과 `SonseoPhone` 연결. 화면 쪽은 `apps/web/public/phone-alarm.js` |

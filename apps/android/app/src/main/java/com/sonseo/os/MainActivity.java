@@ -272,7 +272,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void test() {
             Notices.manager(MainActivity.this).notify(Phone.TEST, Notices.build(MainActivity.this,
-                    Alarm.notice(Phone.TEST, "알림 확인", "이렇게 알려 줄게요", Phone.now()), false));
+                    Alarm.notice(Phone.TEST, Alarm.SOUND, "알림 확인", "이렇게 알려 줄게요", Phone.now()), false));
         }
 
         @JavascriptInterface

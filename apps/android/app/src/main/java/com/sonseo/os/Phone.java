@@ -11,6 +11,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -131,8 +132,10 @@ final class Phone {
     }
 
     /** What the server says. Dropped when the app itself changed something meanwhile. */
-    static synchronized void fetched(Context c, JSONObject tasks, JSONObject now, long asked) {
+    static synchronized void fetched(Context c, JSONObject tasks, JSONObject now, JSONObject day, long asked) {
         SharedPreferences.Editor edit = store(c).edit().putLong("synced", asked);
+        // The page never sends the energy mode, so the server's answer always counts.
+        if (day != null) edit.putLong("restUntil", restUntil(day, dayStart(now)));
         if (store(c).getLong("pushed", 0) < asked - 30_000) {
             JSONArray rows = tasks == null || tasks.optBoolean("degraded") ? null : tasks.optJSONArray("tasks");
             if (rows != null) edit.putString("tasks", rows.toString());
@@ -141,6 +144,34 @@ final class Phone {
         }
         edit.commit();
         update(c);
+    }
+
+    /** The date the owner's day belongs to; it can begin later than midnight. */
+    static String today(JSONObject now, long at) {
+        return Instant.ofEpochMilli(at - dayStart(now)).atZone(ZONE).toLocalDate().toString();
+    }
+
+    private static long dayStart(JSONObject now) {
+        JSONObject state = now == null ? null : now.optJSONObject("state");
+        return state == null ? 0 : state.optInt("day_start") * MINUTE;
+    }
+
+    /** When the day of rest ends, or 0 on any other day. The server calls it "recovery". */
+    private static long restUntil(JSONObject day, long dayStart) {
+        JSONObject cycle = day.optJSONObject("cycle");
+        if (cycle == null || !cycle.optString("energy_mode").equals("recovery")) return 0;
+        try {
+            return LocalDate.parse(day.optString("kst_date")).plusDays(1).atStartOfDay(ZONE)
+                    .toInstant().toEpochMilli() + dayStart;
+        } catch (DateTimeParseException e) {
+            return 0;
+        }
+    }
+
+    /** On a day of rest nothing makes a sound; what would have rung only pops up. */
+    private static String quiet(Context c, String level, long at) {
+        boolean loud = level.equals(Alarm.SONG) || level.equals(Alarm.SOUND);
+        return loud && at < store(c).getLong("restUntil", 0) ? Alarm.POPUP : level;
     }
 
     private static JSONObject timer(JSONObject state) {
@@ -211,7 +242,7 @@ final class Phone {
         long minutes = Math.round((a.due() - now) / (double) MINUTE);
         String many = hour(a.due()) + " 할 일 " + n + "개";
         String rank = first.rank() == 0 ? "순위 없음" : first.rank() + "순위";
-        return new Alarm(a.id(), level(levels, first), left.stream().map(Task::id).toList(),
+        return new Alarm(a.id(), quiet(c, level(levels, first), now), left.stream().map(Task::id).toList(),
                 n > 1 ? many : first.title(),
                 n > 1 ? "먼저 하나만 해요. " + first.title()
                         : minutes > 0 ? minutes + "분 뒤 " + hour(a.due()) + "에 시작해요"
@@ -225,6 +256,10 @@ final class Phone {
         return levels.optString(String.valueOf(t.rank()));
     }
 
+    private static Alarm bell(Context c, String head, String body, long at) {
+        return Alarm.notice(BELL, quiet(c, Alarm.SOUND, at), head, body, at);
+    }
+
     /** The end of the timer that is counting down, whichever it is. */
     private static Alarm bell(Context c, long now) {
         JSONObject timer = object(c, "timer");
@@ -236,16 +271,16 @@ final class Phone {
                 JSONObject o = rows.optJSONObject(i);
                 if (o != null && o.optString("id").equals(run.optString("id"))) title = o.optString("title");
             }
-            return Alarm.notice(BELL, title, run.optBoolean("five")
+            return bell(c, title, run.optBoolean("five")
                     ? "5분 해냈어요. 여기서 그만해도 돼요." : "시간이 끝났어요. 다 했는지 알려 주세요.", run.optLong("end"));
         }
         JSONObject rest = timer.optJSONObject("aft");
         if (rest != null && rest.optLong("end") > now) {
-            return Alarm.notice(BELL, "다 쉬었어요", "쉬는 시간이 끝났어요.", rest.optLong("end"));
+            return bell(c, "다 쉬었어요", "쉬는 시간이 끝났어요.", rest.optLong("end"));
         }
         JSONObject play = timer.optJSONObject("play");
         if (play != null && play.optLong("end") > now) {
-            return Alarm.notice(BELL, play.optString("t"), "노는 시간이 끝났어요.", play.optLong("end"));
+            return bell(c, play.optString("t"), "노는 시간이 끝났어요.", play.optLong("end"));
         }
         return null;
     }

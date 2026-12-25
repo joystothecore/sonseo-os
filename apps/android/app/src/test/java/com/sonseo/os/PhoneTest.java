@@ -158,12 +158,12 @@ public class PhoneTest {
     public void theServerOnlyReplacesWhatIsOlder() throws Exception {
         push(task("a", "16:00", 2));
         JSONObject server = new JSONObject().put("tasks", new JSONArray().put(task("a", "15:40", 2)));
-        Phone.fetched(c, server, null, at("15:00") + 1000);
+        Phone.fetched(c, server, null, null, at("15:00") + 1000);
         assertEquals(at("16:00"), next());
-        Phone.fetched(c, server, null, at("15:01"));
+        Phone.fetched(c, server, null, null, at("15:01"));
         assertEquals(at("15:40"), next());
-        Phone.fetched(c, null, null, at("15:02"));
-        Phone.fetched(c, new JSONObject("{\"degraded\":true,\"tasks\":[]}"), null, at("15:03"));
+        Phone.fetched(c, null, null, null, at("15:02"));
+        Phone.fetched(c, new JSONObject("{\"degraded\":true,\"tasks\":[]}"), null, null, at("15:03"));
         assertEquals(at("15:40"), next());
     }
 
@@ -225,5 +225,59 @@ public class PhoneTest {
         assertTrue(MainActivity.visible);
         activity.pause();
         assertFalse(MainActivity.visible);
+    }
+
+    private void energy(String mode, String date, int dayStart, String asked) throws Exception {
+        JSONObject now = new JSONObject().put("state", new JSONObject().put("day_start", dayStart)
+                .put("timer", new JSONObject()));
+        JSONObject day = new JSONObject().put("kst_date", date)
+                .put("cycle", mode == null ? JSONObject.NULL : new JSONObject().put("energy_mode", mode));
+        Phone.fetched(c, null, now, day, at(asked));
+    }
+
+    @Test
+    public void onADayOfRestEverythingOnlyPopsUp() throws Exception {
+        push(task("a", "16:00", 1), task("b", "17:00", 2), task("d", "18:00", 1), task("e", "19:00", 0));
+        energy("recovery", "2027-03-10", 0, "15:00");
+        ringAt("16:00");
+        assertNull(shadowOf(c).getNextStartedService());
+        assertEquals("popup", notice("16:00").getChannelId());
+        assertNull(notice("16:00").fullScreenIntent);
+        ringAt("17:00");
+        assertEquals("popup", notice("17:00").getChannelId());
+        // No answer changes nothing; back to normal, the song plays again.
+        Phone.fetched(c, null, null, null, at("17:10"));
+        assertEquals(at("18:00"), next());
+        energy("normal", "2027-03-10", 0, "17:20");
+        ringAt("18:00");
+        assertEquals("song", Alarm.from(shadowOf(c).getNextStartedService()).level());
+        assertEquals(0, next());
+    }
+
+    @Test
+    public void theDayOfRestEndsWithTheOwnersDay() throws Exception {
+        setClock(at("02:00"));
+        push(task("a", "03:00", 1), task("b", "07:00", 1));
+        JSONObject now = new JSONObject().put("state", new JSONObject().put("day_start", 360));
+        assertEquals("2027-03-09", Phone.today(now, at("02:00")));
+        assertEquals("2027-03-10", Phone.today(now, at("06:00")));
+        assertEquals("2027-03-10", Phone.today(null, at("02:00")));
+        energy("recovery", "2027-03-09", 360, "02:00");
+        ringAt("03:00");
+        assertEquals("popup", notice("03:00").getChannelId());
+        ringAt("07:00");
+        assertEquals("song", Alarm.from(shadowOf(c).getNextStartedService()).level());
+    }
+
+    @Test
+    public void aTimerEndsSilentlyOnADayOfRest() throws Exception {
+        long end = at("16:20");
+        Phone.push(c, view(new JSONObject().put("play", new JSONObject().put("t", "놀기").put("end", end))).toString());
+        JSONObject day = new JSONObject().put("kst_date", "2027-03-10")
+                .put("cycle", new JSONObject().put("energy_mode", "recovery"));
+        Phone.fetched(c, null, null, day, at("15:00"));
+        ringAt("16:20");
+        assertEquals("popup", shadowOf(c.getSystemService(NotificationManager.class))
+                .getNotification(Phone.BELL).getChannelId());
     }
 }
