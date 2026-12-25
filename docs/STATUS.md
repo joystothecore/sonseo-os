@@ -1,5 +1,9 @@
 # 개발 상태
 
+## 산맥에서 이번 달 산이 바로 자라기
+
+`feat/range-now`. 메모 보드(화면 v52) 위에 만들었다. 화면 v53. 웹만 바뀌었다. 규칙은 `docs/DECISIONS.md`에 있다.
+
 ## 보라 화면 4단계 (메모 보드)
 
 `feat/memo-board`. `fix/phone-notes` 위에 만들었다. 화면 v52. **D1 `0013_memo_board.sql`, Worker, 웹 순서로 배포한다.** 0013은 열만 더하므로 예전 Worker도 그대로 돈다. 새 Worker를 0013보다 먼저 올리면 메모를 읽지 못한다. 규칙은 `docs/DECISIONS.md`에 있다.

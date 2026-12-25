@@ -9,7 +9,7 @@ import { mountMemos } from "./memo-board.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "52";
+const SCREEN_VERSION = "53";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {

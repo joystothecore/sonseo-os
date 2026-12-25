@@ -103,11 +103,19 @@ test("5. hillData for 28/30/31-day months and rangeData/range() for Jan/Jun/Dec"
   assert.equal(rDec.hasMonth(6), true);
   assert.equal(rDec.hasMonth(12), false); // current month is drawn dashed, not counted as past mountain
   assert.equal(rDec.mountainCount, 2);
+  assert.equal(rDec.grown, 2 / 31); // Dec 1 and today
+  assert.equal(rangeData("2026-12-23", new Map(), { done: 0, left: 3 }).grown, 0);
 
   // Verify range() renders without throwing and differentiates empty vs filled months
   const filledGrid = range(120, rDec.hasMonth, rDec.currentMonth);
   const emptyGrid = range(120, () => false, 12);
   assert.ok(filledGrid.d.some((px, i) => px !== emptyGrid.d[i]));
+
+  // This month's mountain shows at the first tree and only gets bigger
+  const changed = [1 / 31, 0.5, 1].map((grown) =>
+    range(120, () => false, 12, grown).d.filter((px, i) => px !== emptyGrid.d[i]).length);
+  assert.ok(changed[0] > 0);
+  assert.ok(changed[0] < changed[1] && changed[1] < changed[2]);
 });
 
 test("6. cat video rotation, embed URL safety, and postMessage origin/source validation", () => {
