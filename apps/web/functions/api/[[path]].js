@@ -5,13 +5,13 @@
  * directly to the `sonseo-os-worker` Cloudflare Service Binding (`env.SONSEO_API`).
  *
  * Security boundaries:
- * - Only forwards allowlisted methods (GET, POST, PATCH, OPTIONS).
+ * - Only forwards allowlisted methods (GET, POST, PATCH, DELETE, OPTIONS).
  * - Only forwards allowlisted headers (content-type, cf-access-jwt-assertion,
  *   cf-access-authenticated-user-email, idempotency-key, origin).
  * - Worker STILL independently verifies RS256 JWT (iss, aud, exp, owner email).
  */
 
-const ALLOWED_METHODS = new Set(["GET", "POST", "PATCH", "OPTIONS"]);
+const ALLOWED_METHODS = new Set(["GET", "POST", "PATCH", "DELETE", "OPTIONS"]);
 const FORWARDED_HEADERS = [
   "content-type",
   "cf-access-jwt-assertion",

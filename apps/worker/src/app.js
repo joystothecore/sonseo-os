@@ -15,6 +15,7 @@ import { handleTimer } from "./handlers/timer.js";
 import { handleSchedule, handleScheduleMove } from "./handlers/schedule.js";
 import { handleApprovals, handleApprovalAction } from "./handlers/approvals.js";
 import { handleMemos, handleMemoEdit, handleMemoPlaces } from "./handlers/memos.js";
+import { handleMemoFile, handleMemoPreview, handleMemoUpload } from "./handlers/memo-files.js";
 import { handleNowGet, handleNowSeen, handleNowStatePatch, handleNowEventsPost, handleNowEventUndo } from "./handlers/now.js";
 import { handleMemorySearch, handleMemoryList, handleMemoryViews } from "./handlers/memory-read.js";
 import {
@@ -388,6 +389,20 @@ export function createWorkerApp(deps = {}) {
 
       if (pathname === "/memos/places" || pathname === "/api/memos/places") {
         return await handleMemoPlaces({ method, request, requestId, ownerId, store });
+      }
+
+      // 9b. What a memo holds besides text: files in the owner's Drive, and what a link shows
+      if (pathname === "/memos/files" || pathname === "/api/memos/files") {
+        return await handleMemoUpload({ method, request, url, requestId, drive: runtime.drive });
+      }
+
+      if (pathname === "/memos/preview" || pathname === "/api/memos/preview") {
+        return await handleMemoPreview({ method, url, requestId, fetchFn, emergencyKillSwitch });
+      }
+
+      const memoFile = pathname.match(/^\/(?:api\/)?memos\/files\/([A-Za-z0-9_-]{10,120})$/);
+      if (memoFile) {
+        return await handleMemoFile({ method, url, requestId, drive: runtime.drive, fileId: memoFile[1] });
       }
 
       const memoEdit = pathname.match(/^\/(?:api\/)?memos\/(memo_[A-Za-z0-9_-]{3,80})(\/restore)?$/);

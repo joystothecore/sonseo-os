@@ -30,6 +30,7 @@ const STATIC_TYPES = new Map([
   ["/calendar-board.js", "javascript"],
   ["/calendar.css", "text/css"],
   ["/memo-model.js", "javascript"],
+  ["/memo-media.js", "javascript"],
   ["/memo-board.js", "javascript"],
   ["/memo.css", "text/css"],
   ["/pixel-ui.js", "javascript"],

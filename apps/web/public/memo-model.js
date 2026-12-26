@@ -1,4 +1,5 @@
 // What the memo board draws: titles, markdown, links between memos and where they sit.
+import { bare, holdsPicture, show, split } from "./memo-media.js";
 import { esc } from "./now-model.js";
 
 export const SIZE = 142;
@@ -46,7 +47,7 @@ export function tagsLike(memos, word) {
     .sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0], "ko"))
     .map(([, t]) => t.name);
 }
-const plain = (line) => line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+\[[ xX]\]\s*|[-*>]\s+|\d+\.\s+)/, "").replace(/\*\*|`/g, "").replace(LINK, "$1").trim();
+const plain = (line) => bare(line).replace(/^\s*(?:#{1,6}\s+|[-*]\s+\[[ xX]\]\s*|[-*>]\s+|\d+\.\s+)/, "").replace(/\*\*|`/g, "").replace(LINK, "$1").trim();
 const cleanTitle = (t) => t.replace(/[\s[\]]+/g, " ").trim();
 
 // A memo without a title of its own shows its first line, or the event it was written on.
@@ -58,14 +59,16 @@ export function face(m) {
   if (event) return { t: event[1], rest: content.slice(event[0].length), from: 0 };
   const lines = content.split("\n");
   const some = lines.findIndex((l) => plain(l));
-  if (some < 0) return { t: "새 메모", rest: content, from: 0 };
+  if (some < 0) return { t: holdsPicture(content) ? "사진" : "새 메모", rest: content, from: 0 };
   // A line of tags is a title only when there is nothing else.
-  const said = lines.findIndex((l) => plain(l.replace(TAGS, "")));
+  // So is one that only holds a link or a file.
+  const said = lines.findIndex((l) => plain(split(l).words.replace(TAGS, "")));
   const at = said < 0 ? some : said;
-  const first = cleanTitle(plain(lines[at]));
+  const own = split(lines[at]);
+  const first = cleanTitle(plain(own.words) || own.items.find((i) => i.kind !== "pic")?.name || "");
   if (first.length > TITLE_CUT) return { t: first.slice(0, TITLE_CUT).trim() + "…", rest: content, from: 0 };
-  // A box in the first line stays, so it can still be ticked.
-  const box = /^\s*[-*]\s+\[[ xX]\]/.test(lines[at]);
+  // A box in the first line stays, so it can still be ticked, and so does a line that shows something.
+  const box = /^\s*[-*]\s+\[[ xX]\]/.test(lines[at]) || own.items.length > 0;
   let from = box || at !== some ? 0 : at + 1;
   // Empty lines right below the title would only leave a gap.
   if (from) while (from < lines.length - 1 && !lines[from].trim()) from++;
@@ -103,7 +106,7 @@ export function seek(memos, query) {
   // "#여행" looks for the tag only.
   const tagged = (m, w) => [...tagsOf(m)].some((t) => t.startsWith(w.slice(1)));
   const holds = (m) => {
-    const t = flat(`${titleOf(m)}\n${m.content || ""}`);
+    const t = flat(`${titleOf(m)}\n${bare(m.content || "")}`);
     return words.every((w) => (/^#./.test(w) ? tagged(m, w) : t.includes(w)));
   };
   return memos
@@ -178,22 +181,29 @@ const RULES = [
   [/^\s*(\d+)\.\s+(.*)/, (m) => `<p class="mli"><em>${m[1]}</em><span>${inline(m[2])}</span></p>`],
   [/^>\s?(.*)/, (m) => `<blockquote>${inline(m[1])}</blockquote>`],
 ];
-// `from` is the line of the memo that `text` starts on, so a box knows its own line.
-export function markdown(text, from = 0) {
+const row = (line, n) => {
+  if (!line.trim()) return "<br>";
+  for (const [re, html] of RULES) {
+    const m = line.match(re);
+    if (m) return html(m, n);
+  }
+  return `<p>${inline(line)}</p>`;
+};
+// `from` is the line of the memo that `text` starts on, so a box knows its own line. Each line
+// becomes one element, with its pictures and links below its words. Without `fileUrl` those are left out.
+export function markdown(text, from = 0, fileUrl) {
   return text
     .split("\n")
     .map((line, i) => {
-      if (!line.trim()) return "<br>";
-      for (const [re, html] of RULES) {
-        const m = line.match(re);
-        if (m) return html(m, i + from);
-      }
-      return `<p>${inline(line)}</p>`;
+      const { words, items } = split(line);
+      if (!items.length) return row(line, i + from);
+      const said = words.trim() ? row(words, i + from) : "";
+      return fileUrl ? `<div class="mrow">${said}${items.map((x) => show(x, fileUrl)).join("")}</div>` : said;
     })
     .join("");
 }
 // On a card, lines that only point to another memo are left out: the board draws those.
-export const card = (text) => markdown(text.split("\n").filter((l) => l.trim() && !/^\s*(\[\[[^[\]]+\]\]\s*)+$/.test(l)).slice(0, 8).join("\n"));
+export const card = (text) => markdown(text.split("\n").filter((l) => split(l).words.trim() && !/^\s*(\[\[[^[\]]+\]\]\s*)+$/.test(l)).slice(0, 8).join("\n"));
 
 export function tick(content, line) {
   const lines = content.split("\n");

@@ -1,5 +1,6 @@
 // The memo tab: writing, the board of sticky notes, one memo, and finding things to do in it.
 import { esc } from "./now-model.js";
+import { bare, cover, fill, frame, insert, long, send, short, site, split, thumb, token, without } from "./memo-media.js";
 import {
   COLORS, SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, parts, seek, tagAt, tagsLike, tick, titleOf, unsettled, when, whole,
 } from "./memo-model.js";
@@ -12,7 +13,7 @@ const HOLD = 280;
 const PAPER = ["노랑", "보라", "분홍", "초록"];
 const TOOLS = [["# ", "제목"], ["- ", "목록"], ["- [ ] ", "체크"], ["**", "굵게"], ["> ", "인용"], ["#", "태그"], ["[[", "링크"]];
 
-export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onChange = () => {}, onRegistered = () => {} }) {
+export function mountMemos(host, { api, base = () => "", auth = () => ({}), connected, demo, nowFn = Date.now, onChange = () => {}, onRegistered = () => {} }) {
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<link rel="stylesheet" href="/now.css"><link rel="stylesheet" href="/memo.css">
 <main id="memo"><section id="desk">
@@ -31,6 +32,11 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
 <div id="cmsg" role="status" hidden><span></span><button type="button"></button></div>
 <dialog id="fs" class="sheet" aria-labelledby="fsh"><div class="hd"><h2 id="fsh"></h2><button type="button" data-close aria-label="닫기">✕</button></div><div id="fsl"></div><p class="hint" id="fsm" role="status"></p><p class="hint">누르면 날짜와 시간을 고칠 수 있어요. 글은 외부 AI로 보내지 않아요.</p></dialog>
 <dialog id="lk" class="sheet" aria-labelledby="lkh"><div class="hd"><h2 id="lkh">어느 메모로 이을까요?</h2><button type="button" data-close aria-label="닫기">✕</button></div><input id="lq" class="in" type="search" maxlength="100" autocomplete="off" placeholder="검색" aria-label="메모 검색"><div id="ll"></div></dialog>
+<dialog id="mp" class="sheet" aria-labelledby="mph"><div class="hd"><h2 id="mph">무엇을 넣을까요?</h2><button type="button" data-close aria-label="닫기">✕</button></div>
+<label class="mpk">사진<small>새로 찍거나 갤러리에서 골라요</small><input type="file" id="mpi" accept="image/*" multiple></label>
+<label class="mpk">파일<small id="mpw"></small><input type="file" id="mpf"></label>
+<form id="mpu" class="mpk" novalidate><label for="mpa">유튜브, SNS 주소<small>메모 글에 바로 붙여도 똑같이 보여요</small></label><input id="mpa" class="in" type="url" inputmode="url" maxlength="1000" autocomplete="off" placeholder="https://"><p class="hint" id="mpe" role="status"></p><button type="submit" class="pb">주소 넣기</button></form></dialog>
+<dialog id="mv" class="sheet" aria-labelledby="mvh"><div class="hd"><h2 id="mvh"></h2><button type="button" data-close aria-label="닫기">✕</button></div><div id="mvi"></div><a class="mpk" id="mvs" download>내려받기</a><a class="mpk" id="mvd" target="_blank" rel="noopener noreferrer">구글 드라이브에서 열기</a><button type="button" class="mpk" id="mvx">메모에서 빼기<small>구글 드라이브의 파일은 남아요</small></button></dialog>
 <dialog id="fe" class="sheet" aria-labelledby="feh"><div class="hd"><h2 id="feh">고치기</h2><button type="button" data-close aria-label="닫기">✕</button></div><form id="fef">
 <input id="fet" class="in" maxlength="160" autocomplete="off" aria-label="제목">
 <div class="ch two2" id="fek"><button type="button" data-k="schedule_candidate">약속</button><button type="button" data-k="task_candidate">할 일</button></div>
@@ -38,6 +44,7 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
 <p class="hint" id="fee" role="status"></p><button class="go" type="submit">이대로 넣기</button></form></dialog>`;
   const $ = (id) => root.getElementById(id);
 
+  const page = $("one");
   let memos = [];
   let loaded = false;
   let open = null; // The memo on screen, and the draft while it is being edited.
@@ -51,6 +58,7 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
   let pinching = false; // While two fingers are down the layout must not change under them.
 
   const get = (id) => memos.find((m) => m.id === id);
+  const fileUrl = (f, how) => `${base()}/api/memos/files/${f.id}?name=${encodeURIComponent(f.name)}${how ? `&${how}=1` : ""}`;
 
   let msgTimer;
   function say(text, action) {
@@ -142,10 +150,14 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
 
   // ---- The board ----
   let lines = []; // Worked out once for each drawing, so they hold still while a memo is carried.
+  const pinPicture = (m) => {
+    const c = cover(m.content || "");
+    return c ? `<img src="${esc(c.kind === "yt" ? thumb(c.id) : fileUrl(c, "small"))}" alt="" loading="lazy" decoding="async" draggable="false" referrerpolicy="no-referrer">` : "";
+  };
   const pin = (m) => {
     const f = face(m);
     const n = lines.filter((e) => e.includes(m)).length;
-    return `<div class="pi c${m.color ?? 0}" role="button" tabindex="0" data-id="${esc(m.id)}" aria-label="${esc(f.t)}" style="left:${m.board_x}px;top:${m.board_y}px;--d:${18 + Math.min(5, n) * 7}px"><div class="pt"><h4>${esc(f.t)}</h4><div class="bd" inert>${card(f.rest)}</div></div><div class="nd" aria-hidden="true"><i></i><span>${esc(f.t)}</span></div></div>`;
+    return `<div class="pi c${m.color ?? 0}" role="button" tabindex="0" data-id="${esc(m.id)}" aria-label="${esc(f.t)}" style="left:${m.board_x}px;top:${m.board_y}px;--d:${18 + Math.min(5, n) * 7}px"><div class="pt">${pinPicture(m)}<h4>${esc(f.t)}</h4><div class="bd" inert>${card(f.rest)}</div></div><div class="nd" aria-hidden="true"><i></i><span>${esc(f.t)}</span></div></div>`;
   };
   const el = (id) => $("wld").querySelector(`[data-id="${id}"]`);
   let drag = null;
@@ -155,7 +167,8 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     stale = false;
     $("desk").hidden = !!open;
     $("one").hidden = !open;
-    if (open) return draft ? undefined : drawOne();
+    // What is being written or played stays as it is.
+    if (open) return draft || page.querySelector("iframe") ? undefined : drawOne();
     $("desk").classList.toggle("seek", seeking);
     $("sk").hidden = $("sr").hidden = !seeking;
     if (seeking) drawHits();
@@ -553,11 +566,14 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
   function openMemo(id) {
     open = id;
     draft = null;
+    page.textContent = "";
     render();
   }
   function shut() {
     const m = get(open);
     open = null;
+    // Also stops a video.
+    page.textContent = "";
     draft = null;
     if (m && view && (view.z > 1.6 || view.z < MAP)) {
       $("desk").hidden = false;
@@ -577,12 +593,14 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     const byHand = (o) => m.links?.includes(o.id) || o.links?.includes(m.id);
     const chip = (o, cut) => `<span class="ch1"><button type="button" data-go="${esc(o.id)}">${esc(titleOf(o))}</button>${cut ? `<button type="button" data-cut="${esc(o.id)}" aria-label="${esc(titleOf(o))} 잇기 풀기">✕</button>` : ""}</span>`;
     const writing = !!draft?.open;
+    const up = ups.filter((u) => u.memo === open);
+    const words = writing && short(draft.body);
     $("memo").classList.remove("full");
     $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${seeking ? "〈 검색으로" : "〈 보드로"}</button><div id="nc" role="group" aria-label="메모 배경색">${PAPER.map((name, i) => `<button type="button" class="c${i}" data-paint="${i}" aria-label="${name}" aria-pressed="${i === (m.color ?? 0)}"><i></i></button>`).join("")}</div><button type="button" class="tx" data-do="find">글에서 할 일 찾기</button></div>
 <textarea id="nh" rows="1" maxlength="100" autocomplete="off" enterkeyhint="next" aria-label="제목" placeholder="제목">${esc(draft ? draft.title : parts(m).title)}</textarea>
 ${writing
-  ? `<textarea id="nb" class="paper c${m.color ?? 0}" aria-label="내용" placeholder="여기에 적어 주세요">\n${esc(draft.body)}</textarea><div class="ch tb">${TOOLS.map(([k, t]) => `<button type="button" data-tool="${k}">${t}</button>`).join("")}</div>`
-  : `<div class="paper read c${m.color ?? 0}" id="nr" tabindex="0" aria-label="내용, 누르면 고칠 수 있어요">${f.rest.trim() ? markdown(f.rest, f.from) : '<p class="empty">여기를 눌러 적어 보세요</p>'}</div>
+  ? `<textarea id="nb" class="paper c${m.color ?? 0}" aria-label="내용" placeholder="여기에 적어 주세요">\n${esc(words.shown)}</textarea><div class="ch tb"><button type="button" class="hot" data-do="put">넣기</button>${TOOLS.map(([k, t]) => `<button type="button" data-tool="${k}">${t}</button>`).join("")}</div>`
+  : `<div class="paper read c${m.color ?? 0}" id="nr" tabindex="0" aria-label="내용, 누르면 고칠 수 있어요">${f.rest.trim() ? markdown(f.rest, f.from, fileUrl) : up.length ? "" : '<p class="empty">여기를 눌러 적어 보세요</p>'}${up.map((u) => `<div class="mup"><b>${esc(u.name)}</b><small>구글 드라이브에 올리는 중</small><span><i style="width:${u.done}%" data-up="${u.key}"></i></span></div>`).join("")}</div>
 <h3>이어진 메모 ${near.length}</h3><div class="near">${near.map((o) => chip(o, byHand(o))).join("") || '<span class="hint">보드에서 이 메모를 꾹 눌러 다른 메모 위에 놓거나, 글에 링크를 넣으면 이어져요.</span>'}</div>
 ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.map((o) => chip(o)).join("")}</div>` : ""}`}
 <div class="two2 bt"><button type="button" class="pb sub" data-do="del">버리기</button><button type="button" class="pb" data-do="save">저장하기</button></div>`;
@@ -594,11 +612,26 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       e.preventDefault();
       write();
     };
-    if (!writing) return;
+    if (!writing) return peek();
+    draft.names = words.names;
     suggestTags($("nb"));
-    $("nb").addEventListener("input", () => (draft.body = $("nb").value));
+    $("nb").addEventListener("input", keep);
     // The tools act on the caret, so a press on them must not take it away.
     page.querySelector(".tb").onmousedown = (e) => e.preventDefault();
+  }
+  const keep = () => (draft.body = long($("nb").value, draft.names));
+  // What videos and posts are called. It is asked once, and the memo is there without waiting for it.
+  const known = new Map();
+  function peek() {
+    if (!connected()) return;
+    for (const c of page.querySelectorAll("[data-pv]")) {
+      const key = c.dataset.pv;
+      if (!known.has(key)) {
+        const at = key.indexOf(":");
+        known.set(key, call(`/api/memos/preview?kind=${key.slice(0, at)}&id=${encodeURIComponent(key.slice(at + 1))}`, "GET"));
+      }
+      known.get(key).then((r) => (r.ok ? fill(c, r.data) : r.status === 404 || known.delete(key)));
+    }
   }
   // What is being written, from the first change on.
   function begin() {
@@ -744,8 +777,8 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const r = await queue(() => call("/api/memos/" + m.id, "DELETE"));
     if (!r.ok && r.code !== "MEMO_NOT_FOUND") bring(), say("버리지 못해서 다시 붙여 뒀어요");
   }
-  const page = $("one");
   page.addEventListener("click", async (e) => {
+    if (e.target.closest("a[href]")) return;
     const b = e.target.closest("button, [data-link], [data-tag], [data-line]");
     if (!b) {
       // A tap on the text, but not the end of selecting some of it.
@@ -754,18 +787,22 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       const row = [...paper.children].findIndex((x) => x.contains(e.target));
       return write(row < 0 || e.target.closest(".empty") ? Infinity : row);
     }
-    const { do: act, tool, go, cut, link, tag, line, paint: color } = b.dataset;
+    const { do: act, tool, go, cut, link, tag, line, paint: color, play, file } = b.dataset;
     if (act === "back") return leave();
     if (act === "save") return save();
     if (act === "del") return toss();
+    if (act === "put") return chooseFile();
+    if (play) return void ((b.closest(".mvid") || b.closest(".mhere")).outerHTML = frame(site(play)));
     if (tool) return mark(tool);
     if (color !== undefined) return paint(Number(color));
     // The rest leaves the text or changes the same memo, so what was written is saved first.
     if (draft && !(await finish())) return;
+    if (file) return viewFile(file);
     if (act === "find") {
       drawOne();
       const m = get(open);
-      return search(m.title ? m.content || m.title : m.content, m.id, page.querySelector("[data-do=find]"));
+      const text = bare(m.content);
+      return search(m.title ? text || m.title : text, m.id, page.querySelector("[data-do=find]"));
     }
     if (go) return openMemo(go);
     if (cut) {
@@ -801,7 +838,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       t.setRangeText(tool, s, s, "end");
       t.setSelectionRange(b + tool.length, b + tool.length);
     }
-    draft.body = t.value;
+    keep();
     t.focus();
     if (tool === "#") t.dispatchEvent(new Event("input"));
   }
@@ -824,8 +861,148 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const t = $("nb");
     if (!o || !draft || !t) return;
     t.setRangeText(`[[${titleOf(o)}]]`, t.selectionStart, t.selectionEnd, "end");
-    draft.body = t.value;
+    keep();
     t.focus();
+  };
+  // ---- Pictures, files and links ----
+  const ups = []; // On their way to Drive: { key, memo, name, done }.
+  let below = null;
+  const phone = window.SonseoPhone;
+  function chooseFile() {
+    // Below the line where the caret is, counted in the whole memo.
+    const above = draft.head === null ? 0 : draft.head.split("\n").length;
+    const n = $("nb").value.slice(0, $("nb").selectionEnd).split("\n").length - 1;
+    below = { at: above + n, line: draft.body.split("\n")[n] };
+    $("mpw").textContent = phone ? "폰에 있는 것과 구글 드라이브에 있는 것" : "이 기기에 있는 것";
+    $("mpe").textContent = "";
+    $("mpa").value = "";
+    $("mp").showModal();
+  }
+  // The phone app learned to choose files in version 1.5.
+  for (const id of ["mpi", "mpf"]) {
+    $(id).onclick = (e) => {
+      if (!phone || phone.files) return;
+      e.preventDefault();
+      $("mpe").textContent = "폰 앱을 새 버전으로 설치하면 넣을 수 있어요";
+    };
+    $(id).onchange = () => {
+      const list = [...$(id).files];
+      $(id).value = "";
+      $("mp").close();
+      upload(list);
+    };
+  }
+  $("mpu").onsubmit = async (e) => {
+    e.preventDefault();
+    const address = $("mpa").value.trim();
+    if (!/^https?:\/\/[^\s<>"']+\.[^\s<>"']+$/.test(address)) return void ($("mpe").textContent = "https://로 시작하는 주소를 붙여 주세요");
+    $("mp").close();
+    const id = open;
+    if (!(await finish())) return;
+    render();
+    if (get(id)) place(get(id), address);
+  };
+  // Adds one line to a memo, whatever the memo is doing by then.
+  function place(m, line) {
+    if (open === m.id && draft?.open) {
+      const t = $("nb");
+      const [a, b] = [t.selectionStart, t.selectionEnd];
+      draft.body = draft.body ? `${draft.body}\n${line}` : line;
+      const words = short(draft.body);
+      draft.names = words.names;
+      t.value = words.shown;
+      t.setSelectionRange(a, b);
+      return Promise.resolve({ ok: true });
+    }
+    // Only the title is being written: it is saved together with this.
+    if (open === m.id && draft) {
+      draft.body = draft.body ? `${draft.body}\n${line}` : line;
+      return finish().then((ok) => (render(), { ok }));
+    }
+    if (!online()) return Promise.resolve({ ok: false });
+    const old = m.content;
+    const next = insert(old, line, below);
+    below = next.spot;
+    m.content = next.text;
+    const sent = patch(m, () => ({ content: m.content }), () => {
+      if (m.content === next.text) m.content = old;
+    });
+    render();
+    if (open === m.id) page.querySelectorAll("#nr > *")[Math.max(0, next.spot.at - face(m).from)]?.scrollIntoView({ block: "nearest" });
+    return sent;
+  }
+  const WHY = {
+    DRIVE_NOT_CONNECTED: "구글 드라이브가 아직 연결되지 않았어요",
+    DRIVE_NOT_ALLOWED: "구글 드라이브 권한을 다시 허락해야 해요",
+    DRIVE_FULL: "구글 드라이브에 남은 자리가 없어요",
+    FILE_TOO_LARGE: "90MB보다 큰 파일은 올릴 수 없어요",
+  };
+  async function upload(list) {
+    const id = open;
+    if (!list.length || !(await finish())) return;
+    if (!connected()) return void (demo() ? say("연결되면 넣을 수 있어요") : online());
+    const mine = list.map((file) => ({ key: String(Math.random()).slice(2), memo: id, name: file.name, done: 0, file }));
+    ups.push(...mine);
+    render();
+    page.querySelector(".mup")?.scrollIntoView({ block: "nearest" });
+    // One after another, so they stay in the order they were chosen.
+    for (const u of mine) {
+      const { file } = u;
+      const r = file.size > 90 * 1024 * 1024
+        ? { code: "FILE_TOO_LARGE" }
+        : await send(`${base()}/api/memos/files?${new URLSearchParams({ name: file.name, type: file.type, size: file.size })}`, file, auth(), (part) => {
+            u.done = Math.round(part * 100);
+            const bar = page.querySelector(`[data-up="${u.key}"]`);
+            if (bar) bar.style.width = u.done + "%";
+          });
+      ups.splice(ups.indexOf(u), 1);
+      const m = get(id);
+      if (r.ok && m) {
+        const saved = await place(m, token(file, r.id));
+        if (saved.ok) say("구글 드라이브에 올렸어요");
+      } else {
+        render();
+        if (!r.ok) say(WHY[r.code] || `${file.name}, 올리지 못했어요. 연결을 확인하고 다시 넣어 주세요`);
+      }
+      // The same reason would stop the rest.
+      if (WHY[r.code] && r.code !== "FILE_TOO_LARGE") {
+        for (const x of mine) if (ups.includes(x)) ups.splice(ups.indexOf(x), 1);
+        return render();
+      }
+    }
+  }
+  let seen = null;
+  function viewFile(id) {
+    const m = get(open);
+    seen = m.content.split("\n").flatMap((l) => split(l).items).find((i) => i.id === id);
+    if (!seen) return;
+    $("mvh").textContent = seen.name;
+    $("mv").classList.toggle("wide", seen.kind === "pic");
+    // The small picture is there at once; the whole one takes its place.
+    $("mvi").innerHTML = seen.kind === "pic" ? `<img src="${esc(fileUrl(seen))}" style="background-image:url('${esc(fileUrl(seen, "small"))}')" alt="${esc(seen.name)}">` : "";
+    const large = $("mvi").firstChild;
+    // A kind of picture the browser cannot draw.
+    if (large) large.onerror = () => ((large.onerror = null), (large.src = fileUrl(seen, "small")));
+    $("mvs").href = fileUrl(seen, "save");
+    $("mvs").download = seen.name;
+    $("mvd").href = `https://drive.google.com/file/d/${seen.id}/view`;
+    $("mv").showModal();
+  }
+  $("mv").onclose = () => ($("mvi").textContent = "");
+  $("mvx").onclick = () => {
+    $("mv").close();
+    const m = get(open);
+    if (!m || !online()) return;
+    const old = m.content;
+    const next = without(old, seen.id);
+    if (!next.trim() && !m.title) return say("이 메모에는 이것만 있어요. 지우려면 버리기를 눌러 주세요");
+    const put = (text, before) => {
+      m.content = text;
+      patch(m, () => ({ content: m.content }), () => m.content === text && (m.content = before));
+      render();
+    };
+    put(next, old);
+    say("메모에서 뺐어요", () => get(m.id) && m.content === next && put(old, next));
   };
   // Two fingers coming together go back to the board.
   let wide = 0;

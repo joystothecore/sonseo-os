@@ -30,3 +30,4 @@ export {
   createLiveGoogleCalendarTasks,
   createLiveGoogleMemoryCore
 } from "./live-google.js";
+export { createDriveFiles } from "./drive.js";

@@ -16,4 +16,4 @@
 | `NowWidget` | 홈 화면 위젯 두 크기, 다시 그릴 때와 누름 |
 | `Face`, `Pick`, `Picture` | 위젯에 쓸 말, 지금 할 일 고르기, 그림 |
 | `ZoomActivity` | 위젯 하나의 내용 크기를 고르는 설정 화면 |
-| `MainActivity` | 웹 화면과 `SonseoPhone` 연결. 화면 쪽은 `apps/web/public/phone-alarm.js` |
+| `MainActivity` | 웹 화면과 `SonseoPhone` 연결, 메모에 넣을 파일 고르기와 내려받기, 영상 전체 화면. 화면 쪽은 `apps/web/public/phone-alarm.js` |

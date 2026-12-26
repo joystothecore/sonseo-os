@@ -27,6 +27,10 @@ export async function handleReadiness({ method, requestId, corsHeaders, env, ext
         openai_api_key_configured: isConfiguredValue(env.OPENAI_API_KEY),
         live_google_oauth_configured: hasGoogleOAuth,
         live_google_memory_connected: hasGoogleOAuth && isConfiguredValue(env.GOOGLE_MEMORY_SHEET_ID),
+        live_drive_configured:
+          isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_ID) &&
+          isConfiguredValue(env.GOOGLE_OAUTH_CLIENT_SECRET) &&
+          isConfiguredValue(env.GOOGLE_DRIVE_REFRESH_TOKEN),
         live_telegram_configured:
           isConfiguredValue(env.TELEGRAM_BOT_TOKEN) && isConfiguredValue(env.TELEGRAM_OWNER_CHAT_ID),
         gemini_paid_configured:

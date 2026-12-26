@@ -10,6 +10,7 @@ import {
 } from "@sonseo/ai-adapters";
 import { createCoreEngine } from "@sonseo/core";
 import {
+  createDriveFiles,
   createGoogleOAuthClient,
   createLiveGoogleCalendarTasks,
   createLiveGoogleMemoryCore,
@@ -77,6 +78,25 @@ export function createRuntimeService({ deps }) {
       });
     }
     return cachedLiveOAuth;
+  }
+
+  // Drive has a grant of its own, for the app's own files only, so the one for calendar and tasks stays as it is.
+  let cachedDrive = null;
+  let cachedDriveSig = "";
+  function getDrive(env = {}) {
+    if (deps.drive) return deps.drive;
+    const parts = [env.GOOGLE_OAUTH_CLIENT_ID, env.GOOGLE_OAUTH_CLIENT_SECRET, env.GOOGLE_DRIVE_REFRESH_TOKEN];
+    if (!parts.every(isConfiguredValue)) return null;
+    const sig = parts.join("\n");
+    if (sig !== cachedDriveSig) {
+      const [clientId, clientSecret, refreshToken] = parts.map((s) => String(s).trim());
+      cachedDrive = createDriveFiles({
+        oauthClient: createGoogleOAuthClient({ clientId, clientSecret, refreshToken, fetchFn, now: nowFn }),
+        fetchFn
+      });
+      cachedDriveSig = sig;
+    }
+    return cachedDrive;
   }
 
   function getCalendarTasks(env = {}) {
@@ -196,6 +216,7 @@ export function createRuntimeService({ deps }) {
       usageLimiter,
       aiRouter,
       core,
+      drive: getDrive(env),
       externalSendEnabled,
       telegramSendEnabled,
       emergencyKillSwitch

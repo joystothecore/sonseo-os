@@ -510,7 +510,7 @@ export function buildCorsHeaders(request, env = {}) {
   if (!allowedRaw.includes(origin)) return {};
   return {
     "access-control-allow-origin": origin,
-    "access-control-allow-methods": "GET, POST, PATCH, OPTIONS",
+    "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "access-control-allow-headers": "content-type, cf-access-jwt-assertion, authorization, idempotency-key",
     vary: "Origin"
   };

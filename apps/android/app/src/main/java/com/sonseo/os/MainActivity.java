@@ -3,8 +3,11 @@ package com.sonseo.os;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -17,12 +20,17 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -34,12 +42,16 @@ import android.widget.Toast;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** The web app as it is. The page reaches the phone's alarms through {@link Bridge}. */
 public class MainActivity extends Activity {
     private static final String HOST = Sync.HOST;
     private static final int ASK = 1;
     private static final int PICK = 2;
     private static final int PLACE = 3;
+    private static final int FILES = 4;
     /** True while the page is on screen and can speak for itself. */
     static volatile boolean visible;
     private static final String LOGIN = ".cloudflareaccess.com";
@@ -48,6 +60,12 @@ public class MainActivity extends Activity {
     private MediaPlayer sample;
     /** The page is waiting to hear if it may read where the phone is. */
     private GeolocationPermissions.Callback placeAsked;
+    /** The page is waiting for files for a memo; the camera, when used, writes to {@link #shot}. */
+    private ValueCallback<Uri[]> filesAsked;
+    private Uri shot;
+    /** A video that fills the whole screen. */
+    private View film;
+    private WebChromeClient.CustomViewCallback filmDone;
     private volatile String hearing = "";
     private volatile String action = "";
 
@@ -72,10 +90,12 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         web.setWebViewClient(new Client());
-        web.setWebChromeClient(new Place());
+        web.setWebChromeClient(new Chrome());
+        web.setDownloadListener((url, agent, disposition, type, size) -> download(Uri.parse(url), type));
         web.addJavascriptInterface(new Bridge(), "SonseoPhone");
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, () -> {
-            if (web.canGoBack()) web.goBack();
+            if (film != null) endFilm();
+            else if (web.canGoBack()) web.goBack();
             else moveTaskToBack(true);
         });
         if (state == null || web.restoreState(state) == null) web.loadUrl("https://" + HOST + "/");
@@ -192,8 +212,54 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Lets our own page, and no other, read the rough place of the phone for the weather. */
-    private final class Place extends WebChromeClient {
+    /** What the page asks of the phone: files for a memo, the whole screen for a video, and where it is. */
+    private final class Chrome extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> answer, FileChooserParams asked) {
+            chosen(null);
+            filesAsked = answer;
+            boolean picture = asked.getAcceptTypes().length > 0 && asked.getAcceptTypes()[0].startsWith("image/");
+            // The phone's own list also holds Google Drive, when that app is there.
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(picture ? "image/*" : "*/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, asked.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+            Intent list = Intent.createChooser(pick, picture ? "사진 넣기" : "파일 넣기");
+            if (picture) {
+                shot = newPicture();
+                if (shot != null) {
+                    list.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] {
+                            new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, shot)
+                                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION)});
+                }
+            }
+            try {
+                startActivityForResult(list, FILES);
+            } catch (ActivityNotFoundException e) {
+                chosen(null);
+                toast("폰에서 파일을 고르는 화면을 열지 못했어요");
+            }
+            return true;
+        }
+
+        @Override
+        public void onShowCustomView(View view, CustomViewCallback done) {
+            if (film != null) {
+                done.onCustomViewHidden();
+                return;
+            }
+            film = view;
+            filmDone = done;
+            view.setBackgroundColor(Color.BLACK);
+            addContentView(view, new ViewGroup.LayoutParams(-1, -1));
+            getWindow().getInsetsController().hide(WindowInsets.Type.systemBars());
+        }
+
+        @Override
+        public void onHideCustomView() {
+            endFilm();
+        }
+
+        /** Our own page, and no other, may read the rough place of the phone for the weather. */
         @Override
         public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback answer) {
             Uri from = Uri.parse(origin);
@@ -211,6 +277,69 @@ public class MainActivity extends Activity {
         @Override
         public void onGeolocationPermissionsHidePrompt() {
             placeAsked = null;
+        }
+    }
+
+    private void endFilm() {
+        if (film == null) return;
+        ((ViewGroup) film.getParent()).removeView(film);
+        film = null;
+        getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
+        filmDone.onCustomViewHidden();
+        filmDone = null;
+    }
+
+    /** An empty picture in the gallery for the camera to fill. */
+    private Uri newPicture() {
+        ContentValues row = new ContentValues();
+        row.put(MediaStore.Images.Media.DISPLAY_NAME, "SONSEO_" + System.currentTimeMillis() + ".jpg");
+        row.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+        try {
+            return getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, row);
+        } catch (RuntimeException e) {
+            // Without it the gallery can still be used.
+            return null;
+        }
+    }
+
+    /** Hands the page what was chosen; null when nothing was. */
+    private void chosen(Uri[] files) {
+        if (shot != null && (files == null || files.length != 1 || !shot.equals(files[0]))) {
+            getContentResolver().delete(shot, null, null);
+        }
+        shot = null;
+        if (filesAsked != null) filesAsked.onReceiveValue(files);
+        filesAsked = null;
+    }
+
+    private Uri[] files(int result, Intent data) {
+        if (result != RESULT_OK) return null;
+        List<Uri> all = new ArrayList<>();
+        ClipData many = data == null ? null : data.getClipData();
+        for (int i = 0; many != null && i < many.getItemCount(); i++) all.add(many.getItemAt(i).getUri());
+        if (all.isEmpty() && data != null && data.getData() != null) all.add(data.getData());
+        // The camera answers without saying where: it was told.
+        if (all.isEmpty() && shot != null) all.add(shot);
+        // Only what another app hands over, never a file of this app's own.
+        all.removeIf(u -> u == null || !"content".equals(u.getScheme()));
+        return all.isEmpty() ? null : all.toArray(new Uri[0]);
+    }
+
+    /** Saves a memo's file to the phone's download folder, signed in as the page is. */
+    private void download(Uri from, String type) {
+        if (!"https".equals(from.getScheme()) || !HOST.equals(from.getHost())) return;
+        String name = String.valueOf(from.getQueryParameter("name")).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]+", " ").trim();
+        if (name.isEmpty() || name.startsWith(".")) name = "file" + name;
+        String cookie = CookieManager.getInstance().getCookie(from.toString());
+        try {
+            getSystemService(DownloadManager.class).enqueue(new DownloadManager.Request(from)
+                    .addRequestHeader("Cookie", cookie == null ? "" : cookie)
+                    .setTitle(name).setMimeType(type)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name));
+            toast("폰의 다운로드 폴더에 받고 있어요");
+        } catch (RuntimeException e) {
+            toast("내려받지 못했어요");
         }
     }
 
@@ -252,6 +381,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == FILES) {
+            chosen(files(result, data));
+            return;
+        }
         Uri song = code == PICK && result == RESULT_OK && data != null ? data.getData() : null;
         if (song == null) return;
         String name = "";
@@ -307,6 +440,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void push(String json) {
             Phone.push(MainActivity.this, json);
+        }
+
+        /** The page may offer to put files in a memo: this version can choose and save them. */
+        @JavascriptInterface
+        public boolean files() {
+            return true;
         }
 
         /** The task of a tapped notice, once. */

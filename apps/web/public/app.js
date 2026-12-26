@@ -2629,6 +2629,8 @@ calendar = mountCalendar($("calendarCard"), {
 });
 memoBoard = mountMemos($("memoCard"), {
   api: apiFetch,
+  base: () => state.apiBase,
+  auth: () => (state.devJwt ? { "cf-access-jwt-assertion": state.devJwt } : {}),
   connected: () => state.liveConnected,
   demo: () => demoOn && !state.liveConnected,
   onChange: (memos) => { state.savedMemos = memos; },
