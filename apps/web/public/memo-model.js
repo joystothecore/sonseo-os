@@ -73,6 +73,28 @@ export function face(m) {
 }
 export const titleOf = (m) => face(m).t;
 
+// A memo split for writing: the title and the text below it. `head` holds the lines the title was
+// read from when it has no title of its own, so the first line is not written twice on the screen.
+export function parts(m) {
+  const { t, from } = face(m);
+  const lines = (m.content || "").split("\n");
+  const own = !!m.title;
+  if (!own && from) return { title: t, head: lines.slice(0, from).join("\n"), body: lines.slice(from).join("\n") };
+  return { title: !own && !(m.content || "").trim() ? "" : t, head: null, body: m.content || "" };
+}
+// Puts it together again. `title` is there only when the memo needs one of its own.
+export function whole({ head, was }, title, body) {
+  if (head === null) return { content: body.trim(), ...(title !== was && { title }) };
+  if (title === was) return { content: `${head}\n${body}`.trim() };
+  if (!title) return { content: body.trim(), head: null };
+  const lines = head.split("\n");
+  const at = lines.findIndex((l) => plain(l));
+  lines[at] = (lines[at].match(/^\s*(?:#{1,6}|[-*>]|\d+\.)\s+/)?.[0] ?? "") + title;
+  const content = `${lines.join("\n")}\n${body}`.trim();
+  // Too long for a first line, or read as something else: then it is kept as a real title.
+  return titleOf({ content }) === title ? { content, head: lines.join("\n") } : { content: body.trim(), title, head: null };
+}
+
 // Memos that hold every word, title matches first, then the newest. `line` is where the text matched.
 export function seek(memos, query) {
   const words = flat(query).split(/\s+/).filter(Boolean);

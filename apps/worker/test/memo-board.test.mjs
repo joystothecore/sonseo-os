@@ -119,6 +119,18 @@ for (const mode of ["d1", "memory"]) {
     assert.equal((await s.get(c.id)).title, null);
   });
 
+  test("a chosen colour is kept without touching the text's version: " + mode, async () => {
+    const s = await setup(mode);
+    const m = await s.add({ content: "색", x: 5, y: 6, color: 1 });
+    const paint = (id, color) => s.req("POST", "memos/places", { paint: { id, color } });
+    assert.equal((await paint(m.id, 3)).status, 200);
+    assert.deepEqual(await s.get(m.id), { ...m, color: 3 });
+    for (const bad of [-1, 9, 1.5, null, "2"]) assert.equal((await paint(m.id, bad)).status, 400);
+    assert.equal((await paint("memo_none", 1)).status, 404);
+    await s.req("DELETE", "memos/" + m.id);
+    assert.equal((await paint(m.id, 1)).status, 404);
+  });
+
   test("a memo thrown away is hidden, cannot change and comes back whole: " + mode, async () => {
     const s = await setup(mode);
     const m = await s.add({ title: "버릴 것", content: "내용", x: 5, y: 6 });

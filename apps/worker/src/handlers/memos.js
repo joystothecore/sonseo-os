@@ -90,7 +90,13 @@ export async function handleMemoPlaces({ method, request, requestId, ownerId, st
   if (method !== "POST") return fail(405, "METHOD_NOT_ALLOWED");
   const parsed = await readSafeJsonBody(request);
   if (!parsed.ok) return fail(parsed.status, parsed.code);
-  const { items, only_empty: onlyEmpty } = parsed.data;
+  const { items, only_empty: onlyEmpty, paint } = parsed.data;
+  // A colour somebody chose. Like a place it is not part of the text, so the version stays.
+  if (paint !== undefined) {
+    if (!paint || !MEMO_ID.test(paint.id) || !isColor(paint.color)) return fail(400, "INVALID_MEMO_COLOR");
+    if (!(await store.paintMemo({ ownerId, memoId: paint.id, color: paint.color }))) return fail(404, "MEMO_NOT_FOUND");
+    return jsonResponse({ ok: true, request_id: requestId }, { status: 200, requestId });
+  }
   const valid = Array.isArray(items) && items.length > 0 && items.length <= 100 &&
     items.every((i) => i && MEMO_ID.test(i.id) && isPlace(i.x) && isPlace(i.y) && (i.color == null || isColor(i.color)));
   if (!valid) return fail(400, "INVALID_MEMO_PLACE");
