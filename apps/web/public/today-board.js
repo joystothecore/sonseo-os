@@ -20,6 +20,7 @@ import {
 } from "./today-model.js";
 import { esc, todayKst } from "./now-model.js";
 import { shift } from "./replan-model.js";
+import { tone } from "./calendar-model.js";
 import { SUGGEST_CARD, SUGGEST_DIALOG } from "./suggest-board.js";
 import { realDate, setRestDays } from "./tasks-model.js";
 
@@ -236,7 +237,7 @@ export function mountToday({
       rows
         .map(
           (r, i) =>
-            `<button type="button" class="tr" data-row="${i}"><b>${rowTime(r)}</b><i class="${r.kind}"></i><span>${esc(r.t)}</span></button>`,
+            `<button type="button" class="tr" data-row="${i}"><b>${rowTime(r)}</b><i class="${r.kind} ${tone(r)}"></i><span>${esc(r.t)}</span></button>`,
         )
         .join("") ||
       `<p class="empty">${ahead ? "내일은 아직 비어 있어요." : note.mode === "rest" ? "오늘은 약속도 없어요." : only ? "남은 약속이 없어요." : "남은 일정이 없어요."}</p>`;

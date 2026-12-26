@@ -47,11 +47,11 @@
   <div id="app" class="app-shell">
     <!-- PC Left Sidebar (visible >= 1024px, mirrors Figma 01-PC Web Dashboard) -->
     <aside class="pc-sidebar" aria-label="워크스페이스 메뉴">
-      <div class="sidebar-brand">
+      <button type="button" class="sidebar-brand" data-home aria-label="SONSEO OS, 오늘 화면으로. 길게 누르면 새로고침">
         <span class="status-dot" aria-hidden="true"></span>
         <span class="brand-wordmark">SONSEO OS</span>
         <span id="sidebarConnectionBadge" class="conn-badge demo">연결 중</span>
-      </div>
+      </button>
 
       <div class="sidebar-block">
         <div class="micro-label">ENERGY MODE</div>
@@ -98,11 +98,11 @@
     <div class="workspace-column">
       <!-- Mobile / Tablet Top Header (mirrors Figma Comp / TopBar) -->
       <header class="top-bar">
-        <div class="brand">
+        <button type="button" class="brand" data-home aria-label="SONSEO OS, 오늘 화면으로. 길게 누르면 새로고침">
           <span class="status-dot" aria-hidden="true"></span>
-          <h1 class="brand-wordmark">SONSEO OS</h1>
+          <span class="brand-wordmark">SONSEO OS</span>
           <span id="connectionBadge" class="conn-badge demo">연결 중</span>
-        </div>
+        </button>
         <div class="header-actions">
           <div class="energy-pill" role="group" aria-label="에너지 모드">
             <button type="button" class="energy-btn active" data-energy="normal"><span>일반</span></button>

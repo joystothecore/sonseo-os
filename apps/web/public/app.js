@@ -1406,6 +1406,37 @@ async function syncWithBackend() {
   return false;
 }
 
+// A tap on the name goes to today; holding it loads the app again.
+function wireLogo(logo) {
+  let timer = null;
+  let held = false;
+  let at = null;
+  const stop = () => clearTimeout(timer);
+  logo.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    held = false;
+    at = [e.clientX, e.clientY];
+    stop();
+    timer = setTimeout(() => {
+      held = true;
+      navigator.vibrate?.(12);
+      // Loading again without a connection would leave only the browser's error page.
+      if (navigator.onLine === false) return showToast("인터넷이 끊겨 있어요. 연결되면 다시 눌러 주세요");
+      showToast("앱을 새로 불러오고 있어요");
+      location.reload();
+    }, 600);
+  });
+  logo.addEventListener("pointermove", (e) => {
+    if (at && Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 12) stop();
+  });
+  for (const type of ["pointerup", "pointercancel", "pointerleave"]) logo.addEventListener(type, stop);
+  logo.addEventListener("contextmenu", (e) => e.preventDefault());
+  logo.addEventListener("click", () => {
+    if (held) held = false;
+    else switchTab("today");
+  });
+}
+
 function wireEvents() {
   document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -1416,6 +1447,7 @@ function wireEvents() {
   document.querySelectorAll("[data-open-modal]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.openModal).showModal());
   });
+  for (const logo of document.querySelectorAll("[data-home]")) wireLogo(logo);
   $("btnGarden").addEventListener("click", () => nowCard?.openGarden());
   $("btnWishes").addEventListener("click", () => nowCard?.openWishes());
   $("btnPurposeViews").addEventListener("click", () => {

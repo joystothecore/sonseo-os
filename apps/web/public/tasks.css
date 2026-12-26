@@ -113,7 +113,10 @@ h2 {
   font: 400 13px/1.2 var(--font-button);
   margin-top: 1px;
 }
+/* Two lines have to stay inside the round button. */
 #push.on {
+  padding-bottom: 6px;
+  font-size: 17px;
   color: var(--on);
 }
 #push:active {

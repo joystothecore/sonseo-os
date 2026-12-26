@@ -320,6 +320,7 @@ export function createLiveGoogleCalendarTasks({
       const visibility = String(item?.visibility || "default");
       // "Free" in Google Calendar: shown, but it does not take up the owner's time.
       const isFree = item?.transparency === "transparent";
+      const colorId = /^(?:[1-9]|1[01])$/.test(item?.colorId) ? String(item.colorId) : null;
       const baseId = String(item.id || generateId("evt"));
 
       if (isAllDay) {
@@ -339,6 +340,7 @@ export function createLiveGoogleCalendarTasks({
             isAllDay: true,
             lock: "all_day",
             isFree,
+            colorId,
             summary,
             category: "general",
             isFocus: false,
@@ -361,6 +363,7 @@ export function createLiveGoogleCalendarTasks({
           isAllDay: false,
           lock: eventLock(item),
           isFree,
+          colorId,
           summary,
           category: "general",
           isFocus: false,

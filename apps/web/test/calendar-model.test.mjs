@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { columns, eventRows, mainRow, period, snap, step, taskRows, title } from "../public/calendar-model.js";
+import { columns, eventRows, mainRow, period, snap, step, taskRows, title, tone } from "../public/calendar-model.js";
 import { setDayStart, setRestDays } from "../public/tasks-model.js";
 
 const today = "2026-12-24";
@@ -62,4 +62,13 @@ test("a month cell names an event first, else the highest rank still to do", () 
 
 test("drops land on half hours inside the day", () => {
   assert.deepEqual([-40, 14, 16, 1439].map(snap), [0, 0, 30, 1410]);
+});
+
+test("events follow the owner's colour rule, tasks only when they have a deadline", () => {
+  const color = (colorId) => tone(eventRows({ id: "e", dateKst: today, start: "10:00", end: "11:00", colorId }, today)[0]);
+  const rule = { lavender: [undefined, null, "1", "3", "99"], rose: ["4"], coral: ["6", "11"], amber: ["5"], teal: ["2", "7"], sage: ["10"], sky: ["8", "9"] };
+  for (const [name, ids] of Object.entries(rule)) for (const id of ids) assert.equal(color(id), `c-${name}`, String(id));
+  assert.equal(tone({ kind: "task", raw: { dl: "2026-12-30" } }), "c-gold");
+  assert.equal(tone({ kind: "task", raw: { dl: "" } }), "");
+  assert.equal(tone({ kind: "task", done: true, raw: { dl: "2026-12-30" } }), "");
 });

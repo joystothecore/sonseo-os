@@ -2235,10 +2235,7 @@ dialog {
   flex: none;
   width: 4px;
   height: 30px;
-  background: var(--p-leaf);
-}
-.tr i.plan {
-  background: var(--p-accent);
+  background: var(--tone, var(--p-leaf));
 }
 .tr span {
   flex: 1;
@@ -3586,4 +3583,30 @@ dialog {
 .gb s {
   flex: 1;
   background: linear-gradient(90deg, var(--p-leaf) var(--v), var(--p-select) var(--v));
+}
+
+/* The owner's colour rule for events and deadlines (docs/DECISIONS.md). */
+.c-lavender {
+  --tone: #ab91cf;
+}
+.c-rose {
+  --tone: #cb8aa8;
+}
+.c-coral {
+  --tone: #cb8c91;
+}
+.c-amber {
+  --tone: #d4a18b;
+}
+.c-gold {
+  --tone: #d8c18a;
+}
+.c-teal {
+  --tone: #80b9af;
+}
+.c-sage {
+  --tone: #9cb68c;
+}
+.c-sky {
+  --tone: #85afcc;
 }

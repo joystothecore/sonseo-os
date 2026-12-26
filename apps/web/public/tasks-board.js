@@ -490,7 +490,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     const removedTopLevel = removed.filter((r) => !r.parent).map((r) => r.x);
     let rewardUndo = null;
     function undo() {
-      if (!writable()) return;
+      if (!writable()) return false;
       state.undo = true;
       rewardUndo?.();
       restore(true);
@@ -518,6 +518,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       }
       const error = state.failed[0];
       let text = error ? message(error.code) : "체크한 할 일을 정리했어요";
+      let shown = false;
       if (!state.undo && state.done.length && typeof onComplete === "function") {
         const completedTop = removedTopLevel.filter((x) =>
           state.done.includes(resolve(x.id)),
@@ -533,8 +534,11 @@ export function mountTasks(host, api, connected, publish, onComplete) {
         });
         if (res?.text && !error) text = res.text;
         if (typeof res?.undo === "function") rewardUndo = res.undo;
+        shown = Boolean(res?.shown) && !error;
       }
-      if (error || !state.undo)
+      // The reward screen has its own way back.
+      if (shown) $("toast").hidden = true;
+      else if (error || !state.undo)
         say(text, !state.undo && state.done.length ? undo : null);
     });
   }

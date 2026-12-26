@@ -136,3 +136,14 @@ test("finished tasks of a period come back without their subtasks", async () => 
   assert.equal((await get("from=2026-12-21&to=2027-12-27")).code, "INVALID_DATE_RANGE");
   assert.equal((await get("from=2026-12-21")).code, "INVALID_DATE_RANGE");
 });
+
+test("events carry their Google colour, and anything unexpected counts as none", async () => {
+  const at = (dateTime) => ({ dateTime });
+  const items = ["11", undefined, "12", "red"].map((colorId, i) => ({
+    id: "c" + i, status: "confirmed", summary: "s", colorId, start: at("2026-12-24T10:00:00+09:00"), end: at("2026-12-24T11:00:00+09:00")
+  }));
+  items.push({ id: "day", status: "confirmed", summary: "s", colorId: "4", start: { date: "2026-12-24" }, end: { date: "2026-12-25" } });
+  const api = createLiveGoogleCalendarTasks({ oauthClient, fetchFn: async () => Response.json({ items }) });
+  const read = await api.listEventsInRange("2026-12-24", "2026-12-24");
+  assert.deepEqual(Object.fromEntries(read.map((e) => [e.eventId || e.id, e.colorId])), { c0: "11", c1: null, c2: null, c3: null, day: "4" });
+});

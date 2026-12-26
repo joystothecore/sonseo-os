@@ -5,7 +5,7 @@ import { values } from "./replan-model.js";
 import { dates, iso } from "./tasks-model.js";
 import {
   LOCKS, byTime, clock, columns, deadlineNote, doneRow, eventRows, mainRow, minute, period,
-  shortDate, snap, span, step, taskRows, title, weekday,
+  shortDate, snap, span, step, taskRows, title, weekday, tone,
 } from "./calendar-model.js";
 
 const HOUR = { day: 64, week: 40 };
@@ -150,7 +150,7 @@ export function mountCalendar(host, {
     const height = (Math.max(30, r.len) / 60) * h - 2;
     const style = `top:${(r.s / 60) * h + 1}px;height:${height}px;left:calc(100% * ${r.col} / ${cols});width:calc(100% / ${cols} - 2px)`;
     const time = r.full > r.len && r.lock !== "tail" ? `${clock(r.s)}~${clock(r.s + r.full)}` : span(r.s, r.len);
-    return `<button type="button" class="bl ${r.kind}${r.done ? " done" : ""}${dim ? " dim" : ""}${cols > 1 ? " sm" : ""}${height < 30 ? " short" : ""}${flash === r.id ? " new" : ""}" data-k="${key(r)}" style="${style}"><span>${r.done ? CHECK : ""}${esc(r.t)}</span><small>${time}</small></button>`;
+    return `<button type="button" class="bl ${r.kind} ${tone(r)}${r.done ? " done" : ""}${dim ? " dim" : ""}${cols > 1 ? " sm" : ""}${height < 30 ? " short" : ""}${flash === r.id ? " new" : ""}" data-k="${key(r)}" style="${style}"><span>${r.done ? CHECK : ""}${esc(r.t)}</span><small>${time}</small></button>`;
   }
   const key = (r) => {
     const k = `${r.kind}|${r.id}|${r.date}|${r.done ? 1 : 0}|${r.why ?? ""}`;
@@ -179,7 +179,7 @@ export function mountCalendar(host, {
     const h = HOUR.day;
     const whole = allDay(list);
     return `<section id="pc">${plantImg(p, 48)}<div><h3>${esc(head)}</h3><p>${esc(text)}</p></div><button type="button" class="lnk" data-do="garden">정원 보기</button></section>
-<section id="tt" data-no-swipe="true">${whole.length ? `<div class="whole">${whole.map((r) => `<button type="button" class="bl plan" data-k="${key(r)}">${esc(r.t)}</button>`).join("")}</div>` : ""}<div class="wg"><div class="wb" style="height:${24 * h}px">${hours(h, (i) => clock(i * 60))}<div class="col" data-day="${date}">${line(date, h)}${columns(list).map((r) => block(r, h, r.cols)).join("")}</div></div></div></section>${drawTray(tray)}`;
+<section id="tt" data-no-swipe="true">${whole.length ? `<div class="whole">${whole.map((r) => `<button type="button" class="bl plan ${tone(r)}" data-k="${key(r)}">${esc(r.t)}</button>`).join("")}</div>` : ""}<div class="wg"><div class="wb" style="height:${24 * h}px">${hours(h, (i) => clock(i * 60))}<div class="col" data-day="${date}">${line(date, h)}${columns(list).map((r) => block(r, h, r.cols)).join("")}</div></div></div></section>${drawTray(tray)}`;
   }
   function drawWeek({ days, by, tray, today }) {
     const h = HOUR.week;
@@ -188,7 +188,7 @@ export function mountCalendar(host, {
       .map((d) => {
         const p = d <= today ? plantOf(d) : null;
         const whole = allDay(by.get(d));
-        return `<button type="button" class="${d === real ? "td" : ""}" data-go="${d}" aria-label="${mondayDay(d)} 일간 보기"><span>${weekday(d)} <b>${Number(d.slice(8))}</b></span>${p ? plantImg(p, 24) : "<u></u>"}${whole.length ? `<em title="${esc(whole.map((r) => r.t).join(", "))}">${esc(whole[0].t)}${whole.length > 1 ? ` +${whole.length - 1}` : ""}</em>` : ""}</button>`;
+        return `<button type="button" class="${d === real ? "td" : ""}" data-go="${d}" aria-label="${mondayDay(d)} 일간 보기"><span>${weekday(d)} <b>${Number(d.slice(8))}</b></span>${p ? plantImg(p, 24) : "<u></u>"}${whole.length ? `<em class="${tone(whole[0])}" title="${esc(whole.map((r) => r.t).join(", "))}">${esc(whole[0].t)}${whole.length > 1 ? ` +${whole.length - 1}` : ""}</em>` : ""}</button>`;
       })
       .join("");
     const cols = days
@@ -215,12 +215,12 @@ export function mountCalendar(host, {
         const p = d <= today ? plantOf(d) : null;
         if (p?.done) grown++;
         const r = mainRow(by.get(d));
-        return `<button type="button" class="mc${d === date ? " sel" : ""}${d === realToday() ? " td" : ""}" data-md="${d}" aria-pressed="${d === date}" aria-label="${mondayDay(d)}, ${by.get(d).length}건"><span>${Number(d.slice(8))}</span><p>${p ? plantImg(p, 34) : ""}</p><small class="${r ? r.kind : ""}${r?.done ? " done" : ""}">${r ? esc(r.t) : ""}</small></button>`;
+        return `<button type="button" class="mc${d === date ? " sel" : ""}${d === realToday() ? " td" : ""}" data-md="${d}" aria-pressed="${d === date}" aria-label="${mondayDay(d)}, ${by.get(d).length}건"><span>${Number(d.slice(8))}</span><p>${p ? plantImg(p, 34) : ""}</p><small class="${r ? `${r.kind} ${tone(r)}` : ""}${r?.done ? " done" : ""}">${r ? esc(r.t) : ""}</small></button>`;
       })
       .join("");
     const list = by.get(date);
     const cards = list
-      .map((r) => `<button type="button" class="cd ${r.kind}${r.done ? " done" : ""}" data-k="${key(r)}"><span>${r.done ? CHECK : ""}${esc(r.t)}</span><small>${r.kind === "plan" ? "약속" : "할 일"} ${r.allDay ? "하루 종일" : r.s == null ? "시간 없음" : clock(r.s)}</small></button>`)
+      .map((r) => `<button type="button" class="cd ${r.kind} ${tone(r)}${r.done ? " done" : ""}" data-k="${key(r)}"><span>${r.done ? CHECK : ""}${esc(r.t)}</span><small>${r.kind === "plan" ? "약속" : "할 일"} ${r.allDay ? "하루 종일" : r.s == null ? "시간 없음" : clock(r.s)}</small></button>`)
       .join("");
     const loose = below === "tray";
     const rest = energy() === "rest";
@@ -394,7 +394,7 @@ export function mountCalendar(host, {
     $("cmsg").hidden = true;
     drag.el.classList.add("lift");
     navigator.vibrate?.(15);
-    $("ghost").className = "on " + r.kind;
+    $("ghost").className = `on ${r.kind} ${tone(r)}`;
     drag.slot = document.createElement("div");
     drag.slot.className = "slot";
     drag.auto = setInterval(autoScroll, 30);

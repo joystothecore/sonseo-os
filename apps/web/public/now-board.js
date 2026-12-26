@@ -1224,6 +1224,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     if (!w) return;
     const job = wonJob;
     if (!job || job.evId !== w.evId) return;
+    if (job.undoList) return void job.undoList();
     job.undone = true;
     job.undo();
     if (job.savedReward) L.rewards[job.taskId] = job.savedReward;
@@ -1248,7 +1249,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     render();
   }
 
-  function onTasksComplete({ done, removedTopLevel, stepParents = [] }) {
+  function onTasksComplete({ done, removedTopLevel, stepParents = [], undo: undoTasks }) {
     const steps = stepParents.filter((id) => !done.includes(id));
     if (steps.length) countSteps(steps, 1);
     const unstep = () => steps.length && countSteps(steps, -1);
@@ -1290,6 +1291,22 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
         if (entry.countsToday) L.demoDone = (L.demoDone || 0) + 1;
       }
     }
+    // The same screen as after finishing from the now card, unless something is going on.
+    const T = L.timer;
+    const shown = Boolean(undoTasks) && !T.run && !T.won && !T.aft && !T.play && !$o("cnt").open;
+    const wonId = eventIds[0].evId;
+    if (shown) {
+      const [{ task, reward }] = entries;
+      const same = entries.every((e) => e.reward.t === reward.t);
+      T.won = {
+        t: same ? reward.t : DEFAULT_REWARD.t,
+        m: totalMinutes,
+        done: entries.length > 1 ? `할 일 ${entries.length}개 완료` : `${task.t} 완료`,
+        why: pickWish(L.wishes, task.t),
+        evId: wonId,
+      };
+      wonJob = { evId: wonId, undoList: undoTasks };
+    }
     if (connected()) {
       queueStateChange(["rewards"]);
       flushOutbox();
@@ -1297,11 +1314,17 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       persistLocal();
     }
     render();
+    if (shown) {
+      $o("won").scrollTop = 0;
+      $o("wb").focus({ preventScroll: true });
+    }
 
     return {
+      shown,
       text: `${hm(totalMinutes)}을 얻었어요`,
       undo() {
         unstep();
+        if (L.timer.won?.evId === wonId) L.timer.won = null;
         for (const [tid, rw] of savedRewards) L.rewards[tid] = rw;
         if (connected()) {
           for (const ev of eventIds) {
@@ -2253,6 +2276,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   $o("h2").onclick = () => {
     L.timer.won = null;
     queueStateChange(["timer"]);
+    onNavigateToday();
     render();
     scrollTo(0, 0);
     $c("fin").focus({ preventScroll: true });

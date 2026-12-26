@@ -57,6 +57,12 @@ export function eventRows(raw, today) {
   return rows;
 }
 
+// The owner's colour rule, by the colour an event has in Google Calendar. Tasks have no
+// colour there: one with a deadline takes the deadline colour, any other the task colour.
+const TONES = { 4: "rose", 6: "coral", 11: "coral", 5: "amber", 2: "teal", 7: "teal", 10: "sage", 8: "sky", 9: "sky" };
+export const tone = (r) =>
+  r.done ? "" : r.kind === "plan" ? `c-${TONES[r.raw?.colorId] || "lavender"}` : r.raw?.dl ? "c-gold" : "";
+
 // The date a task sits on. Something planned for a day of rest moves on to the next day.
 export function taskDate(x) {
   if (!x.d) return "";
