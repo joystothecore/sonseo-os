@@ -10,7 +10,7 @@ import { lineIcon } from "./pixel-ui.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "57";
+const SCREEN_VERSION = "58";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
