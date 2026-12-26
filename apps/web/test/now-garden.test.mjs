@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { range } from "../public/pixel-plants.js";
+import { forestPlaces, plantWords, yearPlaces } from "../public/garden-board.js";
 import {
   CAT_VIDEOS,
   MAX_WISHES,
@@ -11,14 +11,13 @@ import {
   cleanWishes,
   dayPlantData,
   gardenQueryFrom,
-  hillData,
+  monthData,
   nextVideoIndex,
   parseYoutubeMessage,
   pickWish,
-  rangeData,
   todayKst,
   todayTopTasks,
-  weekInfo,
+  yearData,
   youtubeEmbedUrl,
 } from "../public/now-model.js";
 
@@ -52,18 +51,10 @@ test("2. cleanWishes removes empty items, deduplicates words, and enforces count
   assert.equal(cleaned[1].w[0].length, MAX_WISH_WORD);
 });
 
-test("3. weekInfo Monday, Korean week label, year boundary, and KST midnight", () => {
-  const dec = weekInfo("2026-12-23"); // Wednesday -> Thu is 2026-12-24
-  assert.equal(dec.mon, "2026-12-21");
-  assert.equal(dec.sun, "2026-12-27");
-  assert.equal(dec.title, "12월 넷째 주");
-
-  // Year boundary: 2026-12-31 is Thursday -> belongs to Dec week 5
-  const yearEnd = weekInfo("2027-01-01");
-  assert.equal(yearEnd.mon, "2026-12-28");
-  assert.equal(yearEnd.sun, "2027-01-03");
-  assert.equal(yearEnd.title, "12월 다섯째 주");
-  assert.equal(gardenQueryFrom("2027-01-01"), "2026-12-21");
+test("3. the garden reads this year and all of last month, and KST midnight", () => {
+  assert.equal(gardenQueryFrom("2026-12-23"), "2026-01-01");
+  assert.equal(gardenQueryFrom("2027-01-31"), "2026-12-01");
+  assert.equal(gardenQueryFrom("2027-02-01"), "2027-01-01");
 
   // KST midnight boundary (2026-12-23T15:00Z = 2026-12-24 00:00 KST)
   assert.equal(todayKst(Date.parse("2026-12-23T14:59:59Z")), "2026-12-23");
@@ -85,37 +76,61 @@ test("4. dayPlantData handles left present, null, missing day, and future day", 
   assert.deepEqual(dayPlantData("2026-12-24", today, daysMap, todayStats), { future: true, done: 0, total: 0 });
 });
 
-test("5. hillData for 28/30/31-day months and rangeData/range() for Jan/Jun/Dec", () => {
-  assert.equal(hillData("2026-02-15", new Map(), { done: 0, left: 0 }).len, 28);
-  assert.equal(hillData("2026-04-10", new Map(), { done: 0, left: 0 }).len, 30);
-  assert.equal(hillData("2026-12-23", new Map(), { done: 0, left: 0 }).len, 31);
+test("5. a month knows its trees and rest days, and days before the first record are neither", () => {
+  const days = new Map([
+    ["2026-12-20", { day: "2026-12-20", done: 3, left: 1 }],
+    ["2026-12-22", { day: "2026-12-22", done: 1, left: 0 }],
+  ]);
+  const dec = monthData("2026-12", "2026-12-23", days, { done: 0, left: 2 });
+  assert.equal(dec.len, 31);
+  assert.equal(dec.start, "2026-12-20");
+  assert.deepEqual(dec.trees, [20, 22]);
+  assert.deepEqual(dec.rests, [21]); // today is not over, so it is not a rest day
+  assert.equal(dec.done, 4);
+  assert.equal(dec.days[18], null);
+  assert.equal(dec.days[23], null);
+  assert.deepEqual(monthData("2026-12", "2026-12-23", new Map(), { done: 0, left: 0 }).rests, []);
+  assert.deepEqual(monthData("2026-12", "2026-12-23", new Map(), { done: 1, left: 0 }).trees, [23]);
+});
 
-  const daysMap = new Map([
+test("5-1. the year's mountain grows with every tree, today's included", () => {
+  const days = new Map([
     ["2026-01-05", { day: "2026-01-05", done: 1, left: 0 }],
     ["2026-06-12", { day: "2026-06-12", done: 2, left: 1 }],
     ["2026-12-01", { day: "2026-12-01", done: 1, left: 0 }],
   ]);
-  const rDec = rangeData("2026-12-23", daysMap, { done: 1, left: 0 });
-  assert.equal(rDec.year, 2026);
-  assert.equal(rDec.currentMonth, 12);
-  assert.equal(rDec.hasMonth(1), true);
-  assert.equal(rDec.hasMonth(2), false);
-  assert.equal(rDec.hasMonth(6), true);
-  assert.equal(rDec.hasMonth(12), false); // current month is drawn dashed, not counted as past mountain
-  assert.equal(rDec.mountainCount, 2);
-  assert.equal(rDec.grown, 2 / 31); // Dec 1 and today
-  assert.equal(rangeData("2026-12-23", new Map(), { done: 0, left: 3 }).grown, 0);
+  const before = yearData("2026-12-23", days, { done: 0, left: 1 });
+  const after = yearData("2026-12-23", days, { done: 1, left: 0 });
+  assert.equal(before.treeCount, 3);
+  assert.equal(after.treeCount, 4);
+  assert.equal(after.months[11].trees, 2);
+  assert.equal(after.passed, 357);
+  assert.equal(after.days[after.passed - 1].done, 1);
+  assert.equal(yearData("2028-03-01", new Map(), { done: 0, left: 0 }).len, 366);
+});
 
-  // Verify range() renders without throwing and differentiates empty vs filled months
-  const filledGrid = range(120, rDec.hasMonth, rDec.currentMonth);
-  const emptyGrid = range(120, () => false, 12);
-  assert.ok(filledGrid.d.some((px, i) => px !== emptyGrid.d[i]));
+test("5-2. every day has its own place in the forest and on the mountain", () => {
+  for (const len of [28, 29, 30, 31]) {
+    const places = forestPlaces(len);
+    assert.deepEqual(places.map((p) => p.day), Array.from({ length: len }, (_, i) => i + 1));
+    assert.equal(places.at(-1).x, 206);
+  }
+  for (const len of [365, 366]) {
+    const places = yearPlaces(len);
+    assert.equal(places.length, len);
+    assert.equal(new Set(places.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)).size, len);
+    assert.equal(places.at(-1).row, 22);
+  }
+});
 
-  // This month's mountain shows at the first tree and only gets bigger
-  const changed = [1 / 31, 0.5, 1].map((grown) =>
-    range(120, () => false, 12, grown).d.filter((px, i) => px !== emptyGrid.d[i]).length);
-  assert.ok(changed[0] > 0);
-  assert.ok(changed[0] < changed[1] && changed[1] < changed[2]);
+test("5-3. the garden's words follow the nine drawings and never blame a rest day", () => {
+  assert.equal(plantWords(0, 3), "쉬어 간 날이에요");
+  assert.equal(plantWords(1, 7), "씨앗을 심었어요");
+  assert.equal(plantWords(6, 7), "첫 꽃이 피었어요");
+  assert.equal(plantWords(8, 12), "꽃이 세 송이 피었어요");
+  assert.equal(plantWords(11, 14), "열매가 열렸어요");
+  assert.equal(plantWords(3, 3), "풍성하게 다 자랐어요");
+  assert.equal(plantWords(7, 7), "꽃과 열매가 가득해요");
 });
 
 test("6. cat video rotation, embed URL safety, and postMessage origin/source validation", () => {

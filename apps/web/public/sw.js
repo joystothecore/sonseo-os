@@ -3,7 +3,7 @@
  * Cache only explicitly listed static files; never cache documents, API data,
  * authentication responses, redirects, query strings, or private responses.
  */
-const SHELL_CACHE = "sonseo-os-shell-v55";
+const SHELL_CACHE = "sonseo-os-shell-v56";
 const STATIC_TYPES = new Map([
   ["/styles.css", "text/css"],
   ["/tasks-model.js", "javascript"],
@@ -19,6 +19,7 @@ const STATIC_TYPES = new Map([
   ["/now-board.js", "javascript"],
   ["/now.css", "text/css"],
   ["/pixel-plants.js", "javascript"],
+  ["/garden-board.js", "javascript"],
   ["/today-model.js", "javascript"],
   ["/today-board.js", "javascript"],
   ["/calendar-model.js", "javascript"],

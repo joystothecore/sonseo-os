@@ -29,7 +29,6 @@ import {
   esc,
   formatHeaderDate,
   gardenQueryFrom,
-  hillData,
   hm,
   learnWant,
   liveTasks,
@@ -48,7 +47,6 @@ import {
   planLabel,
   plantText,
   pruneTimerMaps,
-  rangeData,
   safeHttpUrls,
   stripHttpUrls,
   tidy,
@@ -61,7 +59,6 @@ import {
   todayKst,
   runsToday,
   todayTopTasks,
-  weekInfo,
   youtubeEmbedUrl,
 } from "./now-model.js";
 
@@ -221,7 +218,7 @@ export function mountNow({
   <label for="ut">뭐 하면서 쓸까요?</label><input id="ut" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="uch"></div>
   <span class="q">얼마나 쓸까요?</span><div class="ch" id="umh"></div><button class="go" id="usg" type="submit"></button>
 </form></dialog>
-<dialog id="gar" aria-labelledby="gh"><div class="pg"><div class="ph"><button class="home" id="h4" type="button">처음으로</button><div class="pt3" id="gt" role="tablist"></div><h2 id="gh"></h2><p id="gp"></p><button id="wkb" type="button"></button></div><div id="sc"></div></div></dialog>
+<dialog id="gar" aria-labelledby="gh"></dialog>
 <dialog id="wis" aria-labelledby="wih"><form class="pg" id="wif"><button class="home" id="h5" type="button">처음으로</button><h2 id="wih" style="margin-top:14px">잊지 말아야 할 본질</h2><p class="ld">할 일마다 내용에 맞는 문구가 보여요.<br>한 번만 적어 두면 돼요.</p><div id="wl"></div><p class="tip"><b>이렇게 골라요</b>할 일 제목에 '기출'이 있으면 '기출'을 적어 둔 문구가 나와요. 맞는 단어가 없으면 문구를 비워 둬요.</p><button class="go" id="wis2" type="submit">저장</button></form></dialog>
 <section id="rp" data-no-swipe="true" aria-label="오늘 다시 짜기" hidden><div class="fi" id="rb"></div></section>
 <section id="as" data-no-swipe="true" aria-label="할 일 알림" hidden><div class="fi" id="asb"></div></section>
@@ -292,12 +289,6 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   let videoIframe = null;
   let videoListenTimer = null;
   let videoStatusText = "영상이 끝나면 여기서 멈춰요.";
-  let gardenView = 0;
-  let gardenPrev = 0;
-  let gardenDays = new Map();
-  let gardenError = false;
-  let gardenLoading = false;
-  let gardenSeq = 0;
   let wishDraft = [];
   let wishBase = [];
 
@@ -2790,146 +2781,27 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   };
   $o("cnt").onclose = () => clearTimeout(countdownTimer);
 
-  // Garden, Hill, Range dialog
-  function drawGarden() {
-    const gt = $o("gt");
-    gt.innerHTML = ["정원", "산", "산맥"]
-      .map(
-        (label, i) =>
-          `<button type="button" role="tab" data-gv="${i}" aria-selected="${gardenView === i}">${label}</button>`,
-      )
-      .join("");
-    const sc = $o("sc");
-    const w = sc.clientWidth || 320;
-    const canvas = document.createElement("canvas");
-    const fit = (n) => {
-      const s = Math.max(2, Math.floor(w / n));
-      return [s, Math.ceil(w / s)];
-    };
-    const lab = (text, x, y) => {
-      const b = document.createElement("b");
-      b.textContent = text;
-      b.style.left = `${x}px`;
-      b.style.top = `${y}px`;
-      sc.append(b);
-    };
-    sc.replaceChildren(canvas);
-    sc.className = ["g", "m", "y"][gardenView];
-    $o("wkb").hidden = gardenView !== 0;
-
-    const show = (grid, s) => {
-      canvas.width = grid.w;
-      canvas.height = grid.h;
-      canvas.style.width = `${grid.w * s}px`;
-      canvas.style.height = `${grid.h * s}px`;
-      paintCanvas(canvas, grid);
-      const over = grid.h * s - ($o("gar").clientHeight - sc.offsetTop);
-      canvas.style.marginTop = gardenView && over > 0 ? `${-Math.min(over, 42 * s)}px` : "";
-    };
-
-    const today = todayKst(nowFn());
-    const tState = tasks.getState();
-    const todayStats = {
-      done: getDoneToday(),
-      left: todayTopTasks(tState.items, today).length,
-    };
-
-    if (gardenView === 0) {
-      const info = weekInfo(today, gardenPrev);
-      let sum = 0;
-      const [s, W] = fit(97);
-      show(PX.garden(W), s);
-      for (let i = 0; i < 7; i++) {
-        const dayStr = info.days[i];
-        const pd = dayPlantData(dayStr, today, gardenDays, todayStats);
-        const x = Math.floor((W - 96) / 2) + (i === 6 ? 32 : (i % 3) * 32);
-        const y = 28 + Math.floor(i / 3) * 42;
-        if (!pd.future) {
-          sum += pd.done;
-          paintCanvas(canvas, PX.sprite(PX.stageOf(pd.done, pd.total), pd.done > 0 && pd.done >= pd.total, 0), x, y);
-        }
-        lab(`${"월화수목금토일"[i]}${dayStr === today ? ", 오늘" : ""}`, (x + 16) * s, (y + 32) * s);
-      }
-      $o("gh").textContent = info.title;
-      $o("gp").textContent = gardenError
-        ? "지난 기록을 불러오지 못했어요"
-        : gardenLoading
-          ? "지난 기록을 불러오는 중이에요"
-          : `${info.rangeText}, ${sum}개 해냄`;
-      $o("wkb").textContent = gardenPrev ? "이번 주 보기" : "지난주 보기";
-    } else if (gardenView === 1) {
-      const info = hillData(today, gardenDays, todayStats);
-      const [s, W] = fit(120);
-      show(PX.hill(W, info.len, info.hasDay), s);
-      $o("gh").textContent = `${info.month}월의 산`;
-      $o("gp").textContent = gardenError
-        ? "지난 기록을 불러오지 못했어요"
-        : gardenLoading
-          ? "지난 기록을 불러오는 중이에요"
-          : `지금까지 나무 ${info.treeCount}그루`;
-    } else {
-      const info = rangeData(today, gardenDays, todayStats);
-      const [s, W] = fit(120);
-      show(PX.range(W, info.hasMonth, info.currentMonth, info.grown), s);
-      $o("gh").textContent = `${info.year}년 산맥`;
-      $o("gp").textContent = gardenError
-        ? "지난 기록을 불러오지 못했어요"
-        : gardenLoading
-          ? "지난 기록을 불러오는 중이에요"
-          : [info.mountainCount ? `지금까지 산 ${info.mountainCount}개.` : "", `${info.currentMonth}월 산은 ${info.treeCount ? `나무 ${info.treeCount}그루만큼 자랐어요` : "아직 자라기 전이에요"}`].filter(Boolean).join(" ");
-      for (let i = 0; i < 12; i++) {
-        lab(String(i + 1), (W / 12.6) * (i + 0.8) * s, sc.clientHeight - 15 * s);
-      }
+  // Garden, forest and mountain: their file is read the first time they are opened.
+  let garden = null;
+  async function openGarden() {
+    try {
+      const { mountGarden } = await import("./garden-board.js");
+      garden ||= mountGarden($o("gar"), {
+        getToday: () => todayKst(nowFn()),
+        getStats: (today) => ({ done: getDoneToday(), left: todayTopTasks(tasks.getState().items, today).length }),
+        load: async (today) => {
+          if (!connected()) return [];
+          const res = await api(`/api/now?from=${gardenQueryFrom(today)}&to=${today}`, { timeoutMs: 15000 });
+          return res?.ok && res.data?.ok && Array.isArray(res.data.days) ? res.data.days : null;
+        },
+      });
+    } catch {
+      return say("정원을 열지 못했어요. 잠시 뒤에 다시 눌러 주세요");
     }
+    await garden.open();
   }
-
-  async function loadGardenHistory() {
-    const seq = ++gardenSeq;
-    gardenError = false;
-    gardenLoading = connected();
-    gardenDays = new Map();
-    if (!gardenLoading) {
-      drawGarden();
-      return;
-    }
-    drawGarden();
-    const today = todayKst(nowFn());
-    const from = gardenQueryFrom(today);
-    const res = await api(`/api/now?from=${from}&to=${today}`, { timeoutMs: 15000 });
-    if (seq !== gardenSeq || !$o("gar").open) return;
-    gardenLoading = false;
-    if (!res?.ok || !res.data?.ok || !Array.isArray(res.data.days)) {
-      gardenError = true;
-      drawGarden();
-      return;
-    }
-    gardenDays = new Map(res.data.days.map((d) => [d.day, d]));
-    drawGarden();
-  }
-
+  $c("pl").onclick = openGarden;
   $c("openChat").onclick = () => onNavigateChat();
-  const openGarden = $c("pl").onclick = () => {
-    gardenView = 0;
-    gardenPrev = 0;
-    $o("gar").showModal();
-    $o("gar").scrollTop = 0;
-    loadGardenHistory();
-  };
-  $o("h4").onclick = () => {
-    gardenSeq += 1;
-    $o("gar").close();
-  };
-  $o("gt").onclick = (e) => {
-    const b = e.target.closest("[data-gv]");
-    if (!b) return;
-    gardenView = Number(b.dataset.gv);
-    drawGarden();
-    $o("gt").children[gardenView]?.focus();
-  };
-  $o("wkb").onclick = () => {
-    gardenPrev ^= 1;
-    drawGarden();
-  };
 
   // Wishes dialog (isolated draft state, safe for IME composition)
   function ensureWishTail() {
@@ -3037,7 +2909,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
 
   window.addEventListener?.("message", onYoutubeMessage);
   window.addEventListener?.("resize", () => {
-    if ($o("gar").open) drawGarden();
+    garden?.draw();
   });
 
   // Timers & lifecycle

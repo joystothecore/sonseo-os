@@ -73,7 +73,10 @@ test("the service worker lists files that exist", () => {
 test("the page asks for every module at once, and the worker keeps each of them", () => {
   const files = readdirSync(new URL("../public/", import.meta.url)).filter(f => f.endsWith(".js") && f !== "sw.js").sort();
   const early = [...html.matchAll(/rel="modulepreload" href="\/([^"]+)"/g)].map(m => m[1]).sort();
-  assert.deepEqual(early, files);
+  // The garden is read when it is opened, not at the start.
+  const later = files.filter(f => source("now-board.js").includes(`import("./${f}")`));
+  assert.deepEqual(later, ["garden-board.js"]);
+  assert.deepEqual(early, files.filter(f => !later.includes(f)));
   for (const file of files) assert.ok(source("sw.js").includes(`["/${file}"`), file);
 });
 

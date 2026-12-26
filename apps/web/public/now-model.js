@@ -450,26 +450,11 @@ export function kstDayOfWeek(ymd) {
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
 
-export function weekInfo(today, prevWeeks = 0) {
-  const k = (kstDayOfWeek(today) + 6) % 7;
-  const mon = kstDateAdd(today, -k - prevWeeks * 7);
-  const days = Array.from({ length: 7 }, (_, i) => kstDateAdd(mon, i));
-  const th = days[3];
-  const [, thM, thD] = th.split("-").map(Number);
-  const ordinal = ["첫", "둘", "셋", "넷", "다섯"][Math.ceil(thD / 7) - 1] || "다섯";
-  return {
-    mon,
-    sun: days[6],
-    days,
-    title: `${thM}월 ${ordinal}째 주`,
-    rangeText: `${md(mon)} ~ ${md(days[6])}`,
-  };
-}
-
+// This year and all of last month.
 export function gardenQueryFrom(today) {
   const yearStart = `${String(today).slice(0, 4)}-01-01`;
-  const lastMon = weekInfo(today, 1).mon;
-  return yearStart < lastMon ? yearStart : lastMon;
+  const lastMonth = `${kstDateAdd(`${String(today).slice(0, 7)}-01`, -1).slice(0, 7)}-01`;
+  return yearStart < lastMonth ? yearStart : lastMonth;
 }
 
 export function dayPlantData(dayStr, today, daysMap, todayStats) {
@@ -493,36 +478,62 @@ export function daysInMonth(year, month) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
-export function hillData(today, daysMap, todayStats) {
-  const [year, month, currentDay] = String(today).split("-").map(Number);
-  const len = daysInMonth(year, month);
-  const ym = `${year}-${pad(month)}`;
-  const hasDay = (d) => {
-    if (d < 1 || d > currentDay) return false;
-    const key = `${ym}-${pad(d)}`;
-    return dayPlantData(key, today, daysMap, todayStats).done > 0;
-  };
-  let treeCount = 0;
-  for (let d = 1; d <= currentDay; d++) if (hasDay(d)) treeCount += 1;
-  return { year, month, len, currentDay, hasDay, treeCount };
+// The first day with a record. Days before it were not rest days, they were before the app.
+function firstRecord(daysMap, today, todayStats) {
+  let first = Number(todayStats?.done) > 0 ? today : "";
+  for (const day of daysMap?.keys() || []) if (!first || day < first) first = day;
+  return first;
 }
 
-export function rangeData(today, daysMap, todayStats) {
-  const [year, currentMonth] = String(today).split("-").map(Number);
-  const monthsWithDone = new Set();
-  if (daysMap) {
-    for (const [day, entry] of daysMap.entries()) {
-      if (String(day).startsWith(`${year}-`) && Number(entry?.done) > 0) {
-        monthsWithDone.add(Number(String(day).slice(5, 7)));
-      }
+// One month for the garden and the forest. `days` holds nothing for days still to come and
+// for days before the first record.
+export function monthData(ym, today, daysMap, todayStats) {
+  const [year, month] = String(ym).split("-").map(Number);
+  const len = daysInMonth(year, month);
+  const start = firstRecord(daysMap, today, todayStats);
+  const days = [];
+  const trees = [];
+  const rests = [];
+  let done = 0;
+  for (let d = 1; d <= len; d++) {
+    const day = `${ym}-${pad(d)}`;
+    if (day > today || !start || day < start) {
+      days.push(null);
+      continue;
+    }
+    const p = dayPlantData(day, today, daysMap, todayStats);
+    days.push(p);
+    done += p.done;
+    if (p.done) trees.push(d);
+    else if (day < today) rests.push(d);
+  }
+  return { len, start, days, trees, rests, done };
+}
+
+// One year for the mountain: a tree a day, so it grows with every tree.
+export function yearData(today, daysMap, todayStats) {
+  const year = Number(String(today).slice(0, 4));
+  const days = [];
+  const monthOf = [];
+  const months = [];
+  for (let m = 1; m <= 12; m++) {
+    const info = monthData(`${year}-${pad(m)}`, today, daysMap, todayStats);
+    months.push({ trees: info.trees.length, middle: days.length + 15 });
+    for (const p of info.days) {
+      days.push(p);
+      monthOf.push(m);
     }
   }
-  // This month's mountain rises with every tree and is finished when the month is over.
-  const { treeCount, len } = hillData(today, daysMap, todayStats);
-  const hasMonth = (m) => m < currentMonth && monthsWithDone.has(m);
-  let mountainCount = 0;
-  for (let m = 1; m < currentMonth; m++) if (hasMonth(m)) mountainCount += 1;
-  return { year, currentMonth, hasMonth, mountainCount, treeCount, grown: treeCount / len };
+  const [, m, d] = String(today).split("-").map(Number);
+  return {
+    year,
+    len: days.length,
+    passed: monthOf.indexOf(m) + d,
+    days,
+    monthOf,
+    months,
+    treeCount: months.reduce((n, x) => n + x.trees, 0),
+  };
 }
 
 const FIRST_STEPS = [
