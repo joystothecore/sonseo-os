@@ -3,7 +3,7 @@ import { moment } from "./overdue-model.js";
 import { mountPhoneAlarm, phoneView } from "./phone-alarm.js";
 import { mountReplan } from "./replan-board.js";
 import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from "./tasks-model.js";
-import { artLabel, artNames, artOf, lightRing, plantImage, ringSvg } from "./pixel-ui.js";
+import { WANTS, wantOf, wantSvg, artLabel, artNames, artOf, lightRing, plantImage, ringSvg } from "./pixel-ui.js";
 import * as PX from "./pixel-plants.js";
 import { isNight, mountSky } from "./sky.js";
 import { mountSuggest } from "./suggest-board.js";
@@ -192,7 +192,7 @@ export function mountNow({
 </div></section>
 <section id="aft" aria-label="타이머가 끝난 뒤" hidden><div class="fi" id="ab"></div></section>
 <dialog id="tim" aria-labelledby="timh"><div class="hd"><h2 id="timh">얼마나 할까요?</h2><button type="button" id="timx" aria-label="닫기">✕</button></div><div id="tl" role="radiogroup" aria-labelledby="timh"></div><form class="ask" id="own" hidden><div class="two"><div><label for="ow">몇 분 할까요?</label><input id="ow" type="number" inputmode="numeric" min="1" max="180" required></div><div><label for="or">몇 분 쉴까요?</label><input id="or" type="number" inputmode="numeric" min="1" max="60" required></div></div><button class="go" type="submit">이 시간으로 하기</button></form></dialog>
-<dialog id="no" aria-labelledby="noh"><div id="ok" aria-hidden="true"><span>괜찮아!</span><img data-plant src="/assets/icons/plant-1.svg" width="84" height="105" alt="" /></div><div class="hd"><h2>${icon("cloud", 34, 28)}<span id="noh">하기 싫어</span></h2><button type="button" id="nox" aria-label="닫기">✕</button></div>
+<dialog id="no" aria-labelledby="noh"><div id="ok" aria-hidden="true"><span id="okt">괜찮아!</span><img data-plant src="/assets/icons/plant-1.svg" width="84" height="105" alt="" /></div><div class="hd"><h2>${icon("cloud", 34, 28)}<span id="noh">하기 싫어</span></h2><button type="button" id="nox" aria-label="닫기">✕</button></div>
   <div id="pick">
     <button class="w3" type="button" id="lazy"><i>${icon("drop", 40)}</i><b>그냥 귀찮아</b><span>5분 응급처방, 5분만 하고 그만해도 돼요</span></button>
     <button class="w3" type="button" id="how1"><i>${icon("plant-3", 40)}</i><b>뭐부터 할지 모르겠어</b><span>작은 첫 행동 하나만 알려 줘요</span></button>
@@ -202,13 +202,13 @@ export function mountNow({
   </div>
   <form class="ask" id="fsp" hidden>
     <p class="fq" id="fsq"></p>
-    <div id="fsv"><b id="fsa" tabindex="-1"></b><p>이것만 하면 시작한 거예요.</p></div>
+    <div id="fsv"><b id="fsa" tabindex="-1"></b></div>
     <div id="fse" hidden><label for="fsi">딱 하나, 바로 할 수 있는 것</label><input id="fsi" maxlength="40" autocomplete="off"><small>다음에도 이 할 일에는 이걸 보여 줘요.</small></div>
     <button class="go" id="fsg">이것만 하기</button>
-    <div class="lnk"><button class="skip" type="button" id="fsc">내가 정하기</button><button class="skip" type="button" id="fsb">이전으로</button></div>
+    <button class="go sub" type="button" id="fsc">내가 정하기</button><button class="skip" type="button" id="fsb">이전으로</button>
   </form>
   <form class="ask" id="nof" hidden>
-    <label for="wt">지금 하고 싶은 건 뭐예요?</label><input id="wt" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="wch"></div>
+    <label for="wt">지금 하고 싶은 건 뭐예요?</label><input id="wt" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="wca"></div><div class="ch" id="wch"></div>
     <span class="q">끝내면 얼마나 할까요?</span><div class="ch" id="wmh"></div>
     <button class="go" id="nog" type="submit"></button><button class="skip" type="button" id="prev">이전으로</button>
   </form>
@@ -2613,8 +2613,11 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
 
   function renderNoForm() {
     const t = tidy($o("wt").value);
-    $o("wch").innerHTML = L.wants.map((w) => optBtn("pick", w, w, w === t)).join("");
-    $o("wmh").innerHTML = [15, 30, 60].map((m) => optBtn("len", m, hm(m), m === wantMin)).join("");
+    const kind = wantOf(t);
+    $o("wca").innerHTML = WANTS.map(([w, , rows]) => `<button type="button" data-pick="${w}" aria-pressed="${w === kind}">${wantSvg(rows)}${w}</button>`).join("");
+    // What was typed before stays one press away.
+    $o("wch").innerHTML = L.wants.filter((w) => !WANTS.some(([name]) => name === w)).map((w) => optBtn("pick", w, w, w === t)).join("");
+    $o("wmh").innerHTML = [15, 30, 60].map((m, i) => `<button type="button" data-len="${m}" aria-pressed="${m === wantMin}">${"<i></i>".repeat(i + 1)}${hm(m)}</button>`).join("");
     $o("nog").textContent = t ? `${t} ${hm(wantMin)} 걸고 실행하기` : "실행하기";
     $o("nog").disabled = !t;
   }
@@ -2650,6 +2653,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     firstTarget = { id: x.id, key: currentView.key, title: currentView.step?.t ?? x.t };
     $o("fsp").hidden = true;
     $o("noh").textContent = "하기 싫어";
+    $o("okt").textContent = "괜찮아!";
     $o("no").showModal();
     $o("lazy").focus();
   };
@@ -2657,11 +2661,13 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   $o("want").onclick = () => {
     $o("pick").hidden = true;
     $o("nof").hidden = false;
+    $o("okt").textContent = "같이 걸자!";
     $o("wt").focus();
   };
   $o("prev").onclick = () => {
     $o("nof").hidden = true;
     $o("pick").hidden = false;
+    $o("okt").textContent = "괜찮아!";
     $o("want").focus();
   };
   $o("again").onclick = () => {

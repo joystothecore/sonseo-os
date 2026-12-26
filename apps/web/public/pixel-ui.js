@@ -232,6 +232,27 @@ export const artOf = (text, picked, size) =>
     ? `<img src="${esc(picked)}" width="${size}" height="${size}" alt="">`
     : artSvg(ART[picked] ? picked : autoArt(text), size);
 
+// Quick answers to "what do you feel like doing?", each with its drawing and the kinds of
+// text (see MATCH) that belong to it.
+export const WANTS = [
+  ["게임", ["game", "farm"], ["..kkkkkkkk..", ".kvvvvvvvvk.", "kvvwvvvvrvvk", "kvwwwvvvvvbk", "kvvwvvvvgvvk", "kvvvkkkkkvvk", "kvvk.....kvk", ".kk.......k."]],
+  ["낮잠", ["bed"], ["......bbb.", ".......b..", "......bbb.", ".kkkkkk...", "kwwwwwwkk.", "kwwwwwwwwk", "kppppppppk", ".kkkkkkkk."]],
+  ["유튜브", ["video"], [".kkkkkkkk.", "krrrrrrrrk", "krrrwrrrrk", "krrrwwrrrk", "krrrwwwrrk", "krrrwwrrrk", "krrrwrrrrk", ".kkkkkkkk."]],
+  ["상상력", [], ["....kkkk....", "..kkwwwwkk..", ".kwwwwowwwk.", ".kwwwooowwk.", "kwwooooooowk", "kwwwooooowwk", ".kwwowwowwk.", "..kkkkkkkk.."]],
+];
+const WANT_INK = { k: "#1e1030", v: "#9b63d6", w: "#fff6fb", r: "#ff5f7e", b: "#8fd8ff", g: "#6fd3b0", p: "#ff9fcb", o: "#ffb84d" };
+export const wantSvg = (rows) =>
+  `<svg viewBox="0 0 ${rows[0].length} 8" width="${rows[0].length * 3}" height="24" shape-rendering="crispEdges" aria-hidden="true">${rows
+    .flatMap((row, y) => [...row].map((k, x) => (WANT_INK[k] ? `<path fill="${WANT_INK[k]}" d="M${x} ${y}h1v1h-1z"/>` : "")))
+    .join("")}</svg>`;
+// The answer a text belongs to, or "" when it is something else.
+export const wantOf = (text) => {
+  const t = String(text || "").trim();
+  if (!t) return "";
+  const kind = autoArt(t);
+  return (WANTS.find(([name]) => name === t) || WANTS.find(([, kinds]) => kinds.includes(kind)))?.[0] || "";
+};
+
 // The nine drawings of the plant, for the stages in pixel-plants.js.
 export function plantImage(stage, full = false) {
   if (stage < 6) return stage + 1;

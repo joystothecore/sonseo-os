@@ -798,28 +798,12 @@ dialog::backdrop {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-#fsv p {
-  font-size: 16px;
-  line-height: 24px;
-  color: var(--mute);
-  margin: 0;
-}
 #fse small {
   display: block;
   margin-top: 8px;
   font-size: 14px;
   line-height: 21px;
   color: var(--mute);
-}
-#fsp .lnk {
-  display: flex;
-  justify-content: center;
-  gap: 12px;
-  margin: 8px 0 -8px;
-}
-#fsp .lnk .skip {
-  margin: 0;
-  padding: 0 12px;
 }
 #pick b {
   display: block;
@@ -3110,6 +3094,108 @@ dialog {
 }
 #ok {
   display: none;
+}
+/* The two windows behind it: small first step, and something to look forward to. */
+#no .ask {
+  padding: 0 3px;
+}
+#no .ask label,
+#no .ask .q {
+  margin-top: 14px;
+  font: 400 16px/1.35 var(--font-button);
+}
+#no .ask input {
+  min-height: 50px;
+  margin-top: 11px;
+  padding: 10px 12px;
+  border: 0;
+  background: var(--p-deep);
+  box-shadow: 0 -3px 0 var(--p-line), 0 3px 0 var(--p-line), -3px 0 0 var(--p-line), 3px 0 0 var(--p-line);
+  font-size: 16px;
+  font-weight: 400;
+}
+#no .ask input:focus {
+  box-shadow: 0 -3px 0 var(--p-accent), 0 3px 0 var(--p-accent), -3px 0 0 var(--p-accent), 3px 0 0 var(--p-accent);
+}
+#no .ch {
+  gap: 12px;
+  margin-top: 14px;
+}
+#no .ch:empty {
+  display: none;
+}
+#no .ch button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 12px;
+  background: var(--p-deep);
+  box-shadow: 0 -3px 0 var(--p-line), 0 3px 0 var(--p-line), -3px 0 0 var(--p-line), 3px 0 0 var(--p-line);
+  font: 400 16px/1.35 var(--font-button);
+  overflow-wrap: anywhere;
+}
+#no .ch [aria-pressed="true"] {
+  background: var(--p-accent);
+  box-shadow: 0 -3px 0 var(--p-outline), 0 3px 0 var(--p-outline), -3px 0 0 var(--p-outline), 3px 0 0 var(--p-outline);
+}
+#no :is(#wca, #wmh) {
+  flex-wrap: nowrap;
+}
+#no :is(#wca, #wmh) button {
+  flex: 1 1 0;
+  padding: 0;
+  white-space: nowrap;
+}
+#no #wca button {
+  flex-direction: column;
+  gap: 2px;
+  min-height: 60px;
+}
+/* A small plus for each step of time. */
+#wmh i {
+  width: 9px;
+  height: 9px;
+  background: linear-gradient(var(--p-reward) 0 0) 50% 0 / 3px 9px no-repeat, linear-gradient(var(--p-reward) 0 0) 0 50% / 9px 3px no-repeat;
+}
+#wmh [aria-pressed="true"] i {
+  background: linear-gradient(var(--p-outline) 0 0) 50% 0 / 3px 9px no-repeat, linear-gradient(var(--p-outline) 0 0) 0 50% / 9px 3px no-repeat;
+}
+#no .go {
+  min-height: 54px;
+  margin-top: 16px;
+  font-size: 24px;
+  line-height: 1.25;
+}
+#no .go.sub {
+  margin-top: 12px;
+  color: var(--p-text);
+  background: var(--p-select);
+  box-shadow: var(--card-shadow), inset 0 2px 0 var(--p-line), inset 0 -5px 0 var(--p-deep);
+}
+#no .go[hidden] {
+  display: none;
+}
+#no .skip {
+  min-height: 48px;
+  padding: 0 16px;
+  color: var(--p-text);
+  font: 400 16px/1.35 var(--font-button);
+  text-decoration: none;
+}
+#no #fsp .fq,
+#no #fsv b {
+  text-align: center;
+}
+#no #fsp .fq {
+  font-size: 14px;
+  line-height: 1.35;
+}
+#no #fsv b {
+  font-size: 36px;
+  line-height: 1.3;
+  outline: 0;
 }
 @media (min-height: 720px) {
   #no {

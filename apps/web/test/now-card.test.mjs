@@ -1,3 +1,4 @@
+import { WANTS, wantOf, wantSvg } from "../public/pixel-ui.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stageOf } from "../public/pixel-plants.js";
@@ -231,4 +232,13 @@ test("9. a pending undo takes back time, count and postpone until the server ans
     ),
     { bankDelta: -20, postponeDelta: -1, doneDelta: -1 },
   );
+});
+
+test("a wish lights the drawing it belongs to, and other words light none", () => {
+  assert.deepEqual(WANTS.map(([name]) => wantOf(name)), ["게임", "낮잠", "유튜브", "상상력"]);
+  assert.equal(wantOf("스듀"), "게임");
+  assert.equal(wantOf("드라마 한 편"), "유튜브");
+  assert.equal(wantOf("산책"), "");
+  assert.equal(wantOf(" "), "");
+  for (const [, , rows] of WANTS) assert.match(wantSvg(rows), /^<svg [^>]*aria-hidden="true">(<path [^>]+>)+<\/svg>$/);
 });
