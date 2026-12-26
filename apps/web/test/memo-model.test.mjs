@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, seek, tagsOf, tick, titleOf, unsettled, when } from "../public/memo-model.js";
+import { SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, seek, tagAt, tagsLike, tagsOf, tick, titleOf, unsettled, when } from "../public/memo-model.js";
 
 const memo = (id, content, more = {}) => ({ id, content, links: [], ...more });
 
@@ -116,4 +116,25 @@ test("a thousand tagged memos are worked out quickly", () => {
   const start = performance.now();
   assert.equal(edges(list).length, 999);
   assert.ok(performance.now() - start < 1500);
+});
+
+test("the tag being written is known by the caret; a heading or an address is not one", () => {
+  assert.deepEqual(tagAt("줄\n#테스 뒤", 5), { start: 2, word: "테스" });
+  assert.deepEqual(tagAt("#", 1), { start: 0, word: "" });
+  for (const text of ["# 제목", "a#b", "#여행 ", "https://a.test/#x"]) assert.equal(tagAt(text, text.length), null);
+});
+
+test("tags in use are offered while a syllable is still half typed, the most used first", () => {
+  const list = [memo("a", "#테스트 #여행"), memo("b", "#테스트\n#테니스"), memo("c", "#Trip #테스트")];
+  assert.deepEqual(tagsLike(list, ""), ["테스트", "여행", "테니스", "Trip"].sort((a, b) => (a === "테스트" ? -1 : b === "테스트" ? 1 : a.localeCompare(b, "ko"))));
+  for (const typed of ["ㅌ", "테", "텟", "테ㅅ", "테스", "테슽"]) assert.equal(tagsLike(list, typed)[0], "테스트", typed);
+  assert.deepEqual(tagsLike(list, "텐"), ["테니스"]);
+  assert.deepEqual(tagsLike(list, "여해"), ["여행"]);
+  assert.deepEqual(tagsLike(list, "tr"), ["Trip"]);
+  assert.deepEqual(tagsLike(list, "테스트"), []);
+});
+
+test("empty lines below a title taken from the text are not shown, and boxes keep their line", () => {
+  const m = memo("a", "장보기\n\n- [ ] 우유");
+  assert.deepEqual(face(m), { t: "장보기", rest: "- [ ] 우유", from: 2 });
 });
