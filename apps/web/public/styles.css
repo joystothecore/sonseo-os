@@ -205,8 +205,6 @@ select option {
   flex-direction: column;
   flex: 1;
   width: 100%;
-  max-width: 720px;
-  margin: 0 auto;
   min-height: 100dvh;
 }
 
@@ -768,10 +766,8 @@ textarea:focus {
 .bottom-nav {
   position: fixed;
   bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
   width: 100%;
-  max-width: 720px;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 4px;
@@ -1715,4 +1711,36 @@ textarea {
 #tab-recovery .micro-label {
   font: 700 13px/1.4 var(--font-body);
   letter-spacing: 0;
+}
+
+/* Between a phone and a desktop the bars reach both edges. Pages keep the reading
+   width they had, unless they are laid out for the unfolded screen below. */
+@media (max-width: 1023px) {
+  .main-view {
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+  }
+}
+/* An unfolded phone. The height keeps a folded phone on its side out of this. */
+@media (min-width: 700px) and (max-width: 1023px) and (min-height: 600px) {
+  .top-bar {
+    padding: 0 16px 0 24px;
+  }
+  .main-view:has(#tab-today.active, #tab-tasks.active, #tab-calendar.active, #tab-memo.active, #tab-status.active) {
+    max-width: none;
+    padding-inline: 20px;
+  }
+  #nowFocusCard {
+    --now-height: calc(100dvh - 56px - 14px - 72px - 20px - env(safe-area-inset-bottom, 0px));
+  }
+  #tab-status.active {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 14px 20px;
+  }
+  #tab-status > .tab-title {
+    grid-column: 1 / -1;
+  }
 }

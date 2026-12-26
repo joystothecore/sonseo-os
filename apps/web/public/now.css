@@ -3610,3 +3610,56 @@ dialog {
 .c-sky {
   --tone: #85afcc;
 }
+
+/* Unfolded: the window fills the left side, and the rest of the day sits beside it. */
+@media (min-width: 700px) and (max-width: 1023px) and (min-height: 600px) {
+  :host(#nowFocusCard) {
+    display: grid;
+    grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+    grid-template-rows: repeat(7, auto) 1fr;
+    column-gap: 14px;
+    align-items: start;
+  }
+  :host(#nowFocusCard) > :not(#now) {
+    grid-column: 2;
+  }
+  #now {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    min-height: var(--now-height, 362px);
+    margin-bottom: 3px;
+  }
+  #alr,
+  #rps {
+    width: calc(100% - 6px);
+    margin-top: 3px;
+  }
+  #ctx,
+  #sug,
+  #dayc {
+    margin-top: 3px;
+    margin-bottom: 14px;
+  }
+  #dyl,
+  .few #dyl {
+    max-height: none;
+  }
+  #big {
+    font-size: 40px;
+  }
+  #big.long {
+    font-size: 31px;
+  }
+  /* The picture is taller than wide, so it covers the card by its longer side. */
+  #win {
+    container-type: size;
+  }
+  #win > div {
+    left: 50%;
+    width: max(100cqw, 100cqh * 768 / 1376);
+    transform: translateX(-50%);
+  }
+  #fab {
+    right: 20px;
+  }
+}
