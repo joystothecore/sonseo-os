@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, seek, tagAt, tagsLike, tagsOf, tick, titleOf, unsettled, when } from "../public/memo-model.js";
+import { SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, parts, seek, tagAt, tagsLike, tagsOf, tick, titleOf, unsettled, when, whole } from "../public/memo-model.js";
 
 const memo = (id, content, more = {}) => ({ id, content, links: [], ...more });
 
@@ -137,4 +137,24 @@ test("tags in use are offered while a syllable is still half typed, the most use
 test("empty lines below a title taken from the text are not shown, and boxes keep their line", () => {
   const m = memo("a", "장보기\n\n- [ ] 우유");
   assert.deepEqual(face(m), { t: "장보기", rest: "- [ ] 우유", from: 2 });
+});
+
+test("a memo is split for writing and put together again without losing a line", () => {
+  for (const content of ["장보기\n\n- [ ] 우유", "# 장보기\n우유", "[주간 회의] 자료", "- [ ] 우유\n빵", "#여행\n표 예약\n짐", "가".repeat(40), "한 줄"]) {
+    const p = parts(memo("a", content));
+    assert.deepEqual(whole({ ...p, was: p.title }, p.title, p.body), { content }, content);
+  }
+  assert.deepEqual(parts(memo("a", "본문", { title: "제목" })), { title: "제목", head: null, body: "본문" });
+  assert.deepEqual(parts(memo("a", "# 장보기\n우유")), { title: "장보기", head: "# 장보기", body: "우유" });
+  assert.equal(parts(memo("a", "")).title, "");
+});
+
+test("a new title replaces the line it was read from, or becomes a real title when it cannot", () => {
+  const p = parts(memo("a", "# 장보기\n우유"));
+  const put = (title, body = p.body) => whole({ ...p, was: p.title }, title, body);
+  assert.deepEqual(put("마트"), { content: "# 마트\n우유", head: "# 마트" });
+  assert.deepEqual(put("장보기", "우유\n빵"), { content: "# 장보기\n우유\n빵" });
+  assert.deepEqual(put("가".repeat(30)), { content: "우유", title: "가".repeat(30), head: null });
+  assert.deepEqual(put(""), { content: "우유", head: null });
+  assert.deepEqual(whole({ head: null, was: "가" }, "나", "본문"), { content: "본문", title: "나" });
 });

@@ -363,6 +363,12 @@ export function createInMemoryOperationalStore() {
       }
     },
 
+    async paintMemo({ ownerId, memoId, color }) {
+      const memo = memos.find((m) => m.id === memoId && m.owner_id === ownerId && !m.deleted_at);
+      if (memo) memo.color = color;
+      return !!memo;
+    },
+
     async setMemoDeleted({ ownerId, memoId, deletedAt }) {
       const memo = memos.find((m) => m.id === memoId && m.owner_id === ownerId);
       if (!memo) return false;
@@ -1737,6 +1743,12 @@ export function createD1OperationalStore(db) {
         `UPDATE memos SET board_x = ?, board_y = ?, color = COALESCE(color, ?)
          WHERE id = ? AND owner_id = ? AND deleted_at IS NULL${onlyEmpty ? " AND board_x IS NULL" : ""}`
       ).bind(x, y, color ?? null, id, ownerId)));
+    },
+
+    async paintMemo({ ownerId, memoId, color }) {
+      const result = await db.prepare("UPDATE memos SET color = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL")
+        .bind(color, memoId, ownerId).run();
+      return result.meta.changes === 1;
     },
 
     async setMemoDeleted({ ownerId, memoId, deletedAt }) {

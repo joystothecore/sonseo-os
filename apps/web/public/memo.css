@@ -96,7 +96,7 @@
 }
 #cmp input,
 #cmp textarea,
-input#nh {
+#nh {
   display: block;
   width: 100%;
   padding: 0;
@@ -399,10 +399,46 @@ code {
 #nh {
   flex: none;
   height: auto;
+  field-sizing: content;
+  max-height: 3.9em;
+  resize: none;
   font: 400 26px/1.3 var(--font-title);
   overflow-wrap: anywhere;
 }
-.read {
+/* On a short screen, as with the keyboard up, one memo still fits with its buttons in sight. */
+@media (max-width: 1023px) and (max-height: 639px) {
+  #memo:has(#one:not([hidden])) {
+    height: max(340px, calc(100dvh - 142px - env(safe-area-inset-bottom, 0px)));
+  }
+}
+/* The four papers to choose from */
+#nc {
+  display: flex;
+}
+#nc button {
+  width: 36px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+}
+#nc i {
+  width: 20px;
+  height: 20px;
+  background: var(--k);
+}
+#nc [aria-pressed="true"] i {
+  outline: 3px solid var(--p-text);
+  outline-offset: 2px;
+}
+@media (max-width: 379px) {
+  #one .nt {
+    gap: 4px;
+  }
+  #nc button {
+    width: 28px;
+  }
+}
+.paper {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -416,7 +452,7 @@ code {
 .read .empty {
   color: inherit;
 }
-.read p {
+.read :is(p, blockquote) {
   margin: 0 0 4px;
 }
 .read :is(h4, h5, h6) {
@@ -446,10 +482,19 @@ code {
 .read :focus-visible {
   outline-color: var(--p-outline);
 }
+.read {
+  cursor: text;
+}
 #nb {
-  flex: 1;
-  min-height: 0;
-  line-height: 1.6;
+  width: 100%;
+  border: 0;
+  outline: 0;
+  resize: none;
+  caret-color: currentColor;
+}
+#nb::placeholder {
+  color: inherit;
+  opacity: 0.75;
 }
 .tb {
   flex: none;
@@ -487,11 +532,21 @@ code {
 }
 .ch1 {
   flex: none;
-  max-width: 200px;
+  display: flex;
+  max-width: 220px;
+  padding: 0;
+}
+.ch1 button {
+  min-height: 40px;
   padding: 0 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ch1 button + button {
+  flex: none;
+  padding: 0 12px 0 0;
+  color: var(--p-text-sub);
 }
 
 /* Tags in use, under the # being written */
@@ -605,9 +660,9 @@ code {
   outline: 2px solid var(--p-accent-soft);
   font: 400 15px/1.4 var(--font-button);
 }
-/* Over one memo it stays above the two buttons, so saving again is never blocked. */
+/* Over one memo it lies on the paper, so saving again and the chips are never blocked. */
 #memo:has(#one:not([hidden])) ~ #cmsg {
-  bottom: calc(150px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(236px + env(safe-area-inset-bottom, 0px));
 }
 #cmsg button {
   flex: none;
