@@ -9,9 +9,10 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.util.SizeF;
 
-import java.time.ZonedDateTime;
 import java.time.Instant;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,10 +31,14 @@ final class Picture {
     private static final int BEVEL = 0xffe3c2ff;
     private static final float EDGE = 4;
     private static final float BUTTON = 48;
-    /** Narrower than this there is no room for words beside the window. */
-    private static final float WIDE = 240;
+    /** The approved sizes. A larger widget shows the same drawing larger, not emptier. */
+    private static final SizeF WIDE = new SizeF(372, 184);
+    private static final SizeF NARROW = new SizeF(176, 184);
 
     final Bitmap bitmap;
+    /** The size of the drawing in its own units, which the places below are in. */
+    final float w;
+    final float h;
     /** Where the buttons are, or null when the picture has none. */
     RectF main;
     RectF other;
@@ -45,19 +50,31 @@ final class Picture {
     private final Typeface small;
     private final Typeface thin;
 
-    Picture(Context c, Face face, float w, float h, float density, long now) {
+    /** @param zoom how large the owner wants the contents, 1 being as approved */
+    Picture(Context c, Face face, SizeF size, float zoom, float density, long now) {
         this.c = c;
         big = c.getResources().getFont(R.font.title);
         small = font("pfstardust-extrabold.ttf");
         thin = font("pfstardust-regular.ttf");
-        bitmap = Bitmap.createBitmap(Math.max(1, Math.round(w * density)), Math.max(1, Math.round(h * density)),
+        // By shape first: a fold may name the size on its large screen and show it on the small one.
+        boolean wide = size.getWidth() >= 240 && size.getWidth() >= size.getHeight() * 1.25f;
+        SizeF usual = wide ? WIDE : NARROW;
+        float scale = Math.max(1, Math.min(size.getWidth() / usual.getWidth(), size.getHeight() / usual.getHeight()));
+        scale *= zoom;
+        // Never so large that the words or the button lose their place.
+        scale = Math.min(scale, Math.min(size.getWidth() / (wide ? 240 : 110), size.getHeight() / 100));
+        w = size.getWidth() / scale;
+        h = size.getHeight() / scale;
+        bitmap = Bitmap.createBitmap(Math.max(1, Math.round(size.getWidth() * density)),
+                Math.max(1, Math.round(size.getHeight() * density)),
                 Bitmap.Config.ARGB_8888);
         canvas = new Canvas(bitmap);
-        canvas.scale(density, density);
-        canvas.drawColor(GROUND);
-        if (w >= WIDE) wide(face, w, h, now);
-        else narrow(face, w, h, now);
-        frame(w, h, density);
+        canvas.scale(density * scale, density * scale);
+        // The outline itself lies on top of the picture, with the phone's own round corners.
+        canvas.drawColor(OUTLINE);
+        fill(GROUND, EDGE, EDGE, w - EDGE, h - EDGE);
+        if (wide) wide(face, now);
+        else narrow(face, now);
     }
 
     /** These two may not be in a public repository, so a build may be without them. */
@@ -69,7 +86,7 @@ final class Picture {
         }
     }
 
-    private void wide(Face f, float w, float h, long now) {
+    private void wide(Face f, long now) {
         float pane = 2 * Math.round(Math.max(72, Math.min(132, w * (w < 300 ? .29f : .323f))) / 2);
         window(new RectF(EDGE, EDGE, EDGE + pane, h - EDGE), f.plant(), now);
         float x = EDGE + pane + 16;
@@ -107,7 +124,7 @@ final class Picture {
         if (!f.line().isEmpty()) line(thin, 14, TEXT_SUB, f.line(), x, y + 4, room);
     }
 
-    private void narrow(Face f, float w, float h, long now) {
+    private void narrow(Face f, long now) {
         // A low one keeps a window worth looking at and one line of words.
         float words = h >= 160 ? 72 : 48;
         window(new RectF(EDGE, EDGE, w - EDGE, h - EDGE - words), f.plant(), now);
@@ -214,17 +231,6 @@ final class Picture {
         fill(BEVEL, at.left + 3, at.top + 3, at.right - 3, at.top + 5);
         fill(ACCENT_DEEP, at.left + 3, at.bottom - 7, at.right - 3, at.bottom - 3);
         text(big, size, OUTLINE, text, at.left + 17, middle(big, size, at) - 1);
-    }
-
-    private void frame(float w, float h, float density) {
-        float radius = c.getResources().getDimension(android.R.dimen.system_app_widget_background_radius)
-                / c.getResources().getDisplayMetrics().density;
-        paint.setStyle(Paint.Style.STROKE);
-        // The outer half is cut away by the round corners of the widget itself.
-        paint.setStrokeWidth(EDGE * 2);
-        paint.setColor(OUTLINE);
-        canvas.drawRoundRect(0, 0, w, h, radius, radius, paint);
-        paint.setStyle(Paint.Style.FILL);
     }
 
     private void window(RectF at, int plant, long now) {

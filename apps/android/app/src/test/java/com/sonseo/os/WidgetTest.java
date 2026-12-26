@@ -191,24 +191,105 @@ public class WidgetTest {
     }
 
     private View inflate(Face f, float w, float h) {
-        return NowWidget.views(c, f, List.of(new SizeF(w, h)), Phone.now()).apply(c, new FrameLayout(c));
+        return NowWidget.views(c, f, List.of(new SizeF(w, h)), 1, Phone.now()).apply(c, new FrameLayout(c));
     }
 
     @Test
     public void buttonsStayWholeAndTallAtEverySize() throws Exception {
         Face f = push(view(new JSONObject(), PhoneTest.task("a", "16:00", 1)
                 .put("title", "아주아주아주긴이름을가진할일 그리고 또 아주 길게 이어지는 이름 😀😀😀😀😀")).put("mode", "low"));
-        for (float[] s : new float[][] {{372, 184}, {250, 110}, {300, 100}, {440, 400}, {176, 184}, {110, 100}, {150, 110}}) {
-            Picture p = new Picture(c, f, s[0], s[1], 1, Phone.now());
-            if (s[0] < 240) {
-                assertNull(p.main);
-                continue;
+        for (float[] s : new float[][] {{372, 184}, {250, 110}, {300, 100}, {560, 300}, {176, 184}, {110, 100}, {150, 110}, {280, 300}}) {
+            for (int percent = ZoomActivity.LEAST; percent <= ZoomActivity.MOST; percent += ZoomActivity.STEP) {
+                SizeF size = new SizeF(s[0], s[1]);
+                Picture p = new Picture(c, f, size, percent / 100f, 1, Phone.now());
+                String at = size + " " + percent;
+                assertEquals(at, s[0], p.bitmap.getWidth(), 0);
+                if (s[0] < s[1] * 1.25f || s[0] < 240) {
+                    assertNull(at, p.main);
+                    continue;
+                }
+                assertTrue(at, p.main.height() >= 48 && p.main.top >= 20 && p.main.bottom <= p.h - 4);
+                assertTrue(at, p.main.right <= p.w - 4);
+                if (p.other != null) assertTrue(at, p.other.left >= p.main.right && p.other.right <= p.w - 4);
+                if (p.w >= 300) assertNotNull(at, p.other);
             }
-            assertTrue(p.main.height() >= 48 && p.main.top >= 20 && p.main.bottom <= s[1] - 4);
-            if (s[0] < 300) continue;
-            assertTrue(s[0] + " " + p.other, p.other.left >= p.main.right && p.other.right <= s[0] - 4);
-            assertTrue(p.other.height() >= 48);
         }
+    }
+
+    /** The home screen may show the picture at another size than it named. */
+    @Test
+    public void buttonsLieOnTheirDrawingAtAnySize() throws Exception {
+        Face f = push(view(new JSONObject(), PhoneTest.task("a", "16:00", 1)));
+        for (float zoom : new float[] {.7f, 1, 1.2f}) {
+            SizeF named = new SizeF(560, 300);
+            Picture p = new Picture(c, f, named, zoom, 1, Phone.now());
+            for (int[] shown : new int[][] {{560, 300}, {358, 192}}) {
+                View v = NowWidget.views(c, f, List.of(named), zoom, Phone.now()).apply(c, new FrameLayout(c));
+                v.measure(View.MeasureSpec.makeMeasureSpec(shown[0], View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(shown[1], View.MeasureSpec.EXACTLY));
+                v.layout(0, 0, shown[0], shown[1]);
+                for (int id : new int[] {R.id.main, R.id.other}) {
+                    var drawn = id == R.id.main ? p.main : p.other;
+                    View b = v.findViewById(id);
+                    android.graphics.Rect at = new android.graphics.Rect(0, 0, b.getWidth(), b.getHeight());
+                    ((FrameLayout) v).offsetDescendantRectToMyCoords(b, at);
+                    assertEquals(drawn.left * shown[0] / p.w, at.left, 2);
+                    assertEquals(drawn.right * shown[0] / p.w, at.right, 2);
+                    assertTrue(at.top <= drawn.top * shown[1] / p.h + 2 && at.bottom == shown[1]);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void theOwnerSetsTheSizeOfOneWidget() {
+        var widgets = shadowOf(c.getSystemService(AppWidgetManager.class));
+        int id = widgets.createWidget(NowWidget.class, R.layout.widget);
+        int second = widgets.createWidget(NowWidget.class, R.layout.widget);
+        var info = new android.appwidget.AppWidgetProviderInfo();
+        info.provider = new android.content.ComponentName(c, NowWidget.class);
+        widgets.addBoundWidget(id, info);
+        Intent open = new Intent(c, ZoomActivity.class).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
+        var screen = Robolectric.buildActivity(ZoomActivity.class, open).setup();
+        assertEquals(android.app.Activity.RESULT_OK, shadowOf(screen.get()).getResultCode());
+        android.widget.SeekBar bar = find(screen.get().getWindow().getDecorView(), android.widget.SeekBar.class);
+        assertEquals((100 - ZoomActivity.LEAST) / ZoomActivity.STEP, bar.getProgress());
+        bar.setProgress(bar.getMax());
+        assertEquals(1.5f, NowWidget.zoom(c, id), 0);
+        assertEquals(1, NowWidget.zoom(c, second), 0);
+        Phone.save(c, "{\"on\":true}");
+        assertEquals(1.5f, NowWidget.zoom(c, id), 0);
+        new NowWidget().onDeleted(c, new int[] {id});
+        assertEquals(1, NowWidget.zoom(c, id), 0);
+    }
+
+    private static <T> T find(View v, Class<T> kind) {
+        if (kind.isInstance(v)) return kind.cast(v);
+        if (v instanceof android.view.ViewGroup g) {
+            for (int i = 0; i < g.getChildCount(); i++) {
+                T hit = find(g.getChildAt(i), kind);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    @Test
+    public void thePageColoursThePhonesBars() {
+        var screen = Robolectric.buildActivity(MainActivity.class).setup().get();
+        View page = ((android.view.ViewGroup) screen.findViewById(android.R.id.content)).getChildAt(0);
+        int usual = c.getColor(R.color.ground);
+        assertBars(page, usual, usual);
+        screen.bars("#1c1430", "#453359");
+        assertBars(page, 0xff1c1430, 0xff453359);
+        screen.bars("red", null);
+        assertBars(page, usual, usual);
+    }
+
+    private static void assertBars(View page, int top, int bottom) {
+        var colors = ((android.graphics.drawable.GradientDrawable) page.getBackground()).getColors();
+        assertEquals(top, colors[0]);
+        assertEquals(bottom, colors[3]);
     }
 
     @Test
