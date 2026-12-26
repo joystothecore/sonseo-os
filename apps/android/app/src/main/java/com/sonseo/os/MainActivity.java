@@ -219,9 +219,11 @@ public class MainActivity extends Activity {
             chosen(null);
             filesAsked = answer;
             boolean picture = asked.getAcceptTypes().length > 0 && asked.getAcceptTypes()[0].startsWith("image/");
-            // The phone's own list also holds Google Drive, when that app is there.
-            Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(picture ? "image/*" : "*/*")
+            // For pictures, the gallery and Google Photos: asked for content, the phone only offers its
+            // list of files. That list is for the rest, and holds Google Drive when that app is there.
+            Intent pick = (picture
+                    ? new Intent(Intent.ACTION_PICK).setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+                    : new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, asked.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
             Intent list = Intent.createChooser(pick, picture ? "사진 넣기" : "파일 넣기");
             if (picture) {

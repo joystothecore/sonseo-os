@@ -22,7 +22,7 @@ const L = [..."ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"];
 const V = "ㅏ ㅐ ㅑ ㅒ ㅓ ㅔ ㅕ ㅖ ㅗ ㅗㅏ ㅗㅐ ㅗㅣ ㅛ ㅜ ㅜㅓ ㅜㅔ ㅜㅣ ㅠ ㅡ ㅡㅣ ㅣ".split(" ");
 const T = " ㄱ ㄲ ㄱㅅ ㄴ ㄴㅈ ㄴㅎ ㄷ ㄹ ㄹㄱ ㄹㅁ ㄹㅂ ㄹㅅ ㄹㅌ ㄹㅍ ㄹㅎ ㅁ ㅂ ㅂㅅ ㅅ ㅆ ㅇ ㅈ ㅊ ㅋ ㅌ ㅍ ㅎ".split(" ");
 const PAIRS = { ㄳ: "ㄱㅅ", ㄵ: "ㄴㅈ", ㄶ: "ㄴㅎ", ㄺ: "ㄹㄱ", ㄻ: "ㄹㅁ", ㄼ: "ㄹㅂ", ㄽ: "ㄹㅅ", ㄾ: "ㄹㅌ", ㄿ: "ㄹㅍ", ㅀ: "ㄹㅎ", ㅄ: "ㅂㅅ" };
-const keys = (t) =>
+export const keys = (t) =>
   flat(t).replace(/[가-힣ㄱ-ㅎ]/g, (c) => {
     const n = c.charCodeAt(0) - 0xac00;
     return n < 0 ? PAIRS[c] || c : L[Math.floor(n / 588)] + V[Math.floor((n % 588) / 28)] + T[n % 28];
@@ -132,13 +132,16 @@ export function kin(memo, memos) {
   const tags = tagsOf(memo);
   return tags.size ? memos.filter((m) => m.id !== memo.id && [...tagsOf(m)].some((t) => tags.has(t))) : [];
 }
-// The lines to draw, as [a, b, only a tag joins them]. Memos with the same tag are joined into one
-// group by the shortest lines that reach them all, because a line for every pair would hide the board.
+// The lines to draw, as [a, b, a tag joins them, there is one of the other kind too]. Memos with the
+// same tag are joined into one group by the shortest lines that reach them all, because a line for every
+// pair would hide the board. A pair that is also joined by hand gets both lines, so a tag's line never
+// breaks off on the way.
 export function edges(memos) {
-  const seen = new Map();
+  const hand = new Map();
+  const tags = new Map();
   const add = (a, b, tag = false) => {
-    const key = a.id < b.id ? `${a.id} ${b.id}` : `${b.id} ${a.id}`;
-    if (a !== b && !seen.has(key)) seen.set(key, [a, b, tag]);
+    const [first, second] = a.id < b.id ? [a, b] : [b, a];
+    if (a !== b) (tag ? tags : hand).set(`${first.id} ${second.id}`, [first, second, tag]);
   };
   const byId = new Map(memos.map((m) => [m.id, m]));
   const byName = new Map();
@@ -164,7 +167,7 @@ export function edges(memos) {
       for (const [m, near] of away) if (far(next, m) < near.d) away.set(m, { d: far(next, m), to: next });
     }
   }
-  return [...seen.values()];
+  return [...hand, ...tags].map(([key, line]) => [...line, hand.has(key) && tags.has(key)]);
 }
 
 // ---- Markdown. The text is escaped first, so nothing in a memo becomes a tag ----

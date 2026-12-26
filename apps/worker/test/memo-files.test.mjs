@@ -119,3 +119,34 @@ test("the web address passes on throwing a memo away", async () => {
   await onRequest({ request: new Request("https://web.test/api/memos/memo_1", { method: "DELETE" }), env });
   assert.equal(got, "DELETE");
 });
+
+test("a page tells its title and first words, and only public addresses are asked", async () => {
+  const pages = {
+    "https://www.threads.com/share/AbC": new Response("", { status: 302, headers: { location: "/@sample/post/ABCdef1?x=1" } }),
+    "https://www.threads.com/@sample/post/ABCdef1?x=1": new Response(`<html><head><script>var a='<meta property="og:title" content="틀림">'</script><meta property="og:title" content="견본 (&#064;sample) on Threads"/><meta content='선반은 &quot;벽 색&quot;으로.&#10;둘째 줄 > 끝' property='og:description'><meta property="og:image" content="/a.jpg?x=1&amp;y=2"></head><body>`, { headers: { "content-type": "text/html; charset=utf-8" } }),
+    "https://www.instagram.com/p/ABCdef1/": new Response("", { status: 302, headers: { location: "https://www.instagram.com/accounts/login/?next=x" } }),
+    "https://www.instagram.com/accounts/login/?next=x": new Response("<title>Login</title>", { headers: { "content-type": "text/html" } }),
+    "https://old.test-page.kr/": new Response(new Uint8Array([...Buffer.from('<meta charset="euc-kr"><title>'), 0xb0, 0xa1, ...Buffer.from("</title>")]), { headers: { "content-type": "text/html" } }),
+    "https://sly.example.com/": new Response("", { status: 302, headers: { location: "https://169.254.169.254/" } }),
+  };
+  const { req, seen } = setup({ answer: (c) => pages[c.url] });
+  const ask = async (address) => {
+    const res = await req("GET", "preview?kind=link&id=" + encodeURIComponent(address));
+    return { status: res.status, ...(await res.json()) };
+  };
+  const post = await ask("https://www.threads.com/share/AbC");
+  assert.deepEqual([post.title, post.text, post.picture], ["견본 (@sample) on Threads", '선반은 "벽 색"으로.\n둘째 줄 > 끝', "https://www.threads.com/a.jpg?x=1&y=2"]);
+  assert.equal(post.url, "https://www.threads.com/@sample/post/ABCdef1?x=1");
+  const closed = await ask("https://www.instagram.com/p/ABCdef1/");
+  assert.deepEqual([closed.title, closed.url], ["", "https://www.instagram.com/p/ABCdef1/"]);
+  assert.equal((await ask("http://old.test-page.kr/")).title, "가");
+  const before = seen.length;
+  assert.equal((await ask("https://sly.example.com/")).status, 404);
+  assert.equal(seen.length, before + 1);
+  for (const no of ["https://127.0.0.1/", "https://[::1]/", "https://2130706433/", "https://localhost/", "https://a.internal/", "https://a.example.com:8443/", "https://me:pw@a.example.com/", "ftp://a.example.com/", "javascript:1"]) {
+    assert.equal((await ask(no)).status, 400, no);
+  }
+  assert.equal(seen.length, before + 1);
+  assert.equal((await ask("https://api.test/api/memos")).status, 404);
+  assert.equal(seen.length, before + 1);
+});

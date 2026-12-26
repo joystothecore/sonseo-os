@@ -14,6 +14,8 @@ test("videos and posts are known by their address, and nothing else is", () => {
   assert.equal(site("https://x.com/sample/status/12?s=20").id, "sample/12");
   assert.match(site("https://www.instagram.com/sample/reel/ABCdef1/?igsh=1").frame, /^https:\/\/www\.instagram\.com\/reel\/ABCdef1\/embed/);
   assert.match(site("https://www.threads.net/@sample/post/ABCdef1").frame, /^https:\/\/www\.threads\.com\/@sample\/post\/ABCdef1\/embed$/);
+  assert.match(site("https://www.threads.com/t/ABCdef1/").frame, /\/t\/ABCdef1\/embed$/);
+  assert.equal(site("https://www.threads.com/%40sample/post/ABCdef1?xmt=1").id, "ABCdef1");
   assert.equal(site("https://www.tiktok.com/@sample/video/12").id, "sample/12");
   for (const no of ["https://youtube.com.other.test/watch?v=aaaaaaaaaaa", "https://x.com/sample", "https://www.instagram.com/sample/", "https://youtu.be/short", "javascript:alert(1)", "말"]) assert.equal(site(no), null, no);
   assert.match(frame(site("https://youtu.be/aaaaaaaaaaa")), /referrerpolicy="strict-origin-when-cross-origin"/);
@@ -46,6 +48,8 @@ test("a file goes below the line being written, or to the end when the text has 
   assert.equal(insert("가\n나", "새", { at: 0, line: "가" }).text, "가\n새\n나");
   assert.equal(insert("다른\n나", "새", { at: 0, line: "가" }).text, "다른\n나\n새");
   assert.equal(insert("", "새", null).text, "새");
+  // An empty line is used, not left behind.
+  assert.equal(insert("가\n\n나", "새", { at: 1, line: "" }).text, "가\n새\n나");
   assert.equal(token({ name: "견본 [책상] (1).png", type: "image/png", size: 2048 }, "syntheticFile_001"), '![견본 책상 1.png](drive:syntheticFile_001 "2KB")');
   assert.equal(without(`가\n${PIC}\n나`, "syntheticFile_001"), "가\n나");
   assert.equal(without(`가 ${DOC}\n${PIC}`, "syntheticFile_002"), `가 \n${PIC}`);

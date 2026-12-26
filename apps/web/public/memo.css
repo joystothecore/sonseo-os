@@ -126,6 +126,43 @@
 .bt {
   flex: none;
 }
+.bt > .pb:only-child {
+  width: 100%;
+}
+/* What can be put into a memo */
+.tl {
+  flex: none;
+  display: flex;
+  margin: 0 -4px;
+}
+.tl button {
+  flex: 1;
+  min-width: 0;
+  min-height: 46px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--p-accent-soft);
+  font: 400 13px/1.2 var(--font-button);
+}
+.tl button:active {
+  background: var(--p-select);
+}
+.tl svg {
+  width: 24px;
+  height: 24px;
+}
+#cu .mup {
+  margin: 0 0 6px;
+}
+#cu .mup > span {
+  background: var(--p-line);
+}
+#cu .mup i {
+  background: var(--p-accent);
+}
 .bt .pb {
   margin: 0;
   padding: 0 6px;
@@ -156,6 +193,7 @@
 }
 .full #mh,
 .full #cmp,
+.full #tl,
 .full #mnote,
 .full .bt {
   display: none;
@@ -180,6 +218,8 @@
   overflow: visible;
 }
 #ln line {
+  /* A line that has another beside it moves over by --ox and --oy, the same on the screen at any size. */
+  transform: translate(calc(var(--ox, 0) * var(--iz, 1) * 1px), calc(var(--oy, 0) * var(--iz, 1) * 1px));
   stroke: var(--p-accent);
   stroke-width: 3;
   stroke-dasharray: 6 4;
@@ -188,17 +228,14 @@
   stroke: var(--p-reward);
   stroke-width: 4;
 }
-/* Memos that only share a tag: green dots. */
+/* Memos that share a tag: green, in shorter dashes. */
 #ln .tg {
   stroke: var(--p-leaf);
-  stroke-dasharray: 3 6;
+  stroke-dasharray: 4 4;
 }
 .map #ln line {
   stroke-dasharray: none;
   stroke-width: calc(2px * var(--iz));
-}
-.map #ln .tg {
-  stroke-dasharray: calc(2px * var(--iz)) calc(5px * var(--iz));
 }
 #none {
   position: absolute;
@@ -496,13 +533,6 @@ code {
   color: inherit;
   opacity: 0.75;
 }
-.tb {
-  flex: none;
-  margin: 3px;
-  gap: 8px;
-  flex-wrap: nowrap;
-}
-.tb button,
 .ch1 {
   flex: 1;
   min-height: 40px;
@@ -510,9 +540,6 @@ code {
   background: var(--p-deep);
   box-shadow: 0 -3px 0 var(--p-line), 0 3px 0 var(--p-line), -3px 0 0 var(--p-line), 3px 0 0 var(--p-line);
   font: 400 15px/1.3 var(--font-button);
-}
-.tb button {
-  padding: 0;
 }
 #one h3 {
   flex: none;
@@ -639,6 +666,21 @@ code {
 .msns q[hidden] {
   display: none;
 }
+/* What a page says about itself */
+.mpage img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.91;
+  margin-bottom: 8px;
+  object-fit: cover;
+  background: #1e103022;
+}
+.mpage q {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .mhere {
   display: flex;
   gap: 20px;
@@ -701,10 +743,6 @@ code {
   height: 100%;
   background: var(--p-outline);
 }
-.tb .hot {
-  color: var(--p-outline);
-  background: var(--p-accent);
-}
 .mpk {
   display: block;
   width: 100%;
@@ -721,10 +759,6 @@ code {
   margin: 0;
   font-size: 17px;
 }
-.sheet form.mpk label {
-  margin: 0;
-  font-size: 17px;
-}
 a.mpk {
   display: flex;
   align-items: center;
@@ -733,15 +767,6 @@ a.mpk {
   display: block;
   font: 400 14px/1.4 var(--font-body);
   color: var(--p-text-sub);
-}
-.mpk input[type="file"] {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-.mpk:focus-within:not(form) {
-  outline: 2px solid var(--p-accent);
 }
 #mpu .hint {
   margin: 6px 0 0;
@@ -790,6 +815,28 @@ a.mpk {
   text-overflow: ellipsis;
   white-space: nowrap;
   font: 400 16px/1.3 var(--font-button);
+}
+#tgs [data-tool] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  white-space: normal;
+}
+#tgs [data-tool] :is(svg, i) {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--p-accent-soft);
+}
+#tgs small {
+  display: block;
+  font: 400 14px/1.35 var(--font-body);
+  color: var(--p-text-sub);
+}
+#tgs:has([data-tool]) {
+  width: min(300px, calc(100vw - 20px));
+  max-width: none;
 }
 #tgs [aria-selected="true"] {
   background: var(--p-select);

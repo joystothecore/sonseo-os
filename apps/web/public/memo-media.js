@@ -15,7 +15,7 @@ export function site(address) {
     return null;
   }
   const host = u.hostname.replace(/^(?:www|m|mobile)\./, "");
-  const p = u.pathname.split("/").filter(Boolean);
+  const p = u.pathname.replace(/^\/%40/, "/@").split("/").filter(Boolean);
   const url = u.href;
   if (/^(?:youtube(?:-nocookie)?\.com|music\.youtube\.com|youtu\.be)$/.test(host)) {
     const id = host === "youtu.be" ? p[0] : /^(?:shorts|live|embed)$/.test(p[0]) ? p[1] : u.searchParams.get("v");
@@ -32,6 +32,9 @@ export function site(address) {
     const at = p.findIndex((s) => /^(?:p|reel|reels|tv)$/.test(s));
     if (at < 0 || at > 1 || !/^[\w-]{5,40}$/.test(p[at + 1] || "")) return null;
     return { kind: "ig", name: "인스타그램", id: p[at + 1], url, frame: `https://www.instagram.com/${p[at] === "p" || p[at] === "tv" ? "p" : "reel"}/${p[at + 1]}/embed/captioned/` };
+  }
+  if (/^threads\.(?:com|net)$/.test(host) && p[0] === "t" && /^[\w-]{5,40}$/.test(p[1] || "")) {
+    return { kind: "th", name: "스레드", id: p[1], url, frame: `https://www.threads.com/t/${p[1]}/embed` };
   }
   if (/^threads\.(?:com|net)$/.test(host) && /^@[\w.]{1,40}$/.test(p[0] || "") && p[1] === "post" && /^[\w-]{5,40}$/.test(p[2] || "")) {
     return { kind: "th", name: "스레드", id: p[2], url, frame: `https://www.threads.com/${p[0]}/post/${p[2]}/embed` };
@@ -55,7 +58,7 @@ export function split(line) {
     // Any other address gets a line of its own only when nothing else is written there.
     if (address !== alone) return address;
     try {
-      items.push({ kind: "link", name: new URL(address).hostname, url: new URL(address).href });
+      items.push({ kind: "link", name: new URL(address).hostname.replace(/^www\./, ""), url: new URL(address).href });
       return "";
     } catch {
       return address;
@@ -106,11 +109,14 @@ export function without(text, id) {
   lines.splice(at, 1, ...(rest.trim() ? [rest] : []));
   return lines.join("\n");
 }
-// Puts `line` below the line that was being written, or at the end when the text has changed since.
+// Puts `line` below the line that was being written, or on it when that is empty. When the text has
+// changed since, it goes to the end.
 export function insert(text, line, spot) {
   const lines = text ? text.split("\n") : [];
-  const at = spot && lines[spot.at] === spot.line ? spot.at + 1 : lines.length;
-  lines.splice(at, 0, line);
+  const same = spot && lines[spot.at] === spot.line;
+  const empty = same && !spot.line.trim();
+  const at = same ? spot.at + (empty ? 0 : 1) : lines.length;
+  lines.splice(at, empty ? 1 : 0, line);
   return { text: lines.join("\n"), spot: { at, line } };
 }
 
@@ -125,13 +131,16 @@ const img = (src, alt) => `<img src="${esc(src)}" alt="${esc(alt)}" loading="laz
 export function show(i, fileUrl) {
   if (i.kind === "pic") return `<button type="button" class="mpic" data-file="${esc(i.id)}" aria-label="${esc(i.name)} 크게 보기">${img(fileUrl(i, "small"), i.name)}</button>`;
   if (i.kind === "file") return `<button type="button" class="mfile" data-file="${esc(i.id)}">${FILE}<span><b>${esc(i.name)}</b><small>${esc(i.size)}</small></span></button>`;
-  if (i.kind === "link") return `<div class="msns"><b>${esc(i.name)}</b>${out(i, "링크 열기")}</div>`;
+  // What the page itself says it is about: its picture, title and first words.
+  const page = (more) => `<div class="msns mpage" data-pv="${esc("link:" + i.url)}"><b data-said>${esc(i.kind === "link" ? i.name : i.name + " 게시물")}</b><q hidden></q><div class="mhere">${more}</div></div>`;
+  if (i.kind === "link") return page(out(i, "링크 열기"));
+  if (i.frame && i.kind !== "tt") return page(`<button type="button" class="mout" data-play="${esc(i.url)}">여기서 보기</button>${out(i, "앱에서 열기")}`);
   const key = `${i.kind}:${i.id}`;
   if (i.kind === "yt") {
     return `<div class="mcard" data-pv="${esc(key)}"><div class="mvid${i.tall ? " tall" : ""}">${img(thumb(i.id), "")}<button type="button" class="mplay" data-play="${esc(i.url)}" aria-label="재생">${PLAY}</button></div><div class="mcap"><span data-said></span>${out(i, "유튜브에서 열기")}</div></div>`;
   }
   if (i.kind === "x") return `<div class="msns" data-pv="${esc(key)}"><b data-said>X 게시물</b><q hidden></q>${out(i, "원래 글 열기")}</div>`;
-  return `<div class="msns"${i.kind === "tt" ? ` data-pv="${esc(key)}"` : ""}><b data-said>${i.name} ${i.kind === "tt" ? "영상" : "게시물"}</b><div class="mhere"><button type="button" class="mout" data-play="${esc(i.url)}">여기서 보기</button>${out(i, "앱에서 열기")}</div></div>`;
+  return `<div class="msns" data-pv="${esc(key)}"><b data-said>${i.name} 영상</b><div class="mhere"><button type="button" class="mout" data-play="${esc(i.url)}">여기서 보기</button>${out(i, "앱에서 열기")}</div></div>`;
 }
 // The player or post itself, once it was asked for.
 export function frame(i) {
@@ -139,11 +148,29 @@ export function frame(i) {
   // YouTube refuses to play for a page that does not say where it is.
   return `<iframe class="mf-${i.kind}" src="${esc(src)}" title="${i.name}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
 }
-// Fills in what the server found out about a video or post.
+// Fills in what the server found out about a video, post or page.
 export function fill(card, data) {
   const kind = card.dataset.pv.split(":")[0];
   const said = card.querySelector("[data-said]");
-  if (kind === "x") {
+  if (kind === "link") {
+    const own = card.querySelector(".mhere a").href;
+    if (data.title) said.textContent = data.title;
+    const q = card.querySelector("q");
+    q.textContent = data.text || "";
+    q.hidden = !data.text;
+    if (data.picture) {
+      card.insertAdjacentHTML("afterbegin", img(data.picture, ""));
+      const picture = card.firstChild;
+      picture.onerror = () => picture.remove();
+    }
+    // A post that did not tell its words is shown by the site's own small page instead. An address
+    // made for sharing says only here which post it is.
+    const post = site(own)?.frame ? site(own) : site(data.url || "");
+    if (!data.text && post?.frame) {
+      card.querySelector(".mhere").insertAdjacentHTML("beforebegin", frame(post).replace("<iframe", "<iframe data-auto"));
+      card.querySelector("[data-play]")?.remove();
+    }
+  } else if (kind === "x") {
     if (data.author) said.textContent = `X, ${data.author}`;
     const q = card.querySelector("q");
     q.textContent = data.text;

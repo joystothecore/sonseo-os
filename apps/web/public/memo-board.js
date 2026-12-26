@@ -1,6 +1,7 @@
 // The memo tab: writing, the board of sticky notes, one memo, and finding things to do in it.
 import { esc } from "./now-model.js";
 import { bare, cover, fill, frame, insert, long, send, short, site, split, thumb, token, without } from "./memo-media.js";
+import { TOOLS, slashAt, toolRow, toolsLike } from "./memo-tools.js";
 import {
   COLORS, SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, parts, seek, tagAt, tagsLike, tick, titleOf, unsettled, when, whole,
 } from "./memo-model.js";
@@ -11,7 +12,6 @@ const MAP = 0.68;
 const MAX = 2.4;
 const HOLD = 280;
 const PAPER = ["노랑", "보라", "분홍", "초록"];
-const TOOLS = [["# ", "제목"], ["- ", "목록"], ["- [ ] ", "체크"], ["**", "굵게"], ["> ", "인용"], ["#", "태그"], ["[[", "링크"]];
 
 export function mountMemos(host, { api, base = () => "", auth = () => ({}), connected, demo, nowFn = Date.now, onChange = () => {}, onRegistered = () => {} }) {
   const root = host.attachShadow({ mode: "open" });
@@ -20,22 +20,22 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
 <header id="mh"><h2>메모</h2><button type="button" id="left" class="tx" hidden></button><button type="button" id="sb" class="tx">검색</button></header>
 <div id="sk" hidden><input id="sq" class="in" type="search" maxlength="100" autocomplete="off" enterkeyhint="search" placeholder="제목이나 내용으로 검색" aria-label="메모 검색"><button type="button" id="sx" class="tx">닫기</button></div>
 <div id="sr" aria-live="polite" hidden></div>
-<div id="cmp"><input id="mt" maxlength="100" autocomplete="off" placeholder="제목" aria-label="제목"><textarea id="mb" rows="2" placeholder="떠오른 것이나, 통화와 메일에서 나온 말" aria-label="내용"></textarea></div>
-<div class="two2 bt"><button type="button" class="pb sub" id="find">글에서 할 일 찾기</button><button type="button" class="pb" id="save">저장하기</button></div>
+<div id="tl" class="tl" role="toolbar" aria-label="메모에 넣기">${toolRow()}</div>
+<div id="cmp"><input id="mt" maxlength="100" autocomplete="off" placeholder="제목" aria-label="제목"><textarea id="mb" rows="2" placeholder="떠오른 것이나, 통화와 메일에서 나온 말" aria-label="내용"></textarea><div id="cu"></div></div>
+<div class="bt"><button type="button" class="pb" id="save">저장하기</button></div>
 <p id="mnote" role="status" hidden><span></span><button type="button" class="tx">다시 부르기</button></p>
 <div id="brd"><div id="wld"><svg id="ln" aria-hidden="true"></svg></div><p id="none" hidden>적어 둔 메모가 여기에 붙어요</p>
 <div id="mapbar"><b>관계 지도</b><button type="button" class="pb sub" id="back">메모 보기</button></div>
 <div id="zm"><button type="button" class="pb sub" id="zin" aria-label="확대">+</button><button type="button" class="pb sub" id="zout" aria-label="축소">−</button></div></div>
 </section>
 <section id="one" hidden></section></main>
-<div id="tgs" role="listbox" aria-label="쓰던 태그" hidden></div>
+<div id="tgs" role="listbox" hidden></div>
+<input type="file" id="mpi" accept="image/*" multiple hidden><input type="file" id="mpf" hidden>
 <div id="cmsg" role="status" hidden><span></span><button type="button"></button></div>
 <dialog id="fs" class="sheet" aria-labelledby="fsh"><div class="hd"><h2 id="fsh"></h2><button type="button" data-close aria-label="닫기">✕</button></div><div id="fsl"></div><p class="hint" id="fsm" role="status"></p><p class="hint">누르면 날짜와 시간을 고칠 수 있어요. 글은 외부 AI로 보내지 않아요.</p></dialog>
 <dialog id="lk" class="sheet" aria-labelledby="lkh"><div class="hd"><h2 id="lkh">어느 메모로 이을까요?</h2><button type="button" data-close aria-label="닫기">✕</button></div><input id="lq" class="in" type="search" maxlength="100" autocomplete="off" placeholder="검색" aria-label="메모 검색"><div id="ll"></div></dialog>
-<dialog id="mp" class="sheet" aria-labelledby="mph"><div class="hd"><h2 id="mph">무엇을 넣을까요?</h2><button type="button" data-close aria-label="닫기">✕</button></div>
-<label class="mpk">사진<small>새로 찍거나 갤러리에서 골라요</small><input type="file" id="mpi" accept="image/*" multiple></label>
-<label class="mpk">파일<small id="mpw"></small><input type="file" id="mpf"></label>
-<form id="mpu" class="mpk" novalidate><label for="mpa">유튜브, SNS 주소<small>메모 글에 바로 붙여도 똑같이 보여요</small></label><input id="mpa" class="in" type="url" inputmode="url" maxlength="1000" autocomplete="off" placeholder="https://"><p class="hint" id="mpe" role="status"></p><button type="submit" class="pb">주소 넣기</button></form></dialog>
+<dialog id="mp" class="sheet" aria-labelledby="mph"><div class="hd"><h2 id="mph">주소 넣기</h2><button type="button" data-close aria-label="닫기">✕</button></div>
+<form id="mpu" novalidate><label for="mpa" class="hint">유튜브, SNS, 웹 페이지 주소. 메모 글에 바로 붙여도 똑같이 보여요</label><input id="mpa" class="in" type="url" inputmode="url" maxlength="1000" autocomplete="off" placeholder="https://"><p class="hint" id="mpe" role="status"></p><button type="submit" class="pb">주소 넣기</button></form></dialog>
 <dialog id="mv" class="sheet" aria-labelledby="mvh"><div class="hd"><h2 id="mvh"></h2><button type="button" data-close aria-label="닫기">✕</button></div><div id="mvi"></div><a class="mpk" id="mvs" download>내려받기</a><a class="mpk" id="mvd" target="_blank" rel="noopener noreferrer">구글 드라이브에서 열기</a><button type="button" class="mpk" id="mvx">메모에서 빼기<small>구글 드라이브의 파일은 남아요</small></button></dialog>
 <dialog id="fe" class="sheet" aria-labelledby="feh"><div class="hd"><h2 id="feh">고치기</h2><button type="button" data-close aria-label="닫기">✕</button></div><form id="fef">
 <input id="fet" class="in" maxlength="160" autocomplete="off" aria-label="제목">
@@ -156,7 +156,7 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   };
   const pin = (m) => {
     const f = face(m);
-    const n = lines.filter((e) => e.includes(m)).length;
+    const n = lines.filter((e) => e.includes(m) && !(e[2] && e[3])).length;
     return `<div class="pi c${m.color ?? 0}" role="button" tabindex="0" data-id="${esc(m.id)}" aria-label="${esc(f.t)}" style="left:${m.board_x}px;top:${m.board_y}px;--d:${18 + Math.min(5, n) * 7}px"><div class="pt">${pinPicture(m)}<h4>${esc(f.t)}</h4><div class="bd" inert>${card(f.rest)}</div></div><div class="nd" aria-hidden="true"><i></i><span>${esc(f.t)}</span></div></div>`;
   };
   const el = (id) => $("wld").querySelector(`[data-id="${id}"]`);
@@ -168,7 +168,7 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
     $("desk").hidden = !!open;
     $("one").hidden = !open;
     // What is being written or played stays as it is.
-    if (open) return draft || page.querySelector("iframe") ? undefined : drawOne();
+    if (open) return draft || page.querySelector("iframe:not([data-auto])") ? undefined : drawOne();
     $("desk").classList.toggle("seek", seeking);
     $("sk").hidden = $("sr").hidden = !seeking;
     if (seeking) drawHits();
@@ -187,7 +187,12 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   function drawLines(extra) {
     const line = (a, b, c = "") => `<line${c} x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`;
     const mid = (m) => [m.board_x + SIZE / 2, m.board_y + SIZE / 2];
-    $("ln").innerHTML = lines.map(([a, b, tag]) => line(mid(a), mid(b), tag ? ' class="tg"' : "")).join("") + (extra ? line(extra[0], mid(extra[1]), ' class="ex"') : "");
+    // Two lines between the same memos lie side by side.
+    const beside = ([ax, ay], [bx, by], way) => {
+      const d = Math.hypot(bx - ax, by - ay) || 1;
+      return ` style="--ox:${((ay - by) / d) * way};--oy:${((bx - ax) / d) * way}"`;
+    };
+    $("ln").innerHTML = lines.map(([a, b, tag, both]) => line(mid(a), mid(b), (tag ? ' class="tg"' : "") + (both ? beside(mid(a), mid(b), tag ? 3 : -3) : ""))).join("") + (extra ? line(extra[0], mid(extra[1]), ' class="ex"') : "");
   }
   function look() {
     const v = view || { x: 0, y: 0, z: 1 };
@@ -466,10 +471,18 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
     return { memo };
   }
   const LONG = "글이 너무 길어요. 나눠서 저장해 주세요";
+  let held = new Map(); // The files in the field, by the names shown for them.
+  let after = false; // Saving waits for the files still on their way.
+  const written = () => long($("mb").value, held);
   $("save").onclick = async () => {
-    const [title, content] = [$("mt").value.trim(), $("mb").value.trim()];
-    if (!title && !content) return $("mt").focus();
+    const [title, content] = [$("mt").value.trim(), written().trim()];
+    const coming = ups.some((u) => !u.memo);
+    if (!title && !content && !coming) return $("mt").focus();
     if (sending || !online()) return;
+    if (coming) {
+      after = true;
+      return void ($("save").textContent = "다 올라가면 저장해요");
+    }
     sending = true;
     $("save").textContent = "붙이고 있어요";
     const { memo, code } = await create({ title, content });
@@ -477,14 +490,17 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
     $("save").textContent = "저장하기";
     if (!memo) return say(code === "LONG" ? LONG : "저장하지 못했어요. 적은 글은 그대로 있어요");
     // What was typed while it was being saved stays.
-    if ($("mt").value.trim() === title && $("mb").value.trim() === content) $("mt").value = $("mb").value = "";
+    if ($("mt").value.trim() === title && written().trim() === content) {
+      $("mt").value = $("mb").value = "";
+      held = new Map();
+    }
     root.activeElement?.blur();
     center(memo);
     render();
     say("보드에 붙였어요");
   };
 
-  // ---- Tags in use, offered under the # being written ----
+  // ---- Offered under what is being written: tags in use after a #, things to put in after a / ----
   let hideTags = () => {};
   // Where the character at `i` sits on the screen, read from a copy of the field.
   function spot(t, i) {
@@ -502,40 +518,56 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
     copy.remove();
     return at;
   }
-  function suggestTags(t) {
+  function suggest(t) {
     const list = $("tgs");
-    let tag = null;
+    let word = null; // Where the # or / is.
     let on = -1;
     const hide = () => {
-      tag = null;
+      word = null;
       list.hidden = true;
     };
     const show = () => {
-      tag = t.selectionStart === t.selectionEnd ? tagAt(t.value, t.selectionStart) : null;
-      const names = tag ? tagsLike(memos, tag.word) : [];
-      if (!names.length) return hide();
+      const still = t.selectionStart === t.selectionEnd;
+      const tag = still && tagAt(t.value, t.selectionStart);
+      const slash = still && slashAt(t.value, t.selectionStart);
+      word = tag || slash;
+      const rows = tag
+        ? tagsLike(memos, tag.word).slice(0, 30).map((n) => `<button type="button" role="option" tabindex="-1" data-tag="${esc(n)}">#${esc(n)}</button>`)
+        : slash
+          ? toolsLike(slash.word).map((o) => `<button type="button" role="option" tabindex="-1" data-tool="${TOOLS.indexOf(o)}">${o.icon || "<i></i>"}<span>${o.name}<small>${o.hint}</small></span></button>`)
+          : [];
+      if (!rows.length) return hide();
       hideTags = hide;
       on = -1;
-      list.innerHTML = names.slice(0, 30).map((n) => `<button type="button" role="option" tabindex="-1" data-tag="${esc(n)}">#${esc(n)}</button>`).join("");
-      list.onclick = (e) => pick(e.target.closest("[data-tag]")?.dataset.tag);
+      list.innerHTML = rows.join("");
+      list.setAttribute("aria-label", tag ? "쓰던 태그" : "메모에 넣기");
+      list.onclick = (e) => pick(e.target.closest("button"));
       list.hidden = false;
-      const at = spot(t, tag.start);
+      list.scrollTop = 0;
+      const at = spot(t, word.start);
       const low = window.visualViewport?.height ?? innerHeight;
       const under = low - (at.top + at.h) - 14;
-      const h = Math.min(list.scrollHeight, 220);
+      const h = Math.min(list.scrollHeight, tag ? 220 : 300);
       // Below the line, or above it when the keyboard leaves no room there.
-      const above = under < Math.min(h, 92);
+      const above = under < Math.min(h, tag ? 92 : 150) && at.top - 14 > under;
       const room = Math.min(h, above ? at.top - 14 : under);
       list.style.maxHeight = room + "px";
       list.style.top = (above ? at.top - room - 6 : at.top + at.h + 6) + "px";
       list.style.left = Math.max(10, Math.min(at.x, innerWidth - list.offsetWidth - 10)) + "px";
     };
-    const pick = (name) => {
-      if (!name || !tag) return;
-      const { start } = tag;
+    const pick = (row) => {
+      if (!row || !word) return;
+      const { start } = word;
+      const { tag: name, tool } = row.dataset;
       // Leaving the field first ends a syllable the keyboard is still putting together.
       t.blur();
-      const end = start + 1 + t.value.slice(start + 1).match(/^[\p{L}\p{N}_-]*/u)[0].length;
+      const end = start + 1 + t.value.slice(start + 1).match(tool ? /^\p{L}*/u : /^[\p{L}\p{N}_-]*/u)[0].length;
+      if (tool) {
+        t.setRangeText("", start, end, "end");
+        t.dispatchEvent(new Event("input"));
+        hide();
+        return use(t, TOOLS[tool]);
+      }
       t.setRangeText(`#${name}${/^\s/.test(t.value.slice(end)) ? "" : " "}`, start, end, "end");
       t.focus();
       t.dispatchEvent(new Event("input"));
@@ -546,21 +578,21 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
     t.addEventListener("blur", hide);
     t.addEventListener("scroll", hide);
     t.addEventListener("keydown", (e) => {
-      if (!tag || e.isComposing) return;
+      if (!word || e.isComposing) return;
       const rows = [...list.children];
       if (e.key === "Escape") hide();
       else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         on = (on + (e.key === "ArrowDown" ? 1 : on < 0 ? 0 : -1) + rows.length) % rows.length;
         rows.forEach((r, i) => r.setAttribute("aria-selected", String(i === on)));
         rows[on].scrollIntoView({ block: "nearest" });
-      } else if (e.key === "Enter" && on >= 0) pick(rows[on].dataset.tag);
+      } else if (e.key === "Enter" && on >= 0) pick(rows[on]);
       else return;
       e.preventDefault();
     });
   }
   // A press on the list must not take the caret out of the text.
   $("tgs").addEventListener("mousedown", (e) => e.preventDefault());
-  suggestTags($("mb"));
+  suggest($("mb"));
 
   // ---- One memo ----
   function openMemo(id) {
@@ -596,11 +628,11 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
     const up = ups.filter((u) => u.memo === open);
     const words = writing && short(draft.body);
     $("memo").classList.remove("full");
-    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${seeking ? "〈 검색으로" : "〈 보드로"}</button><div id="nc" role="group" aria-label="메모 배경색">${PAPER.map((name, i) => `<button type="button" class="c${i}" data-paint="${i}" aria-label="${name}" aria-pressed="${i === (m.color ?? 0)}"><i></i></button>`).join("")}</div><button type="button" class="tx" data-do="find">글에서 할 일 찾기</button></div>
+    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${seeking ? "〈 검색으로" : "〈 보드로"}</button><div id="nc" role="group" aria-label="메모 배경색">${PAPER.map((name, i) => `<button type="button" class="c${i}" data-paint="${i}" aria-label="${name}" aria-pressed="${i === (m.color ?? 0)}"><i></i></button>`).join("")}</div></div>
 <textarea id="nh" rows="1" maxlength="100" autocomplete="off" enterkeyhint="next" aria-label="제목" placeholder="제목">${esc(draft ? draft.title : parts(m).title)}</textarea>
 ${writing
-  ? `<textarea id="nb" class="paper c${m.color ?? 0}" aria-label="내용" placeholder="여기에 적어 주세요">\n${esc(words.shown)}</textarea><div class="ch tb"><button type="button" class="hot" data-do="put">넣기</button>${TOOLS.map(([k, t]) => `<button type="button" data-tool="${k}">${t}</button>`).join("")}</div>`
-  : `<div class="paper read c${m.color ?? 0}" id="nr" tabindex="0" aria-label="내용, 누르면 고칠 수 있어요">${f.rest.trim() ? markdown(f.rest, f.from, fileUrl) : up.length ? "" : '<p class="empty">여기를 눌러 적어 보세요</p>'}${up.map((u) => `<div class="mup"><b>${esc(u.name)}</b><small>구글 드라이브에 올리는 중</small><span><i style="width:${u.done}%" data-up="${u.key}"></i></span></div>`).join("")}</div>
+  ? `<textarea id="nb" class="paper c${m.color ?? 0}" aria-label="내용" placeholder="여기에 적어 주세요">\n${esc(words.shown)}</textarea><div class="tl" role="toolbar" aria-label="메모에 넣기">${toolRow()}</div>`
+  : `<div class="paper read c${m.color ?? 0}" id="nr" tabindex="0" aria-label="내용, 누르면 고칠 수 있어요">${f.rest.trim() ? markdown(f.rest, f.from, fileUrl) : up.length ? "" : '<p class="empty">여기를 눌러 적어 보세요</p>'}${up.map(coming).join("")}</div>
 <h3>이어진 메모 ${near.length}</h3><div class="near">${near.map((o) => chip(o, byHand(o))).join("") || '<span class="hint">보드에서 이 메모를 꾹 눌러 다른 메모 위에 놓거나, 글에 링크를 넣으면 이어져요.</span>'}</div>
 ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.map((o) => chip(o)).join("")}</div>` : ""}`}
 <div class="two2 bt"><button type="button" class="pb sub" data-do="del">버리기</button><button type="button" class="pb" data-do="save">저장하기</button></div>`;
@@ -614,10 +646,10 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     };
     if (!writing) return peek();
     draft.names = words.names;
-    suggestTags($("nb"));
+    suggest($("nb"));
     $("nb").addEventListener("input", keep);
     // The tools act on the caret, so a press on them must not take it away.
-    page.querySelector(".tb").onmousedown = (e) => e.preventDefault();
+    page.querySelector(".tl").onmousedown = (e) => e.preventDefault();
   }
   const keep = () => (draft.body = long($("nb").value, draft.names));
   // What videos and posts are called. It is asked once, and the memo is there without waiting for it.
@@ -630,7 +662,10 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
         const at = key.indexOf(":");
         known.set(key, call(`/api/memos/preview?kind=${key.slice(0, at)}&id=${encodeURIComponent(key.slice(at + 1))}`, "GET"));
       }
-      known.get(key).then((r) => (r.ok ? fill(c, r.data) : r.status === 404 || known.delete(key)));
+      known.get(key).then((r) => {
+        if (!r.ok && r.status !== 404) known.delete(key);
+        if (r.ok || key.startsWith("link:")) fill(c, r.ok ? r.data : {});
+      });
     }
   }
   // What is being written, from the first change on.
@@ -791,19 +826,12 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     if (act === "back") return leave();
     if (act === "save") return save();
     if (act === "del") return toss();
-    if (act === "put") return chooseFile();
     if (play) return void ((b.closest(".mvid") || b.closest(".mhere")).outerHTML = frame(site(play)));
-    if (tool) return mark(tool);
+    if (tool) return use($("nb"), TOOLS[tool]);
     if (color !== undefined) return paint(Number(color));
     // The rest leaves the text or changes the same memo, so what was written is saved first.
     if (draft && !(await finish())) return;
     if (file) return viewFile(file);
-    if (act === "find") {
-      drawOne();
-      const m = get(open);
-      const text = bare(m.content);
-      return search(m.title ? text || m.title : text, m.id, page.querySelector("[data-do=find]"));
-    }
     if (go) return openMemo(go);
     if (cut) {
       const back = unlink(get(open), get(cut));
@@ -827,10 +855,31 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       e.target.click();
     }
   });
-  function mark(tool) {
-    const t = $("nb");
+  // One tool, for the field it was chosen in.
+  function use(t, { act, put }) {
+    if (put) return mark(t, put);
+    if (act === "memo") return pickLink(t);
+    if (act === "find") return findIn(t);
+    const full = t.id === "nb" ? draft.body : written();
+    // Below the line where the caret is, counted in the whole memo.
+    const above = t.id === "nb" && draft.head !== null ? draft.head.split("\n").length : 0;
+    const n = t.value.slice(0, t.selectionEnd).split("\n").length - 1;
+    below = { at: above + n, line: full.split("\n")[n] };
+    if (act !== "url") {
+      // The phone app learned to choose files in version 1.5.
+      return phone && !phone.files ? say("폰 앱을 새 버전으로 설치하면 넣을 수 있어요") : $(act === "pic" ? "mpi" : "mpf").click();
+    }
+    $("mpe").textContent = "";
+    $("mpa").value = "";
+    $("mp").showModal();
+  }
+  $("tl").onmousedown = (e) => e.preventDefault();
+  $("tl").onclick = (e) => {
+    const tool = e.target.closest("[data-tool]")?.dataset.tool;
+    if (tool) use($("mb"), TOOLS[tool]);
+  };
+  function mark(t, tool) {
     const { value: v, selectionStart: a, selectionEnd: b } = t;
-    if (tool === "[[") return pickLink();
     if (tool === "**") t.setRangeText(`**${v.slice(a, b) || "굵게"}**`, a, b, "end");
     else if (tool === "#") t.setRangeText(/\S$/.test(v.slice(0, a)) ? " #" : "#", a, b, "end");
     else {
@@ -838,9 +887,8 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       t.setRangeText(tool, s, s, "end");
       t.setSelectionRange(b + tool.length, b + tool.length);
     }
-    keep();
     t.focus();
-    if (tool === "#") t.dispatchEvent(new Event("input"));
+    t.dispatchEvent(new Event("input"));
   }
   // Choosing a memo to point to, so nobody has to type a title exactly.
   function drawLinks() {
@@ -849,7 +897,9 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const list = q.trim() ? seek(others, q).map((h) => h.m) : [...others].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
     $("ll").innerHTML = list.slice(0, 50).map((o) => `<button type="button" class="hr c${o.color ?? 0}" data-to="${esc(o.id)}"><b>${esc(titleOf(o))}</b></button>`).join("") || '<p class="hint">찾은 메모가 없어요</p>';
   }
-  function pickLink() {
+  let into = null; // The field, and where in it: closing the window can move the caret.
+  function pickLink(t) {
+    into = { t, from: t.selectionStart, to: t.selectionEnd };
     $("lq").value = "";
     drawLinks();
     $("lk").showModal();
@@ -858,39 +908,39 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   $("ll").onclick = (e) => {
     const o = get(e.target.closest("[data-to]")?.dataset.to);
     $("lk").close();
-    const t = $("nb");
-    if (!o || !draft || !t) return;
-    t.setRangeText(`[[${titleOf(o)}]]`, t.selectionStart, t.selectionEnd, "end");
-    keep();
+    const { t, from, to } = into;
+    if (!o || !t.isConnected) return;
+    t.setRangeText(`[[${titleOf(o)}]]`, from, to, "end");
     t.focus();
+    t.dispatchEvent(new Event("input"));
   };
   // ---- Pictures, files and links ----
-  const ups = []; // On their way to Drive: { key, memo, name, done }.
+  // On their way to Drive: { key, memo, name, done }. Without a memo it is for the new one being written.
+  const ups = [];
+  const coming = (u) => `<div class="mup"><b>${esc(u.name)}</b><small>구글 드라이브에 올리는 중</small><span><i style="width:${u.done}%" data-up="${u.key}"></i></span></div>`;
+  const drawComing = () => ($("cu").innerHTML = ups.filter((u) => !u.memo).map(coming).join(""));
   let below = null;
   const phone = window.SonseoPhone;
-  function chooseFile() {
-    // Below the line where the caret is, counted in the whole memo.
-    const above = draft.head === null ? 0 : draft.head.split("\n").length;
-    const n = $("nb").value.slice(0, $("nb").selectionEnd).split("\n").length - 1;
-    below = { at: above + n, line: draft.body.split("\n")[n] };
-    $("mpw").textContent = phone ? "폰에 있는 것과 구글 드라이브에 있는 것" : "이 기기에 있는 것";
-    $("mpe").textContent = "";
-    $("mpa").value = "";
-    $("mp").showModal();
-  }
-  // The phone app learned to choose files in version 1.5.
   for (const id of ["mpi", "mpf"]) {
-    $(id).onclick = (e) => {
-      if (!phone || phone.files) return;
-      e.preventDefault();
-      $("mpe").textContent = "폰 앱을 새 버전으로 설치하면 넣을 수 있어요";
-    };
     $(id).onchange = () => {
       const list = [...$(id).files];
       $(id).value = "";
-      $("mp").close();
       upload(list);
     };
+  }
+  // Adds one line to the new memo being written.
+  function add(line) {
+    const t = $("mb");
+    const [old, caret] = [t.value, t.selectionStart];
+    const next = insert(written(), line, below);
+    below = next.spot;
+    const words = short(next.text);
+    held = words.names;
+    t.value = words.shown;
+    // The caret stays with the words it was at.
+    const end = words.shown.split("\n").slice(0, next.spot.at + 1).join("\n").length;
+    const to = old.slice(0, caret) === t.value.slice(0, caret) && caret < end - 1 && old.split("\n")[next.spot.at] ? caret : end;
+    t.setSelectionRange(to, to);
   }
   $("mpu").onsubmit = async (e) => {
     e.preventDefault();
@@ -898,6 +948,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     if (!/^https?:\/\/[^\s<>"']+\.[^\s<>"']+$/.test(address)) return void ($("mpe").textContent = "https://로 시작하는 주소를 붙여 주세요");
     $("mp").close();
     const id = open;
+    if (!id) return add(address);
     if (!(await finish())) return;
     render();
     if (get(id)) place(get(id), address);
@@ -939,12 +990,14 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   };
   async function upload(list) {
     const id = open;
-    if (!list.length || !(await finish())) return;
+    if (!list.length || (id && !(await finish()))) return;
     if (!connected()) return void (demo() ? say("연결되면 넣을 수 있어요") : online());
+    const redraw = () => (id ? render() : drawComing());
     const mine = list.map((file) => ({ key: String(Math.random()).slice(2), memo: id, name: file.name, done: 0, file }));
     ups.push(...mine);
-    render();
-    page.querySelector(".mup")?.scrollIntoView({ block: "nearest" });
+    redraw();
+    if (id) page.querySelector(".mup")?.scrollIntoView({ block: "nearest" });
+    let all = true;
     // One after another, so they stay in the order they were chosen.
     for (const u of mine) {
       const { file } = u;
@@ -952,24 +1005,34 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
         ? { code: "FILE_TOO_LARGE" }
         : await send(`${base()}/api/memos/files?${new URLSearchParams({ name: file.name, type: file.type, size: file.size })}`, file, auth(), (part) => {
             u.done = Math.round(part * 100);
-            const bar = page.querySelector(`[data-up="${u.key}"]`);
+            const bar = root.querySelector(`[data-up="${u.key}"]`);
             if (bar) bar.style.width = u.done + "%";
           });
       ups.splice(ups.indexOf(u), 1);
       const m = get(id);
-      if (r.ok && m) {
+      if (r.ok && !id) {
+        add(token(file, r.id));
+        redraw();
+      } else if (r.ok && m) {
         const saved = await place(m, token(file, r.id));
         if (saved.ok) say("구글 드라이브에 올렸어요");
       } else {
-        render();
+        all = false;
+        redraw();
         if (!r.ok) say(WHY[r.code] || `${file.name}, 올리지 못했어요. 연결을 확인하고 다시 넣어 주세요`);
       }
       // The same reason would stop the rest.
       if (WHY[r.code] && r.code !== "FILE_TOO_LARGE") {
         for (const x of mine) if (ups.includes(x)) ups.splice(ups.indexOf(x), 1);
-        return render();
+        redraw();
+        break;
       }
     }
+    if (id || !after || (all && ups.some((u) => !u.memo))) return;
+    after = false;
+    $("save").textContent = "저장하기";
+    // Something that did not arrive is for the owner to decide about first.
+    if (all) $("save").click();
   }
   let seen = null;
   function viewFile(id) {
@@ -1032,14 +1095,21 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     return true;
   }
   let looking = false;
-  async function search(text, id, button) {
+  // From a memo it reads what is saved, so that comes first.
+  async function findIn(t) {
+    if (t.id === "mb") return search(bare(written()).trim() || $("mt").value.trim(), null);
+    if (!(await finish())) return;
+    drawOne();
+    const m = get(open);
+    search(bare(m.content).trim() || m.title || "", m.id);
+  }
+  async function search(text, id) {
     if (looking) return;
+    if (!text) return say("글을 먼저 적어 주세요");
     if (!connected()) return say("연결되면 할 일을 찾을 수 있어요");
     looking = true;
-    const label = button.textContent;
-    button.textContent = "찾고 있어요";
+    say("약속과 할 일을 찾고 있어요");
     const r = await call("/api/proactive/extract/memo", "POST", { source_access_approved: true, text, memo_id: id });
-    button.textContent = label;
     looking = false;
     if (!r.ok) return say(r.status === 413 ? LONG : r.data.message || "찾지 못했어요. 잠시 뒤에 다시 눌러 주세요");
     const next = r.data.candidates;
@@ -1047,13 +1117,9 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     found = [...next, ...found.filter((c) => !next.some((n) => n.id === c.id))];
     // Only what this text held, not everything still waiting.
     only = new Set(next.map((c) => c.id));
+    $("cmsg").hidden = true;
     showFound();
   }
-  $("find").onclick = () => {
-    const [title, text] = [$("mt").value.trim(), $("mb").value.trim()];
-    if (!text && !title) return $("mb").focus();
-    search(text || title, null, $("find"));
-  };
   let only = null;
   let picked = null;
   const busy = new Set();

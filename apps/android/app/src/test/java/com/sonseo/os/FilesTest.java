@@ -73,6 +73,8 @@ public class FilesTest {
     public void severalPicturesReachThePageInOrder() {
         Intent list = ask("image/*");
         Intent pick = list.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+        // The gallery and Google Photos answer to this one, the phone's list of files does not.
+        assertEquals(Intent.ACTION_PICK, pick.getAction());
         assertEquals("image/*", pick.getType());
         ClipData many = ClipData.newRawUri("", ONE);
         many.addItem(new ClipData.Item(TWO));
