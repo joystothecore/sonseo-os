@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { forestPlaces, plantWords, yearPlaces } from "../public/garden-board.js";
+import { edgeColour, forestPlaces, mountBars, plantWords, yearPlaces } from "../public/garden-board.js";
 import {
   CAT_VIDEOS,
   MAX_WISHES,
@@ -131,6 +131,26 @@ test("5-3. the garden's words follow the nine drawings and never blame a rest da
   assert.equal(plantWords(11, 14), "열매가 열렸어요");
   assert.equal(plantWords(3, 3), "풍성하게 다 자랐어요");
   assert.equal(plantWords(7, 7), "꽃과 열매가 가득해요");
+});
+
+test("5-4. the phone's bars take the colours at the garden's edges and go back when it closes", () => {
+  const sky = { stops: [[0, "#1C1430"], [0.5, "#3B2F4E"], [1, "#8A67AE"]], height: 200, ground: 200, soil: "#453359" };
+  assert.equal(edgeColour(sky, 0), "#1c1430");
+  assert.equal(edgeColour(sky, 100), "#3b2f4e");
+  assert.equal(edgeColour(sky, 50), "#2c223f");
+  assert.equal(edgeColour(sky, 900), "#453359");
+  assert.equal(edgeColour(sky, -20), "#1c1430"); // pulled past the top
+
+  const said = [];
+  const meta = { content: "#332844" };
+  const bars = mountBars({ bars: (...c) => said.push(c) }, meta);
+  bars("#1c1430", "#453359");
+  bars("#1c1430", "#453359");
+  assert.equal(meta.content, "#1c1430");
+  bars();
+  assert.equal(meta.content, "#332844");
+  assert.deepEqual(said, [["#1c1430", "#453359"], ["#332844", "#332844"]]);
+  assert.doesNotThrow(() => mountBars({}, null)("#1c1430", "#453359")); // an app without bars()
 });
 
 test("6. cat video rotation, embed URL safety, and postMessage origin/source validation", () => {

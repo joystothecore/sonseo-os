@@ -46,6 +46,33 @@ export function yearPlaces(len) {
   return out;
 }
 
+// ---- The phone's own bars ----
+const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+// The background's colour at height y: the sky's gradient down to `ground`, then the ground.
+export function edgeColour({ stops, height, ground, soil }, y) {
+  if (y >= ground) return soil.toLowerCase();
+  const at = Math.max(0, Math.min(1, y / height));
+  const i = Math.max(1, stops.findIndex(([stop]) => stop >= at));
+  const [from, a] = stops[i - 1];
+  const [to, b] = stops[i];
+  const part = (at - from) / (to - from);
+  const end = channels(b);
+  return `#${channels(a).map((v, k) => Math.round(v + (end[k] - v) * part).toString(16).padStart(2, "0")).join("")}`;
+}
+
+// The app paints the bars above and below the page; a browser follows theme-color at the top.
+// Called without colours it puts the usual ones back.
+export function mountBars(phone = globalThis.SonseoPhone, meta = document.querySelector('meta[name="theme-color"]')) {
+  const usual = meta?.content || "#332844";
+  let last = `${usual}${usual}`;
+  return (top = usual, bottom = usual) => {
+    if (last === top + bottom) return;
+    last = top + bottom;
+    if (meta) meta.content = top;
+    if (typeof phone?.bars === "function") phone.bars(top, bottom);
+  };
+}
+
 // ---- Drawings ----
 const PINE = `......................
 ..........oo..........
@@ -224,6 +251,11 @@ export function mountGarden(root, { getToday, getStats, load, onClose }) {
   let days = new Map();
   let state = "loading";
   let turn = 0;
+  let ground = null;
+  const bars = mountBars();
+  const matchBars = () => {
+    if (root.open && ground) bars(edgeColour(ground, root.scrollTop), edgeColour(ground, root.scrollTop + root.clientHeight - 1));
+  };
 
   const note = (ready) => (state === "failed" ? FAILED : state === "loading" ? LOADING : ready);
   const monthOf = (today) => (back ? kstDateAdd(`${today.slice(0, 7)}-01`, -1).slice(0, 7) : today.slice(0, 7));
@@ -328,7 +360,8 @@ export function mountGarden(root, { getToday, getStats, load, onClose }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const P = painter(ctx, dpr);
-    const sky = (stops, h) => {
+    const sky = (stops, h, from, soil) => {
+      ground = { stops, height: h, ground: from, soil };
       const g = ctx.createLinearGradient(0, 0, 0, h * dpr);
       stops.forEach(([at, colour]) => g.addColorStop(at, colour));
       ctx.fillStyle = g;
@@ -340,15 +373,15 @@ export function mountGarden(root, { getToday, getStats, load, onClose }) {
 
     if (!view) {
       const soil = scene.firstElementChild.offsetTop + 10;
-      sky([[0, "#1C1430"], [0.55, "#3B2F4E"], [1, "#8A67AE"]], soil);
+      sky([[0, "#1C1430"], [0.55, "#3B2F4E"], [1, "#8A67AE"]], soil, soil, "#453359");
       P.stars(W, soil - 70, 20);
       P.ridge([...FAR].map((c) => parseInt(c, 16)), 4, 4, soil, mid, W, "#6A5391");
       P.ridge([...NEAR].map((c) => parseInt(c, 16)), 4, 4, soil, mid, W, "#4F3D6E");
       P.box(0, soil, W, H - soil, "#453359");
     } else if (view === 1) {
-      sky([[0, "#1C1430"], [0.45, "#4A3768"], [1, "#2A1F42"]], H);
       const X = (x) => mid + (x - 206) * s;
       const Y = (y) => base + (y - 756) * s;
+      sky([[0, "#1C1430"], [0.45, "#4A3768"], [1, "#2A1F42"]], H, Y(752), "#241A38");
       P.stars(W, base - 90 * s, 20, (x, y) => y > Y(330) && Math.abs(x - mid) < 200 * s);
       P.box(0, Y(752), W, H - Y(752), "#241A38");
       for (let i = 0; i * 12 < W; i++) P.box(i * 12, Y(752) - 4, 4, 4, "#241A38");
@@ -392,9 +425,9 @@ export function mountGarden(root, { getToday, getStats, load, onClose }) {
       if (left) P.text("오늘 ↓", X(spot.x) - 16, Y(spot.y - 98), "#FFE08A");
       else P.text("오늘 →", X(spot.x - 78), Y(spot.y - 43), "#FFE08A");
     } else {
-      sky([[0, "#1C1430"], [0.4, "#6B4F91"], [1, "#251A3A"]], H);
       const X = (x) => mid + (x - 195) * s;
       const Y = (y) => base + (y - 706) * s;
+      sky([[0, "#1C1430"], [0.4, "#6B4F91"], [1, "#251A3A"]], H, Y(704), "#2E2145");
       P.stars(W, base - 330 * s, 20, (x, y) => y > Y(225) && Math.abs(x - mid) < 195 * s);
       P.ridge(RIDGE_FAR, 8 * s, 8 * s, Y(704), mid, W, "#57427A");
       P.ridge(RIDGE_NEAR, 6 * s, 6 * s, Y(704), mid, W, "#43305F");
@@ -429,6 +462,7 @@ export function mountGarden(root, { getToday, getStats, load, onClose }) {
       P.text("12월 31일 정상", X(196), Y(236), "#EAE2EE");
     }
     P.art(MOON, right - 97, 46, 5, SKY_INK);
+    matchBars();
   }
 
   function draw() {
@@ -468,7 +502,10 @@ export function mountGarden(root, { getToday, getStats, load, onClose }) {
     } else if (b.dataset.gv) view = Number(b.dataset.gv);
     else if (b.dataset.day) picked = b.dataset.day;
     draw();
-    if (b.dataset.gv) root.scrollTop = 0;
+    if (b.dataset.gv) {
+      root.scrollTop = 0;
+      matchBars();
+    }
     if (b.dataset.day) scene.querySelector(`[data-day="${picked}"]`)?.focus({ preventScroll: true });
   };
   root.onkeydown = (e) => {
@@ -478,8 +515,11 @@ export function mountGarden(root, { getToday, getStats, load, onClose }) {
     draw();
     root.querySelector(`[data-gv="${view}"]`).focus();
   };
+  root.onscroll = matchBars;
   root.onclose = () => {
     turn += 1;
+    ground = null;
+    bars();
     canvas.width = canvas.height = 0; // gives the picture's memory back
     scene.innerHTML = "";
     onClose?.();
