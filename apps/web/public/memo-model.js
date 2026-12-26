@@ -14,6 +14,38 @@ const TAGS = new RegExp(TAG, "gu");
 const LINK_OR_TAG = new RegExp(`${LINK.source}|${TAG}`, "gu");
 const flat = (t) => t.normalize("NFC").toLowerCase();
 export const tagsOf = (m) => new Set([...flat(m.content || "").matchAll(TAGS)].map((x) => x[1]));
+
+// A syllable half typed on a Korean keyboard ("텟" on the way to "테스") still finds its tag,
+// so words are compared by the letters that were pressed.
+const L = [..."ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"];
+const V = "ㅏ ㅐ ㅑ ㅒ ㅓ ㅔ ㅕ ㅖ ㅗ ㅗㅏ ㅗㅐ ㅗㅣ ㅛ ㅜ ㅜㅓ ㅜㅔ ㅜㅣ ㅠ ㅡ ㅡㅣ ㅣ".split(" ");
+const T = " ㄱ ㄲ ㄱㅅ ㄴ ㄴㅈ ㄴㅎ ㄷ ㄹ ㄹㄱ ㄹㅁ ㄹㅂ ㄹㅅ ㄹㅌ ㄹㅍ ㄹㅎ ㅁ ㅂ ㅂㅅ ㅅ ㅆ ㅇ ㅈ ㅊ ㅋ ㅌ ㅍ ㅎ".split(" ");
+const PAIRS = { ㄳ: "ㄱㅅ", ㄵ: "ㄴㅈ", ㄶ: "ㄴㅎ", ㄺ: "ㄹㄱ", ㄻ: "ㄹㅁ", ㄼ: "ㄹㅂ", ㄽ: "ㄹㅅ", ㄾ: "ㄹㅌ", ㄿ: "ㄹㅍ", ㅀ: "ㄹㅎ", ㅄ: "ㅂㅅ" };
+const keys = (t) =>
+  flat(t).replace(/[가-힣ㄱ-ㅎ]/g, (c) => {
+    const n = c.charCodeAt(0) - 0xac00;
+    return n < 0 ? PAIRS[c] || c : L[Math.floor(n / 588)] + V[Math.floor((n % 588) / 28)] + T[n % 28];
+  });
+
+// The tag being written right before the caret: where its # is, and what follows so far.
+const OPEN_TAG = /(?<![^\s(>*])#([\p{L}\p{N}_-]*)$/u;
+export function tagAt(text, caret) {
+  const m = text.slice(0, caret).match(OPEN_TAG);
+  return m && { start: m.index, word: m[1] };
+}
+// Tags already in use that begin like `word`, the most used first.
+export function tagsLike(memos, word) {
+  const all = new Map();
+  for (const m of memos) {
+    const mine = new Map([...(m.content || "").normalize("NFC").matchAll(TAGS)].map((x) => [flat(x[1]), x[1]]));
+    for (const [key, name] of mine) all.set(key, { name: all.get(key)?.name ?? name, n: (all.get(key)?.n || 0) + 1 });
+  }
+  const start = keys(word);
+  return [...all]
+    .filter(([key]) => key !== flat(word) && keys(key).startsWith(start))
+    .sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0], "ko"))
+    .map(([, t]) => t.name);
+}
 const plain = (line) => line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+\[[ xX]\]\s*|[-*>]\s+|\d+\.\s+)/, "").replace(/\*\*|`/g, "").replace(LINK, "$1").trim();
 const cleanTitle = (t) => t.replace(/[\s[\]]+/g, " ").trim();
 
@@ -34,7 +66,9 @@ export function face(m) {
   if (first.length > TITLE_CUT) return { t: first.slice(0, TITLE_CUT).trim() + "…", rest: content, from: 0 };
   // A box in the first line stays, so it can still be ticked.
   const box = /^\s*[-*]\s+\[[ xX]\]/.test(lines[at]);
-  const from = box || at !== some ? 0 : at + 1;
+  let from = box || at !== some ? 0 : at + 1;
+  // Empty lines right below the title would only leave a gap.
+  if (from) while (from < lines.length - 1 && !lines[from].trim()) from++;
   return { t: first, rest: lines.slice(from).join("\n"), from };
 }
 export const titleOf = (m) => face(m).t;
@@ -118,8 +152,8 @@ const inline = (s) =>
 const RULES = [
   [/^(#{1,3})\s+(.*)/, (m) => `<h${m[1].length + 3}>${inline(m[2])}</h${m[1].length + 3}>`],
   [/^\s*[-*]\s+\[([ xX])\]\s*(.*)/, (m, n) => `<p class="ck2${m[1] === " " ? "" : " ok"}" role="checkbox" tabindex="0" aria-checked="${m[1] !== " "}" data-line="${n}"><i></i><span>${inline(m[2])}</span></p>`],
-  [/^\s*[-*]\s+(.*)/, (m) => `<p class="li"><i></i><span>${inline(m[1])}</span></p>`],
-  [/^\s*(\d+)\.\s+(.*)/, (m) => `<p class="li"><em>${m[1]}</em><span>${inline(m[2])}</span></p>`],
+  [/^\s*[-*]\s+(.*)/, (m) => `<p class="mli"><i></i><span>${inline(m[1])}</span></p>`],
+  [/^\s*(\d+)\.\s+(.*)/, (m) => `<p class="mli"><em>${m[1]}</em><span>${inline(m[2])}</span></p>`],
   [/^>\s?(.*)/, (m) => `<blockquote>${inline(m[1])}</blockquote>`],
 ];
 // `from` is the line of the memo that `text` starts on, so a box knows its own line.

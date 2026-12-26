@@ -1,7 +1,7 @@
 // The memo tab: writing, the board of sticky notes, one memo, and finding things to do in it.
 import { esc } from "./now-model.js";
 import {
-  COLORS, SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, seek, tick, titleOf, unsettled, when,
+  COLORS, SIZE, card, edges, face, firstPlaces, freeSpot, isPlan, kin, linked, markdown, seek, tagAt, tagsLike, tick, titleOf, unsettled, when,
 } from "./memo-model.js";
 
 // Below MAP the board becomes a map of dots; past MAX the nearest memo opens.
@@ -19,13 +19,14 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
 <div id="sk" hidden><input id="sq" class="in" type="search" maxlength="100" autocomplete="off" enterkeyhint="search" placeholder="제목이나 내용으로 검색" aria-label="메모 검색"><button type="button" id="sx" class="tx">닫기</button></div>
 <div id="sr" aria-live="polite" hidden></div>
 <div id="cmp"><input id="mt" maxlength="100" autocomplete="off" placeholder="제목" aria-label="제목"><textarea id="mb" rows="2" placeholder="떠오른 것이나, 통화와 메일에서 나온 말" aria-label="내용"></textarea></div>
-<div class="two2 bt"><button type="button" class="pb sub" id="save">메모로 저장</button><button type="button" class="pb" id="find">할 일 찾기</button></div>
+<div class="two2 bt"><button type="button" class="pb sub" id="find">글에서 할 일 찾기</button><button type="button" class="pb" id="save">저장하기</button></div>
 <p id="mnote" role="status" hidden><span></span><button type="button" class="tx">다시 부르기</button></p>
 <div id="brd"><div id="wld"><svg id="ln" aria-hidden="true"></svg></div><p id="none" hidden>적어 둔 메모가 여기에 붙어요</p>
 <div id="mapbar"><b>관계 지도</b><button type="button" class="pb sub" id="back">메모 보기</button></div>
 <div id="zm"><button type="button" class="pb sub" id="zin" aria-label="확대">+</button><button type="button" class="pb sub" id="zout" aria-label="축소">−</button></div></div>
 </section>
 <section id="one" hidden></section></main>
+<div id="tgs" role="listbox" aria-label="쓰던 태그" hidden></div>
 <div id="cmsg" role="status" hidden><span></span><button type="button"></button></div>
 <dialog id="fs" class="sheet" aria-labelledby="fsh"><div class="hd"><h2 id="fsh"></h2><button type="button" data-close aria-label="닫기">✕</button></div><div id="fsl"></div><p class="hint" id="fsm" role="status"></p><p class="hint">누르면 날짜와 시간을 고칠 수 있어요. 글은 외부 AI로 보내지 않아요.</p></dialog>
 <dialog id="lk" class="sheet" aria-labelledby="lkh"><div class="hd"><h2 id="lkh">어느 메모로 이을까요?</h2><button type="button" data-close aria-label="닫기">✕</button></div><input id="lq" class="in" type="search" maxlength="100" autocomplete="off" placeholder="검색" aria-label="메모 검색"><div id="ll"></div></dialog>
@@ -448,7 +449,7 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     $("save").textContent = "붙이고 있어요";
     const { memo, code } = await create({ title, content });
     sending = false;
-    $("save").textContent = "메모로 저장";
+    $("save").textContent = "저장하기";
     if (!memo) return say(code === "LONG" ? LONG : "저장하지 못했어요. 적은 글은 그대로 있어요");
     // What was typed while it was being saved stays.
     if ($("mt").value.trim() === title && $("mb").value.trim() === content) $("mt").value = $("mb").value = "";
@@ -457,6 +458,84 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     render();
     say("보드에 붙였어요");
   };
+
+  // ---- Tags in use, offered under the # being written ----
+  let hideTags = () => {};
+  // Where the character at `i` sits on the screen, read from a copy of the field.
+  function spot(t, i) {
+    const css = getComputedStyle(t);
+    const copy = document.createElement("div");
+    for (const k of ["font", "letterSpacing", "lineHeight", "padding", "border", "boxSizing", "wordBreak"]) copy.style[k] = css[k];
+    copy.style.cssText += `;position:fixed;left:-9999px;top:0;width:${t.clientWidth}px;white-space:pre-wrap;overflow-wrap:break-word`;
+    copy.textContent = t.value.slice(0, i);
+    const mark = document.createElement("span");
+    mark.textContent = t.value.slice(i, i + 1) || ".";
+    copy.append(mark);
+    root.append(copy);
+    const box = t.getBoundingClientRect();
+    const at = { x: box.left + mark.offsetLeft, top: box.top + mark.offsetTop - t.scrollTop, h: parseFloat(css.lineHeight) || mark.offsetHeight };
+    copy.remove();
+    return at;
+  }
+  function suggestTags(t) {
+    const list = $("tgs");
+    let tag = null;
+    let on = -1;
+    const hide = () => {
+      tag = null;
+      list.hidden = true;
+    };
+    const show = () => {
+      tag = t.selectionStart === t.selectionEnd ? tagAt(t.value, t.selectionStart) : null;
+      const names = tag ? tagsLike(memos, tag.word) : [];
+      if (!names.length) return hide();
+      hideTags = hide;
+      on = -1;
+      list.innerHTML = names.slice(0, 30).map((n) => `<button type="button" role="option" tabindex="-1" data-tag="${esc(n)}">#${esc(n)}</button>`).join("");
+      list.onclick = (e) => pick(e.target.closest("[data-tag]")?.dataset.tag);
+      list.hidden = false;
+      const at = spot(t, tag.start);
+      const low = window.visualViewport?.height ?? innerHeight;
+      const under = low - (at.top + at.h) - 14;
+      const h = Math.min(list.scrollHeight, 220);
+      // Below the line, or above it when the keyboard leaves no room there.
+      const above = under < Math.min(h, 92);
+      const room = Math.min(h, above ? at.top - 14 : under);
+      list.style.maxHeight = room + "px";
+      list.style.top = (above ? at.top - room - 6 : at.top + at.h + 6) + "px";
+      list.style.left = Math.max(10, Math.min(at.x, innerWidth - list.offsetWidth - 10)) + "px";
+    };
+    const pick = (name) => {
+      if (!name || !tag) return;
+      const { start } = tag;
+      // Leaving the field first ends a syllable the keyboard is still putting together.
+      t.blur();
+      const end = start + 1 + t.value.slice(start + 1).match(/^[\p{L}\p{N}_-]*/u)[0].length;
+      t.setRangeText(`#${name}${/^\s/.test(t.value.slice(end)) ? "" : " "}`, start, end, "end");
+      t.focus();
+      t.dispatchEvent(new Event("input"));
+      hide();
+    };
+    t.addEventListener("input", show);
+    t.addEventListener("click", show);
+    t.addEventListener("blur", hide);
+    t.addEventListener("scroll", hide);
+    t.addEventListener("keydown", (e) => {
+      if (!tag || e.isComposing) return;
+      const rows = [...list.children];
+      if (e.key === "Escape") hide();
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        on = (on + (e.key === "ArrowDown" ? 1 : on < 0 ? 0 : -1) + rows.length) % rows.length;
+        rows.forEach((r, i) => r.setAttribute("aria-selected", String(i === on)));
+        rows[on].scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter" && on >= 0) pick(rows[on].dataset.tag);
+      else return;
+      e.preventDefault();
+    });
+  }
+  // A press on the list must not take the caret out of the text.
+  $("tgs").addEventListener("mousedown", (e) => e.preventDefault());
+  suggestTags($("mb"));
 
   // ---- One memo ----
   function openMemo(id) {
@@ -476,22 +555,24 @@ export function mountMemos(host, { api, connected, demo, nowFn = Date.now, onCha
     render();
   }
   function drawOne() {
+    hideTags();
     const m = get(open);
     const f = face(m);
     const near = memos.filter((o) => o !== m && (linked(m, memos).includes(o) || linked(o, memos).includes(m)));
     const same = kin(m, memos);
     const byHand = (o) => m.links?.includes(o.id) || o.links?.includes(m.id);
     $("memo").classList.remove("full");
-    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${seeking ? "〈 검색으로" : "〈 보드로"}</button><button type="button" class="tx" data-do="mode">${draft ? "다 썼어요" : "고치기"}</button></div>
+    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${seeking ? "〈 검색으로" : "〈 보드로"}</button><button type="button" class="tx" data-do="find">글에서 할 일 찾기</button></div>
 ${draft
   ? `<input id="nh" maxlength="100" autocomplete="off" aria-label="제목" placeholder="제목" value="${esc(draft.title)}"><div class="ch tb">${TOOLS.map(([k, t]) => `<button type="button" data-tool="${k}">${t}</button>`).join("")}</div><textarea class="in" id="nb" aria-label="내용">${esc(draft.content)}</textarea>`
   : `<h2 id="nh">${esc(f.t)}</h2><div class="read c${m.color ?? 0}">${f.rest.trim() ? markdown(f.rest, f.from) : '<p class="empty">제목만 있는 메모예요. 고치기를 눌러 이어서 적을 수 있어요.</p>'}</div>`}
 <h3>이어진 메모 ${near.length}</h3><div class="near">${near.map((o) => (draft && byHand(o) ? `<button type="button" class="ch1" data-cut="${esc(o.id)}" aria-label="${esc(titleOf(o))} 잇기 풀기">${esc(titleOf(o))} ✕</button>` : `<button type="button" class="ch1" data-go="${esc(o.id)}"${draft ? " disabled" : ""}>${esc(titleOf(o))}</button>`)).join("") || '<span class="hint">보드에서 이 메모를 꾹 눌러 다른 메모 위에 놓거나, 고치기에서 링크를 넣으면 이어져요.</span>'}</div>
 ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.map((o) => `<button type="button" class="ch1" data-go="${esc(o.id)}"${draft ? " disabled" : ""}>${esc(titleOf(o))}</button>`).join("")}</div>` : ""}
-<div class="two2 bt"><button type="button" class="pb sub" data-do="del">버리기</button><button type="button" class="pb" data-do="find">할 일 찾기</button></div>`;
+<div class="two2 bt"><button type="button" class="pb sub" data-do="del">버리기</button><button type="button" class="pb" data-do="mode">${draft ? "저장하기" : "고치기"}</button></div>`;
     if (draft) {
+      suggestTags($("nb"));
       $("nh").oninput = () => (draft.title = $("nh").value);
-      $("nb").oninput = () => (draft.content = $("nb").value);
+      $("nb").addEventListener("input", () => (draft.content = $("nb").value));
     }
   }
   function edit() {
@@ -645,6 +726,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     }
     draft.content = t.value;
     t.focus();
+    if (tool === "#") t.dispatchEvent(new Event("input"));
   }
   // Choosing a memo to point to, so nobody has to type a title exactly.
   function drawLinks() {

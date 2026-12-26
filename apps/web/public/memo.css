@@ -128,6 +128,7 @@ input#nh {
 }
 .bt .pb {
   margin: 0;
+  padding: 0 6px;
 }
 #mnote {
   flex: none;
@@ -270,22 +271,22 @@ input#nh {
 .bd br {
   display: none;
 }
-.bd .li,
+.bd .mli,
 .bd .ck2,
-.li,
+.mli,
 .ck2 {
   display: flex;
   gap: 7px;
   margin: 0;
 }
-.li > i {
+.mli > i {
   flex: none;
   width: 5px;
   height: 5px;
   margin-top: 0.55em;
   background: currentColor;
 }
-.li > em {
+.mli > em {
   font-style: normal;
 }
 .ck2 > i {
@@ -300,7 +301,7 @@ input#nh {
 }
 .ck2.ok span {
   text-decoration: line-through;
-  opacity: 0.65;
+  opacity: 0.75;
 }
 .bd blockquote,
 .read blockquote {
@@ -412,6 +413,9 @@ code {
   font: 400 17px/1.6 var(--font-button);
   overflow-wrap: anywhere;
 }
+.read .empty {
+  color: inherit;
+}
 .read p {
   margin: 0 0 4px;
 }
@@ -488,6 +492,35 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Tags in use, under the # being written */
+#tgs {
+  position: fixed;
+  z-index: 70;
+  min-width: 132px;
+  max-width: min(260px, calc(100vw - 20px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--p-outline);
+  outline: 2px solid var(--p-accent-soft);
+}
+#tgs[hidden] {
+  display: none;
+}
+#tgs button {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 16px/1.3 var(--font-button);
+}
+#tgs [aria-selected="true"] {
+  background: var(--p-select);
 }
 
 /* What was found */
@@ -571,6 +604,10 @@ code {
   background: var(--p-outline);
   outline: 2px solid var(--p-accent-soft);
   font: 400 15px/1.4 var(--font-button);
+}
+/* Over one memo it stays above the two buttons, so saving again is never blocked. */
+#memo:has(#one:not([hidden])) ~ #cmsg {
+  bottom: calc(150px + env(safe-area-inset-bottom, 0px));
 }
 #cmsg button {
   flex: none;
