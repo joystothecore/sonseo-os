@@ -10,7 +10,7 @@ import { lineIcon } from "./pixel-ui.js";
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "54";
+const SCREEN_VERSION = "55";
 function screenReady() {
   if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
@@ -229,6 +229,7 @@ function switchTab(tabName, direction = null) {
   if (tabName === "calendar") calendar?.show();
   if (tabName === "memo") memoBoard?.show();
   if (tabName === "notify") loadS2DeliveryStatus();
+  readForTab(tabName);
   if (tabName === "chat") $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
 }
 
@@ -300,7 +301,11 @@ async function handleApproval(approvalId, verb) {
     showToast(verb === "approve" ? "합성 데모: 승인 반영 완료" : "합성 데모: 취소 완료");
     return true;
   }
-  const res = await apiFetch(`/api/approvals/${approvalId}/${verb}`, { method: "POST" });
+  const res = await apiFetch(`/api/approvals/${approvalId}/${verb}`, { method: "POST" }).catch(() => null);
+  if (!res) {
+    showToast("결과를 확인하지 못했어요. 이미 들어갔는지 먼저 확인해 주세요");
+    return false;
+  }
   if (res.ok) {
     showToast(verb === "approve" ? "승인 반영 완료!" : "요청이 취소되었습니다.");
     await syncWithBackend();
@@ -748,7 +753,7 @@ async function loadMemoryList() {
   }
   const params = new URLSearchParams();
   params.set("limit", "300");
-  const res = await apiFetch(`/api/memory/list?${params.toString()}`);
+  const res = await readOr(`/api/memory/list?${params.toString()}`);
   if (res.ok && !res.data?.degraded) {
     state.memories = Array.isArray(res.data.items) ? res.data.items : [];
     state.memoryCategoryCounts = res.data.categories || {};
@@ -757,7 +762,8 @@ async function loadMemoryList() {
     renderMemoryTab();
     if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
   } else {
-    showToast(`기억 불러오기 실패 (${res.data?.code || res.status})`);
+    showToast("기억을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요");
+    return false;
   }
 }
 
@@ -875,8 +881,10 @@ function renderMemoryCategoryModal() {
 }
 
 function renderMemoryTab() {
+  const read = !state.liveConnected || state.memorySearched;
+  const amount = (n) => (read ? `${n}건` : "…");
   if ($("memoryTotalCount")) {
-    $("memoryTotalCount").textContent = `${state.memoryTotalCount || state.memories.length}건`;
+    $("memoryTotalCount").textContent = amount(state.memoryTotalCount || state.memories.length);
   }
 
   const gridBox = $("memoryCategoryGrid");
@@ -897,13 +905,13 @@ function renderMemoryTab() {
       const tile = document.createElement("button");
       tile.type = "button";
       tile.className = "row";
-      tile.innerHTML = `${lineIcon(cat.id)}<span>${escapeHtml(cat.label)}</span><small>${escapeHtml(cnt)}건</small>`;
+      tile.innerHTML = `${lineIcon(cat.id)}<span>${escapeHtml(cat.label)}</span><small>${escapeHtml(amount(cnt))}</small>`;
       tile.addEventListener("click", () => openMemoryCategoryModal(cat.id));
       gridBox.appendChild(tile);
     }
   }
 
-  $("candidateCount").textContent = `${state.candidates.length}건`;
+  $("candidateCount").textContent = amount(state.candidates.length);
   const candBox = $("candidateList");
   candBox.innerHTML = "";
   if (state.candidates.length === 0) {
@@ -1170,7 +1178,9 @@ async function reviewCandidate(candidateId, decision, { editedValue = null, edit
   }
 }
 
-function renderStatus(healthData = null) {
+let lastHealth = null;
+function renderStatus(healthData = lastHealth) {
+  lastHealth = healthData;
   const g = healthData?.guardrails || {
     authEnforced: true,
     externalSendEnabled: false,
@@ -1178,7 +1188,7 @@ function renderStatus(healthData = null) {
   };
   const rows = [
     { label: "Cloudflare Access", val: g.authEnforced ? "OWNER ONLY" : "OFF", cls: g.authEnforced ? "ok" : "" },
-    { label: "Worker ↔ D1 연결", val: state.liveConnected ? "LIVE · D1" : (state.lastSyncError || "DEMO"), cls: state.liveConnected ? "ok" : "" },
+    { label: "Worker ↔ D1 연결", val: state.lastSyncError || (state.liveConnected ? "LIVE · D1" : "확인 중"), cls: state.liveConnected && !state.lastSyncError ? "ok" : "" },
     { label: "Google Memory Core", val: healthData?.memoryBackend === "google_live_sheets" ? "LIVE · SHEETS" : "SYNTHETIC", cls: healthData?.memoryBackend === "google_live_sheets" ? "ok" : "" },
     { label: "Open-Meteo 날씨 API", val: "₩0 · FREE", cls: "ok" },
     { label: "이번 달 AI 비용", val: state.aiCost ?? "확인 전", cls: state.aiCost ? "ok" : "" },
@@ -1217,32 +1227,136 @@ $("weatherDetailBody").addEventListener("click", async (e) => {
     $("weatherDetailBody").querySelector("[data-locate]").insertAdjacentHTML("afterend", `<p class="wx-note" role="status">위치를 읽지 못했어요. 폰 설정에서 이 앱의 위치를 허용해 주세요.</p>`);
 });
 
+// The made-up examples are for developing on this computer. Nobody else ever sees them.
+const DEMO_HOST = ["localhost", "127.0.0.1"].includes(location.hostname);
+let demoOn = false;
+
+// The cover in index.html stays until the owner's own data is there, so nothing can be
+// pressed or written before it has a place to be saved.
+const booting = () => document.documentElement.hasAttribute("data-boot");
+function uncover() {
+  document.documentElement.removeAttribute("data-boot");
+}
+function bootFailed() {
+  if (!booting()) return;
+  if (DEMO_HOST) {
+    demoOn = true;
+    renderChatAiControls();
+    nowCard?.refresh();
+    return uncover();
+  }
+  $("boot").dataset.failed = "";
+  $("bootText").textContent = navigator.onLine === false
+    ? "인터넷이 끊겨 있어요. 연결되면 바로 열어 줄게요."
+    : "서버에 연결하지 못했어요.";
+}
+
+// One answer that fails or comes late must not take the rest of the screen with it.
+const readOr = (path) => apiFetch(path).catch(() => ({ ok: false, status: 0, data: {} }));
+
+function setBadge(text, live) {
+  for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
+    const el = $(id);
+    if (!el) continue;
+    el.textContent = text;
+    el.className = `conn-badge ${live ? "live" : "demo"}`;
+  }
+}
+
+async function readBriefing() {
+  const brief = await readOr("/api/briefing");
+  if (!brief.ok || !brief.data.paused_recovery) return;
+  state.recovery = brief.data.paused_recovery;
+  renderRecovery();
+}
+async function readApprovals() {
+  const appr = await readOr("/api/approvals?status=pending");
+  if (appr.ok) state.approvals = appr.data.items || [];
+  renderApprovals();
+}
+async function readTimerHistory() {
+  const tHist = await readOr("/api/timer/history?limit=30");
+  if (!tHist.ok) return;
+  state.timerHistory = tHist.data.items || [];
+  if (tHist.data.summary) state.timerSummary = tHist.data.summary;
+  renderTimerHistory();
+}
+async function readSharing() {
+  const [latest, history] = await Promise.all([
+    readOr("/api/m5/shared-profile"),
+    readOr("/api/m5/context-packages?limit=10")
+  ]);
+  const p = latest.ok && latest.data?.latest?.profile;
+  const box = $("m5ProfileSummary");
+  if (p && box) {
+    box.textContent =
+      `최신 요약: 기억 ${p.included_count}건, ${formatMemoTimestampKst(p.approved_at || p.generated_at)}`;
+    box.classList.remove("hidden");
+  }
+  if (history.ok) state.m5PkgHistory = history.data.items || [];
+  renderM5PkgHistory();
+}
+async function readNotifications() {
+  const nList = await readOr("/api/notifications?status=active");
+  if (nList.ok) state.notifications = nList.data.notifications || nList.data.items || [];
+  renderNotifications();
+}
+async function readMemories() {
+  const [cands, listed] = await Promise.all([readOr("/api/memory/candidates"), loadMemoryList()]);
+  if (cands.ok) state.candidates = cands.data.candidates || [];
+  renderMemoryTab();
+  if (listed === false) throw new Error("memory_list");
+}
+// M6-01: Automatically restore latest D1 web chat session after reload/reconnect
+async function restoreChat() {
+  if (state.sessionId) return;
+  const latestSess = await readOr("/api/sessions/latest?channel=web");
+  // A message sent in the meantime has already started a session of its own.
+  if (state.sessionId || state.aiSending || !latestSess.ok || !latestSess.data?.session) return;
+  state.sessionId = latestSess.data.session.id;
+  if (Array.isArray(latestSess.data.messages) && latestSess.data.messages.length > 0) {
+    state.chatHistory = latestSess.data.messages.map((m) => ({
+      role: m.role === "user" ? "user" : "assistant",
+      content: m.content
+    }));
+    renderChat();
+  }
+}
+
+// Read when a screen is opened, and again after something was changed. Opening the app
+// used to read all of it each time, most of it from Google and for screens nobody looked at.
+const FOR_TAB = {
+  memory: () => [readMemories(), loadMemoryPurposeView()],
+  share: () => [readSharing()],
+  recovery: () => [readBriefing(), readTimerHistory(), loadRecoverySessions()],
+  notify: () => [loadS2Prefs()],
+  // Its Telegram window lists the messages that are still to be sent.
+  status: () => [readNotifications(), loadAiCost().then(() => renderStatus())]
+};
+const unread = new Set();
+async function readForTab(tab) {
+  if (!state.liveConnected || !unread.delete(tab)) return;
+  const results = await Promise.allSettled(FOR_TAB[tab]());
+  if (results.some((r) => r.status === "rejected")) unread.add(tab);
+}
+
 async function syncWithBackend() {
   try {
-    const health = await apiFetch("/api/health");
+    // The second one verifies owner auth, independently of Google API availability.
+    const [health, readiness] = await Promise.all([apiFetch("/api/health"), apiFetch("/api/m4/readiness")]);
     if (!health.ok) {
       state.lastSyncError = `health ${health.status} ${health.data?.code || ""}`.trim();
       throw new Error("health_failed");
     }
-
-    // Verify owner auth independently of Google API availability
-    const readiness = await apiFetch("/api/m4/readiness");
     if (!readiness.ok) {
       state.lastSyncError = `auth ${readiness.status} ${readiness.data?.code || ""}`.trim();
-      renderStatus(health.data);
       throw new Error("auth_failed");
     }
 
     state.liveConnected = true;
     hadLiveConnection = true;
     state.lastSyncError = null;
-    for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
-      const el = $(id);
-      if (el) {
-        el.textContent = "LIVE";
-        el.className = "conn-badge live";
-      }
-    }
+    setBadge("LIVE", true);
     updateTelegramNotifBadge({
       configured: Boolean(readiness.data?.checks?.live_telegram_configured),
       sendEnabled: Boolean(readiness.data?.checks?.telegram_send_enabled),
@@ -1252,85 +1366,43 @@ async function syncWithBackend() {
     const killActive = Boolean(readiness.data?.checks?.emergency_kill_switch_active);
     const openaiConfigured = Boolean(readiness.data?.checks?.openai_api_key_configured);
     const geminiPaidConfigured = Boolean(readiness.data?.checks?.gemini_paid_configured);
-    const aiReady = externalOn && (openaiConfigured || geminiPaidConfigured) && !killActive;
-    state.aiServerAvailable = aiReady;
+    state.aiServerAvailable = externalOn && (openaiConfigured || geminiPaidConfigured) && !killActive;
     state.geminiPaidAvailable = externalOn && geminiPaidConfigured && !killActive;
     state.suggestAi = Boolean(readiness.data?.checks?.suggest_ai_ready);
     renderChatAiControls();
-
-    const brief = await apiFetch("/api/briefing");
-    if (brief.ok && brief.data.paused_recovery) state.recovery = brief.data.paused_recovery;
-
-    const appr = await apiFetch("/api/approvals?status=pending");
-    if (appr.ok) state.approvals = appr.data.items || [];
-    await memoBoard?.load();
-    const cands = await apiFetch("/api/memory/candidates");
-    if (cands.ok) state.candidates = cands.data.candidates || [];
-    const tHist = await apiFetch("/api/timer/history?limit=30");
-    if (tHist.ok) {
-      state.timerHistory = tHist.data.items || [];
-      if (tHist.data.summary) state.timerSummary = tHist.data.summary;
-    }
-    const spLatest = await apiFetch("/api/m5/shared-profile");
-    if (spLatest.ok && spLatest.data?.latest?.profile) {
-      const p = spLatest.data.latest.profile;
-      const box = $("m5ProfileSummary");
-      if (box) {
-        box.textContent =
-          `최신 요약: 기억 ${p.included_count}건, ${formatMemoTimestampKst(p.approved_at || p.generated_at)}`;
-        box.classList.remove("hidden");
-      }
-    }
-    const pkgHist = await apiFetch("/api/m5/context-packages?limit=10");
-    if (pkgHist.ok) {
-      state.m5PkgHistory = pkgHist.data.items || [];
-    }
-    const nList = await apiFetch("/api/notifications?status=active");
-    if (nList.ok) {
-      state.notifications = nList.data.notifications || nList.data.items || [];
-    }
-    // M6-01: Automatically restore latest D1 web chat session after reload/reconnect
-    if (!state.sessionId) {
-      const latestSess = await apiFetch("/api/sessions/latest?channel=web");
-      if (latestSess.ok && latestSess.data?.session) {
-        state.sessionId = latestSess.data.session.id;
-        if (Array.isArray(latestSess.data.messages) && latestSess.data.messages.length > 0) {
-          state.chatHistory = latestSess.data.messages.map((m) => ({
-            role: m.role === "user" ? "user" : "assistant",
-            content: m.content
-          }));
-          renderChat();
-        }
-      }
-    }
     $("networkBanner")?.classList.add("hidden");
-    loadAiCost().then(() => renderStatus(health.data));
-    await tasks.load();
-    nowCard?.refresh();
+    renderStatus(health.data);
+
+    for (const tab of Object.keys(FOR_TAB)) unread.add(tab);
+
+    // What the first screen shows goes first.
+    const first = Promise.allSettled([tasks.load(), nowCard?.refresh()]);
+    first.then(uncover);
+    // The list says itself when it is still being read, so a slow Google does not hold the app.
+    setTimeout(uncover, 2500);
     if (state.activeTab === "calendar") calendar?.load();
-    renderApprovals();
-    renderRecovery();
-    renderTimerHistory();
-    renderM5PkgHistory();
-    renderNotifications();
-    await loadMemoryList();
+    await Promise.allSettled([
+      first,
+      readApprovals(),
+      memoBoard?.load(),
+      restoreChat(),
+      readForTab(state.activeTab),
+      // On a wide screen the restart card is always in view.
+      $("dockRecoveryHint").getClientRects().length ? readForTab("recovery") : null
+    ]);
     return true;
   } catch (err) {
     if (!state.lastSyncError) state.lastSyncError = err?.message || "offline";
   }
-  state.liveConnected = false;
-  tasks.connectionChecked();
+  // A connection lost later keeps the owner's own data on the screen. What is written then
+  // is sent to the server and says so when it fails; it never goes to the examples.
+  if (!hadLiveConnection) tasks.connectionChecked();
+  setBadge(hadLiveConnection ? "연결 끊김" : DEMO_HOST ? "합성" : "연결 안 됨", false);
   state.aiServerAvailable = false;
   state.geminiPaidAvailable = false;
-  for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
-    const el = $(id);
-    if (el) {
-      el.textContent = "합성";
-      el.className = "conn-badge demo";
-    }
-  }
   renderChatAiControls();
   renderStatus(null);
+  bootFailed();
   return false;
 }
 
@@ -2349,6 +2421,7 @@ function wireM3PurposeAndRecovery() {
 /* ==================== Stage 2 Daily Life Cycle UI (S2-M1~M3 + Option A) ==================== */
 const S2_STATE = {
   prefs: null,
+  prefsRead: false,
   deliveryStatus: null
 };
 
@@ -2356,6 +2429,7 @@ async function loadS2Prefs() {
   const res = await apiFetch("/api/daily/today");
   if (!res.ok || !res.data?.ok) return;
   S2_STATE.prefs = res.data.prefs || null;
+  S2_STATE.prefsRead = true;
 
   if (S2_STATE.prefs) {
     if ($("s2PrefMorning")) $("s2PrefMorning").value = S2_STATE.prefs.morning_time_kst || "06:30";
@@ -2434,6 +2508,8 @@ async function actS2ScheduledSlot(slot, action) {
 }
 
 async function saveS2Prefs() {
+  // Until the saved times are here, the form holds defaults that would replace them.
+  if (state.liveConnected && !S2_STATE.prefsRead) return showToast("저장된 설정을 읽는 중이에요. 잠시 뒤 다시 눌러 주세요");
   const res = await apiFetch("/api/proactive/prefs", {
     method: "PATCH",
     body: JSON.stringify({
@@ -2503,7 +2579,7 @@ nowCard = mountNow({
     const left = (state.subTodosByEvent[evt.id] || []).filter((t) => !t.done).length;
     return `할 일 ${left}개, 메모 ${eventMemos(evt).length}개`;
   },
-  demoEvents: () => state.events,
+  demoEvents: () => (demoOn ? state.events : []),
   onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
   onDayStart: (minutes) => {
     $("dayStartInput").value = $("dayStartValue").textContent = formatHHMMFromMinutes(minutes);
@@ -2516,14 +2592,13 @@ calendar = mountCalendar($("calendarCard"), {
   day: { stats: nowCard.dayStats, task: nowCard.currentTask, garden: nowCard.openGarden },
   energy: () => state.energyMode,
   onOpenEvent: (evt) => openEventModal(evt),
-  demoEvents: () => state.events,
+  demoEvents: () => (demoOn ? state.events : []),
   onEventsChanged: () => nowCard.refresh()
 });
 memoBoard = mountMemos($("memoCard"), {
   api: apiFetch,
   connected: () => state.liveConnected,
-  // Before the first connection there is only made-up data, so nothing real can be lost.
-  demo: () => !state.liveConnected && !hadLiveConnection,
+  demo: () => demoOn && !state.liveConnected,
   onChange: (memos) => { state.savedMemos = memos; },
   onRegistered: async () => {
     await tasks.load();
@@ -2561,9 +2636,12 @@ updateTelegramNotifBadge();
 renderMemoryTab();
 renderStatus(null);
 loadWeather();
-syncWithBackend().then(() => {
-  loadMemoryPurposeView("direction");
-  loadRecoverySessions();
-  loadS2Prefs();
+// Opening the page again also renews a login that has run out.
+$("bootRetry").addEventListener("click", (e) => {
+  if (navigator.onLine === false) e.preventDefault();
 });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && booting() && "failed" in $("boot").dataset) syncWithBackend();
+});
+syncWithBackend();
 }

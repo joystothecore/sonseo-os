@@ -35,6 +35,44 @@
   font-display: swap;
 }
 
+/* Covers the app until the owner's own data is there. */
+#boot {
+  display: none;
+}
+[data-boot] body > :not(#boot) {
+  visibility: hidden;
+}
+[data-boot] #boot {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  background: var(--p-deep);
+}
+#boot img {
+  image-rendering: pixelated;
+}
+/* Shows by itself when the app takes too long, even if its code never arrived. */
+#bootRetry {
+  text-decoration: none;
+  visibility: hidden;
+  animation: boot-late 0s 12s forwards;
+}
+#boot[data-failed] #bootRetry {
+  visibility: visible;
+}
+@keyframes boot-late {
+  to {
+    visibility: visible;
+  }
+}
+
 :root {
   --p-bg: #3b2f4e;
   --p-deep: #332844;

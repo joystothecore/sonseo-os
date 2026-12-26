@@ -1,5 +1,5 @@
 <!doctype html>
-<html data-screen="54" lang="ko">
+<html data-screen="55" data-boot lang="ko">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -7,15 +7,50 @@
   <title>SONSEO OS</title>
   <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="preload" href="/now.css" as="style" />
+  <link rel="preload" href="/tasks.css" as="style" />
+  <link rel="preload" href="/calendar.css" as="style" />
+  <link rel="preload" href="/memo.css" as="style" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <!-- Every module at once: otherwise the browser finds them one step at a time. -->
+  <link rel="modulepreload" href="/app.js" />
+  <link rel="modulepreload" href="/calendar-board.js" />
+  <link rel="modulepreload" href="/calendar-model.js" />
+  <link rel="modulepreload" href="/memo-board.js" />
+  <link rel="modulepreload" href="/memo-model.js" />
+  <link rel="modulepreload" href="/now-board.js" />
+  <link rel="modulepreload" href="/now-model.js" />
+  <link rel="modulepreload" href="/overdue-board.js" />
+  <link rel="modulepreload" href="/overdue-model.js" />
+  <link rel="modulepreload" href="/phone-alarm.js" />
+  <link rel="modulepreload" href="/pixel-plants.js" />
+  <link rel="modulepreload" href="/pixel-ui.js" />
+  <link rel="modulepreload" href="/places.js" />
+  <link rel="modulepreload" href="/replan-board.js" />
+  <link rel="modulepreload" href="/replan-model.js" />
+  <link rel="modulepreload" href="/replan-store.js" />
+  <link rel="modulepreload" href="/sky.js" />
+  <link rel="modulepreload" href="/suggest-board.js" />
+  <link rel="modulepreload" href="/suggest-model.js" />
+  <link rel="modulepreload" href="/tasks-board.js" />
+  <link rel="modulepreload" href="/tasks-model.js" />
+  <link rel="modulepreload" href="/today-board.js" />
+  <link rel="modulepreload" href="/today-model.js" />
+  <link rel="modulepreload" href="/weather.js" />
 </head>
 <body>
+  <div id="boot" role="status">
+    <img src="/assets/icons/plant-3.svg" width="72" height="72" alt="" />
+    <p id="bootText">불러오고 있어요</p>
+    <a id="bootRetry" class="btn" href="/">다시 불러오기</a>
+  </div>
   <div id="app" class="app-shell">
     <!-- PC Left Sidebar (visible >= 1024px, mirrors Figma 01-PC Web Dashboard) -->
     <aside class="pc-sidebar" aria-label="워크스페이스 메뉴">
       <div class="sidebar-brand">
         <span class="status-dot" aria-hidden="true"></span>
         <span class="brand-wordmark">SONSEO OS</span>
-        <span id="sidebarConnectionBadge" class="conn-badge demo">합성</span>
+        <span id="sidebarConnectionBadge" class="conn-badge demo">연결 중</span>
       </div>
 
       <div class="sidebar-block">
@@ -66,7 +101,7 @@
         <div class="brand">
           <span class="status-dot" aria-hidden="true"></span>
           <h1 class="brand-wordmark">SONSEO OS</h1>
-          <span id="connectionBadge" class="conn-badge demo">합성</span>
+          <span id="connectionBadge" class="conn-badge demo">연결 중</span>
         </div>
         <div class="header-actions">
           <div class="energy-pill" role="group" aria-label="에너지 모드">

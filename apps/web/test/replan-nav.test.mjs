@@ -69,3 +69,19 @@ test("the service worker lists files that exist", () => {
     assert.ok(existsSync(new URL("../public" + path, import.meta.url)), path);
   }
 });
+
+test("the page asks for every module at once, and the worker keeps each of them", () => {
+  const files = readdirSync(new URL("../public/", import.meta.url)).filter(f => f.endsWith(".js") && f !== "sw.js").sort();
+  const early = [...html.matchAll(/rel="modulepreload" href="\/([^"]+)"/g)].map(m => m[1]).sort();
+  assert.deepEqual(early, files);
+  for (const file of files) assert.ok(source("sw.js").includes(`["/${file}"`), file);
+});
+
+test("the cover hides the app until its own data is there, and examples stay on this computer", () => {
+  assert.match(html, /<html [^>]*data-boot/);
+  assert.match(html, /<body>\s*<div id="boot"[\s\S]*?<a id="bootRetry"[^>]*href="\/"/);
+  assert.match(app, /DEMO_HOST = \["localhost", "127\.0\.0\.1"\]\.includes\(location\.hostname\)/);
+  assert.equal(app.match(/demoOn = true/g).length, 1);
+  assert.match(app, /if \(DEMO_HOST\) \{\s*demoOn = true;/);
+  assert.equal(app.match(/demoEvents: \(\) => \(demoOn \? state\.events : \[\]\)/g).length, 2);
+});
