@@ -22,18 +22,21 @@ final class Sync {
     static void start(Context c, Runnable done) {
         long asked = Phone.now();
         String cookie;
+        boolean known = true;
         try {
             cookie = CookieManager.getInstance().getCookie("https://" + HOST + "/");
         } catch (RuntimeException e) {
             cookie = null; // The phone is updating its web view.
+            known = false;
         }
         String login = cookie;
+        if (known && login == null) Phone.signedOut(c);
         new Thread(() -> {
             try {
-                JSONObject tasks = login == null ? null : get("/api/tasks", login);
-                JSONObject now = tasks == null ? null : get("/api/now", login);
+                JSONObject tasks = login == null ? null : get(c, "/api/tasks", login);
+                JSONObject now = tasks == null ? null : get(c, "/api/now", login);
                 JSONObject day = now == null ? null
-                        : get("/api/daily/today?date=" + Phone.today(now, asked), login);
+                        : get(c, "/api/daily/today?date=" + Phone.today(now, asked), login);
                 Phone.fetched(c, tasks, now, day, asked);
             } finally {
                 done.run();
@@ -42,7 +45,7 @@ final class Sync {
     }
 
     /** Null without a network or when the login ran out; the alarms already set stay. */
-    private static JSONObject get(String path, String cookie) {
+    private static JSONObject get(Context c, String path, String cookie) {
         HttpURLConnection http = null;
         try {
             http = (HttpURLConnection) URI.create("https://" + HOST + path).toURL().openConnection();
@@ -52,7 +55,10 @@ final class Sync {
             http.setUseCaches(false);
             http.setRequestProperty("Cookie", cookie);
             http.setRequestProperty("Accept", "application/json");
-            if (http.getResponseCode() != 200) return null;
+            int code = http.getResponseCode();
+            // Without a login the answer is a way to the login page.
+            if (code == 302 || code == 401 || code == 403) Phone.signedOut(c);
+            if (code != 200) return null;
             try (InputStream in = http.getInputStream()) {
                 JSONObject body = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 return body.optBoolean("ok") ? body : null;

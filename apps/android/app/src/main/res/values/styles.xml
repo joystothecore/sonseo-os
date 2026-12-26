@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SONSEO OS</string>
+    <string name="widget_note">지금 할 일 하나를 창가의 화분과 함께 보여 줘요</string>
     <style name="App" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:colorAccent">#c586ff</item>
         <item name="android:windowBackground">@color/ground</item>

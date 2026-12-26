@@ -4,3 +4,5 @@ local.properties
 *.apk
 *.jks
 *.keystore
+# May go into the owner's app but not into a public repository; see README.md.
+app/src/main/assets/pfstardust-*.ttf

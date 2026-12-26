@@ -1,5 +1,7 @@
 import { esc } from "./now-model.js";
-import { getDayStart } from "./tasks-model.js";
+import { getDayStart, getRestDays } from "./tasks-model.js";
+import { shift } from "./replan-model.js";
+import { planRows } from "./today-model.js";
 
 // The alarms ring on the phone itself (apps/android). There the app opens this page
 // with a `SonseoPhone` object; in every other browser nothing here is shown.
@@ -16,22 +18,44 @@ const WHEN = [
 ];
 const rankName = (rank) => (+rank ? rank + "순위" : "순위 없음");
 
-// What the phone needs to ring on its own, in the shape the server answers with.
-export function phoneView({ items, chk }, timer, plant, today) {
-  const { run = null, aft = null, play = null } = timer;
+// Events of the days read so far, in real time. The widget shows the one going on.
+const eventTimes = (events, today) =>
+  [0, 1, 2].flatMap((n) => {
+    const day = shift(today, n);
+    const from = Date.parse(day + "T00:00:00+09:00");
+    return planRows(events, day)
+      .filter((r) => !r.allDay && !r.raw.isFree)
+      .map((r) => ({ t: r.t, s: from + r.s * 60_000, e: from + r.e * 60_000 }));
+  });
+
+// What the phone needs to ring and to draw its widget on its own, in the shape the
+// server answers with. In `extra`, null stands for what this page has not read yet:
+// the phone then keeps what it knows.
+export function phoneView({ items, chk }, timer, plant, today, extra = {}) {
+  const { run = null, aft = null, play = null, last = null } = timer;
+  const { pass = [], done = null, mode = null, events = null, seen = null } = extra;
   return {
+    today,
+    dayStart: getDayStart(),
+    rest: getRestDays(),
+    pass,
+    done,
+    mode,
+    events: events && eventTimes(events, today),
+    seen,
     tasks: items
-      .filter((x) => !x.arc && ((x.d && x.time) || x.id === run?.id))
+      .filter((x) => !x.arc)
       .map((x) => ({
         id: x.id,
         title: x.t,
         dueDate: x.d || "unscheduled",
         dueTime: x.time || null,
+        deadline: x.dl || null,
         rank: x.rank,
         starred: x.star,
       })),
     checked: chk,
-    timer: { run, aft: aft && { end: aft.end }, play },
+    timer: { run, aft: aft && { end: aft.end }, play, last },
     plant,
     until: Date.parse(today + "T00:00:00+09:00") + 86_400_000 + getDayStart() * 60_000,
   };

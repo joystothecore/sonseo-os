@@ -58,5 +58,29 @@
                 <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".NowWidget"
+            android:exported="false"
+            android:label="지금 할 일 (넓게)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_wide" />
+        </receiver>
+
+        <receiver
+            android:name=".NowWidget$Small"
+            android:exported="false"
+            android:label="지금 할 일 (작게)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_small" />
+        </receiver>
     </application>
 </manifest>

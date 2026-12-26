@@ -88,8 +88,14 @@ public class MainActivity extends Activity {
         take(intent);
     }
 
-    /** Hands the task of a tapped notice to the page, which picks it up when it is ready. */
+    /** Hands the task of a tapped notice, or a tap on the widget, to the page, which picks it up when ready. */
     private void take(Intent intent) {
+        String tapped = NowWidget.tapped(intent);
+        if (tapped != null) {
+            action = tapped;
+            tell();
+            return;
+        }
         Alarm a = Alarm.from(intent);
         if (a == null) return;
         AlarmReceiver.stop(this, a);

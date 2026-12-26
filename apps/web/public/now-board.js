@@ -40,6 +40,7 @@ import {
   parseYoutubeMessage,
   pendingDelta,
   pickCurrent,
+  pickQueue,
   pickWish,
   firstStep,
   cleanFirst,
@@ -975,11 +976,28 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       tasks.edit?.(null);
       return;
     }
-    countCancel = onCancel;
-    readyAudio();
     const title = view.step?.t ?? view.task.t;
     const action = chosen?.k === view.key ? chosen.t : firstStep(L.firsts, title);
-    $o("cw").textContent = action || title;
+    countIn(action || title, () => {
+      stopCatVideo();
+      L.timer.aft = null;
+      L.timer.rem = null;
+      beginRun(view.task.id, 5);
+      L.timer.run.five = true;
+      if (action) L.timer.run.fa = { k: view.key, t: action };
+      L.fiveTitle = view.task.t;
+      L.timer.run.dur = 300_000;
+      L.timer.run.end = L.timer.run.at + 300_000;
+      queueStateChange(["timer"]);
+      render();
+    }, onCancel);
+  }
+
+  // Three seconds to breathe, or to change one's mind, before the timer starts.
+  function countIn(text, start, onCancel = null) {
+    countCancel = onCancel;
+    readyAudio();
+    $o("cw").textContent = text;
     $o("cnt").showModal();
     $o("cx").focus();
     let k = 3;
@@ -988,18 +1006,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       if (!k) {
         countCancel = null;
         $o("cnt").close();
-        stopCatVideo();
-        L.timer.aft = null;
-        L.timer.rem = null;
-        beginRun(view.task.id, 5);
-        L.timer.run.five = true;
-        if (action) L.timer.run.fa = { k: view.key, t: action };
-        L.fiveTitle = view.task.t;
-        L.timer.run.dur = 300_000;
-        L.timer.run.end = L.timer.run.at + 300_000;
-        queueStateChange(["timer"]);
-        render();
-        return;
+        return start();
       }
       cn.textContent = String(k);
       [...$o("cdr").children].forEach((d, i) => d.classList.toggle("off", i >= k));
@@ -1716,9 +1723,17 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   const sky = mountSky({ canvas: $c("sky"), frame: $c("frm"), shade: $c("shd"), nowFn });
   $c("wth").onclick = () => onOpenWeather();
   // A tapped notice brings its task to the front; "go" starts it as well.
+  // The widget on the home screen opens the today tab, then what its button promised.
   let called = null;
   async function answer(action) {
     called = action;
+    const { act, widget } = action;
+    if (widget) {
+      onNavigateToday();
+      alarm.close();
+      scrollTo(0, 0);
+      if (act === "today") return;
+    }
     const loaded = () => {
       const { liveMode, initialLoaded, blocked } = tasks.getState();
       return connected() && liveMode && initialLoaded && !blocked;
@@ -1734,11 +1749,20 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       seq = readSeq + 1;
       await refreshFromServer();
     }
-    if (!find()) await tasks.load();
+    if (action.id && !find()) await tasks.load();
     if (called !== action) return;
     called = null;
     if (!loaded()) return say("할 일을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요");
-    if (!find()) return say("이미 끝냈거나 옮긴 일이에요");
+    // A timer that is already on comes before any other button of the widget.
+    const running = widget && act !== "rest" && L.timer.run;
+    if (act === "run" && !running) return;
+    if (widget && action.id && !running) {
+      const { items, chk } = tasks.getState();
+      const now = nowFn();
+      if (!pickQueue(items, chk, nowKstHHMM(now), todayKst(now)).some((x) => x.id === action.id))
+        return say("이미 끝냈거나 옮긴 일이에요");
+    }
+    if (action.id && !running && !find()) return say("이미 끝냈거나 옮긴 일이에요");
     onNavigateToday();
     alarm.close();
     replan.close();
@@ -1747,6 +1771,14 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     countCancel = null;
     for (const d of ovRoot.querySelectorAll("dialog[open]")) d.close();
     stopCatVideo();
+    if (act === "rest") return daily.ask("rest");
+    if (running) {
+      if (L.timer.peek) {
+        L.timer.peek = false;
+        queueStateChange(["timer"]);
+      }
+      return render();
+    }
     pass = pass.filter((id) => id !== action.id);
     const same = L.timer.run?.id === action.id;
     L.timer.aft = L.timer.play = L.timer.won = null;
@@ -1756,7 +1788,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     } else {
       endFive("incomplete");
       holdRun();
-      if (action.act === "go") return beginRun(action.id);
+      if (act === "go" && !widget) return beginRun(action.id);
       front = action.id;
     }
     queueStateChange(["timer"]);
@@ -1764,6 +1796,13 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     scrollTo(0, 0);
     lounge = null;
     if (!same) $c("big").focus({ preventScroll: true });
+    if (!widget) return;
+    if (act === "five") return startFiveMin(action.id);
+    if (act === "hate") return $c("hate").onclick();
+    countIn(currentView.step?.t ?? currentView.task.t, () => {
+      front = null;
+      beginRun(action.id);
+    });
   }
   const alarm = mountPhoneAlarm({ overlay: $o, line: $c("alr"), say, buzz, render, act: answer });
   function showTasks(tab) {
@@ -2013,7 +2052,12 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek) || Boolean(lounge);
     const ready = connected() && tState.liveMode && !unavailableTasks;
     const setting = alarm.sync(
-      ready && alarm.on ? phoneView(tState, L.timer, plantCanvas.toDataURL(), today) : null,
+      ready && alarm.on ? phoneView(tState, L.timer, plantCanvas.toDataURL(), today, {
+        ...daily.known(),
+        pass,
+        done: serverAvailable && countedDay === today ? todayDone : null,
+        seen: lastSeen !== null ? todayKst(lastSeen) : visitDay || null,
+      }) : null,
       ready && !inUse && !greet,
     );
     ovRoot.host.toggleAttribute("data-alarm", setting);

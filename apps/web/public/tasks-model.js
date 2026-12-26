@@ -18,6 +18,7 @@ let restDays = new Set();
 export function setRestDays(days = []) {
   restDays = new Set(days);
 }
+export const getRestDays = () => [...restDays];
 const afterRest = (date) => {
   while (restDays.has(date)) date = plus(date, 1);
   return date;

@@ -552,6 +552,11 @@ export function mountToday({
     ask,
     mode: () => (sync(), note.mode),
     events: list,
+    // Only what the server has confirmed for today; null until then.
+    known: () => ({
+      mode: loadedDay === today() ? note.mode : null,
+      events: eventsFrom === today() ? events : null,
+    }),
     destroy: () => document.removeEventListener("pointerdown", outside),
   };
 }

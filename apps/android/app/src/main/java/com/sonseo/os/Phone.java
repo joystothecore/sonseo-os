@@ -18,7 +18,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.LongSupplier;
 
@@ -36,8 +38,9 @@ final class Phone {
     /** An alarm missed while the phone was off still rings when it is this recent. */
     private static final long LATE_MS = 10 * MINUTE;
     private static final long SYNC_MS = 15 * MINUTE;
+    static final String REST = "rest";
     private static final long KEEP_MS = 3 * 24 * 60 * MINUTE;
-    private static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
+    static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm");
     private static final List<String> LEVELS =
             List.of(Alarm.SONG, Alarm.SOUND, Alarm.POPUP, Alarm.NONE);
@@ -61,7 +64,7 @@ final class Phone {
         return c.getSharedPreferences("phone", Context.MODE_PRIVATE);
     }
 
-    private static JSONObject object(Context c, String key) {
+    static JSONObject object(Context c, String key) {
         try {
             return new JSONObject(store(c).getString(key, "{}"));
         } catch (JSONException e) {
@@ -75,7 +78,7 @@ final class Phone {
         return out;
     }
 
-    private static JSONArray array(Context c, String key) {
+    static JSONArray array(Context c, String key) {
         try {
             return new JSONArray(store(c).getString(key, "[]"));
         } catch (JSONException e) {
@@ -119,12 +122,31 @@ final class Phone {
     static synchronized void push(Context c, String json) {
         try {
             JSONObject o = new JSONObject(json);
-            store(c).edit().putString("tasks", o.getJSONArray("tasks").toString())
+            SharedPreferences.Editor edit = store(c).edit();
+            edit.putString("tasks", o.getJSONArray("tasks").toString())
                     .putString("checked", o.getJSONArray("checked").toString())
                     .putString("timer", timer(o).toString())
                     .putString("plant", o.optString("plant"))
                     .putLong("plantUntil", o.optLong("until"))
-                    .putLong("pushed", now()).commit();
+                    .putLong("pushed", now())
+                    // A page from before the widget sends only a part of the tasks.
+                    .putLong("fresh", o.has("dayStart") ? now() : 0)
+                    .putBoolean("signedOut", false)
+                    .putInt("dayStart", o.optInt("dayStart"))
+                    .putString("pass", String.valueOf(o.optJSONArray("pass")));
+            String today = o.optString("today");
+            if (!o.isNull("events")) edit.putString("events", o.getJSONArray("events").toString());
+            if (!o.isNull("seen")) edit.putString("seen", o.getString("seen"));
+            if (!o.isNull("done")) edit.putInt("done", o.getInt("done")).putString("doneDay", today);
+            Set<String> rest = restDays(c);
+            JSONArray days = o.optJSONArray("rest");
+            for (int i = 0; days != null && i < days.length(); i++) rest.add(days.getString(i));
+            if (!o.isNull("mode")) {
+                String mode = o.getString("mode");
+                energy(edit, rest, today, mode, o.optLong("until"));
+                edit.putLong("energyPushed", now());
+            }
+            edit.putStringSet("rest", rest).commit();
         } catch (JSONException e) {
             return;
         }
@@ -134,13 +156,27 @@ final class Phone {
     /** What the server says. Dropped when the app itself changed something meanwhile. */
     static synchronized void fetched(Context c, JSONObject tasks, JSONObject now, JSONObject day, long asked) {
         SharedPreferences.Editor edit = store(c).edit().putLong("synced", asked);
-        // The page never sends the energy mode, so the server's answer always counts.
-        if (day != null) edit.putLong("restUntil", restUntil(day, dayStart(now)));
+        if (day != null && store(c).getLong("energyPushed", 0) < asked - 30_000) {
+            Set<String> rest = restDays(c);
+            // The server calls a day of rest "recovery".
+            JSONObject cycle = day.optJSONObject("cycle");
+            String mode = cycle == null ? "normal" : cycle.optString("energy_mode");
+            String date = day.optString("kst_date");
+            energy(edit, rest, date, mode.equals("recovery") ? REST : mode, dayEnd(date, dayStart(now)));
+            edit.putStringSet("rest", rest);
+        }
+        JSONArray rows = tasks == null || tasks.optBoolean("degraded") ? null : tasks.optJSONArray("tasks");
+        if (rows != null) edit.putLong("fresh", asked).putBoolean("signedOut", false);
         if (store(c).getLong("pushed", 0) < asked - 30_000) {
-            JSONArray rows = tasks == null || tasks.optBoolean("degraded") ? null : tasks.optJSONArray("tasks");
             if (rows != null) edit.putString("tasks", rows.toString());
             JSONObject state = now == null ? null : now.optJSONObject("state");
-            if (state != null) edit.putString("timer", timer(state).toString());
+            if (state != null) {
+                String today = today(now, asked);
+                edit.putString("timer", timer(state).toString())
+                        .putInt("dayStart", state.optInt("day_start"))
+                        .putInt("done", done(now, today)).putString("doneDay", today)
+                        .putString("seen", state.optLong("seen") == 0 ? "" : today(now, state.optLong("seen")));
+            }
         }
         edit.commit();
         update(c);
@@ -156,22 +192,52 @@ final class Phone {
         return state == null ? 0 : state.optInt("day_start") * MINUTE;
     }
 
-    /** When the day of rest ends, or 0 on any other day. The server calls it "recovery". */
-    private static long restUntil(JSONObject day, long dayStart) {
-        JSONObject cycle = day.optJSONObject("cycle");
-        if (cycle == null || !cycle.optString("energy_mode").equals("recovery")) return 0;
+    /** The end of the owner's day, or 0 when there is no such date. */
+    static long dayEnd(String date, long dayStart) {
         try {
-            return LocalDate.parse(day.optString("kst_date")).plusDays(1).atStartOfDay(ZONE)
-                    .toInstant().toEpochMilli() + dayStart;
+            return LocalDate.parse(date).plusDays(1).atStartOfDay(ZONE).toInstant().toEpochMilli() + dayStart;
         } catch (DateTimeParseException e) {
             return 0;
         }
     }
 
+    private static void energy(SharedPreferences.Editor edit, Set<String> rest, String date, String mode, long until) {
+        edit.putString("energy", mode).putLong("energyUntil", until);
+        if (mode.equals(REST)) rest.add(date);
+        else rest.remove(date);
+    }
+
+    /** "normal", "low" or "rest" at a moment; every day starts out normal. */
+    static String energy(Context c, long at) {
+        return at < store(c).getLong("energyUntil", 0) ? store(c).getString("energy", "normal") : "normal";
+    }
+
+    /** A copy, without the days too old to matter. */
+    private static Set<String> restDays(Context c) {
+        Set<String> days = new HashSet<>(store(c).getStringSet("rest", Set.of()));
+        String old = Instant.ofEpochMilli(now()).atZone(ZONE).toLocalDate().minusDays(30).toString();
+        days.removeIf(d -> d.compareTo(old) < 0);
+        return days;
+    }
+
+    private static int done(JSONObject now, String today) {
+        JSONArray days = now.optJSONArray("days");
+        for (int i = 0; days != null && i < days.length(); i++) {
+            JSONObject d = days.optJSONObject(i);
+            if (d != null && d.optString("day").equals(today)) return d.optInt("done");
+        }
+        return 0;
+    }
+
+    /** The login ran out: until the app is opened, nothing newer can be read. */
+    static synchronized void signedOut(Context c) {
+        store(c).edit().putBoolean("signedOut", true).commit();
+    }
+
     /** On a day of rest nothing makes a sound; what would have rung only pops up. */
     private static String quiet(Context c, String level, long at) {
         boolean loud = level.equals(Alarm.SONG) || level.equals(Alarm.SOUND);
-        return loud && at < store(c).getLong("restUntil", 0) ? Alarm.POPUP : level;
+        return loud && energy(c, at).equals(REST) ? Alarm.POPUP : level;
     }
 
     private static JSONObject timer(JSONObject state) {
@@ -327,6 +393,7 @@ final class Phone {
     /** Sets the next alarm after anything changed. */
     static synchronized void update(Context c) {
         long now = now();
+        NowWidget.draw(c);
         long set = store(c).getLong("next", 0);
         withdraw(c, now);
         // It is ringing this very moment; that ring sets the following one.
@@ -362,7 +429,7 @@ final class Phone {
         alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, sync, pending(c, AlarmReceiver.SYNC));
     }
 
-    private static PendingIntent pending(Context c, String action) {
+    static PendingIntent pending(Context c, String action) {
         return PendingIntent.getBroadcast(c, 0, new Intent(c, AlarmReceiver.class).setAction(action),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }

@@ -4,6 +4,7 @@
 
 - 빌드: Android SDK 36과 Gradle 8.14로 이 폴더에서 `gradle :app:assembleRelease`
 - 시험: `gradle :app:testDebugUnitTest -Pandroid.useAndroidX=true`
+- 위젯의 작은 글꼴 `pfstardust-extrabold.ttf`와 `pfstardust-regular.ttf`는 재배포할 수 없어 저장소에 없다. 빌드 전에 `app/src/main/assets/`에 원본 그대로 복사한다. 없어도 빌드와 시험은 된다.
 - 결과물은 서명되지 않은 APK다. 서명 키는 저장소에 넣지 않는다. 키가 바뀌면 폰에서 앱을 지우고 다시 설치해야 한다. 새로 설치할 때마다 `versionCode`를 올린다.
 
 | 파일 | 하는 일 |
@@ -12,4 +13,6 @@
 | `Sync` | 앱이 닫혀 있을 때 로그인 쿠키로 할 일과 타이머, 에너지 모드를 읽는다 |
 | `AlarmReceiver`, `RingService`, `RingActivity` | 울리기, 노래, 전체 화면 |
 | `Notices` | 단계별 알림 |
+| `NowWidget` | 홈 화면 위젯 두 크기, 다시 그릴 때와 누름 |
+| `Face`, `Pick`, `Picture` | 위젯에 쓸 말, 지금 할 일 고르기, 그림 |
 | `MainActivity` | 웹 화면과 `SonseoPhone` 연결. 화면 쪽은 `apps/web/public/phone-alarm.js` |

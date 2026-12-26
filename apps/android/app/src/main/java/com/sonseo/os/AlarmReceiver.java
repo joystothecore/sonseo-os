@@ -7,6 +7,7 @@ import android.content.Intent;
 public class AlarmReceiver extends BroadcastReceiver {
     static final String RING = "com.sonseo.os.RING";
     static final String SYNC = "com.sonseo.os.SYNC";
+    static final String DRAW = "com.sonseo.os.DRAW";
     static final String SNOOZE = "com.sonseo.os.SNOOZE";
     static final String OFF = "com.sonseo.os.OFF";
 
@@ -18,6 +19,7 @@ public class AlarmReceiver extends BroadcastReceiver {
                 PendingResult result = goAsync();
                 Sync.start(c.getApplicationContext(), result == null ? () -> { } : result::finish);
             }
+            case DRAW -> NowWidget.draw(c);
             case SNOOZE -> {
                 if (a != null) snooze(c, a);
             }
