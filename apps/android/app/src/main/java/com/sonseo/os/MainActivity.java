@@ -9,6 +9,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -41,6 +44,7 @@ public class MainActivity extends Activity {
     static volatile boolean visible;
     private static final String LOGIN = ".cloudflareaccess.com";
     private WebView web;
+    private LinearLayout page;
     private MediaPlayer sample;
     /** The page is waiting to hear if it may read where the phone is. */
     private GeolocationPermissions.Callback placeAsked;
@@ -50,8 +54,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout page = new LinearLayout(this);
+        page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
+        bars("", "");
         page.setOnApplyWindowInsetsListener((v, insets) -> {
             var bars = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
@@ -109,6 +114,19 @@ public class MainActivity extends Activity {
         tell();
     }
 
+    /** The colours behind the phone's own bars, above and below the page; "" is the usual one. */
+    void bars(String top, String bottom) {
+        int above = colour(top);
+        int below = colour(bottom);
+        GradientDrawable halves = new GradientDrawable();
+        halves.setColors(new int[] {above, above, below, below}, new float[] {0, .5f, .5f, 1});
+        page.setBackground(halves);
+    }
+
+    private int colour(String hex) {
+        return hex != null && hex.matches("#[0-9a-fA-F]{6}") ? Color.parseColor(hex) : getColor(R.color.ground);
+    }
+
     /** Lets the page read the phone's side again. */
     private void tell() {
         web.evaluateJavascript("window.dispatchEvent(new Event('sonseo-phone'))", null);
@@ -144,6 +162,11 @@ public class MainActivity extends Activity {
     }
 
     private final class Client extends WebViewClient {
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap icon) {
+            bars("", "");
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             if (!request.isForMainFrame()) return false;
@@ -292,6 +315,12 @@ public class MainActivity extends Activity {
             String taken = action;
             action = "";
             return taken;
+        }
+
+        /** A screen that reaches the edges of the page names the colours it has there. */
+        @JavascriptInterface
+        public void bars(String top, String bottom) {
+            runOnUiThread(() -> MainActivity.this.bars(top, bottom));
         }
 
         @JavascriptInterface

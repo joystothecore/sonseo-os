@@ -10,7 +10,6 @@ import android.content.Intent;
 import android.graphics.RectF;
 import android.os.Bundle;
 import android.util.SizeF;
-import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -57,7 +56,7 @@ public class NowWidget extends AppWidgetProvider {
         for (Class<?> kind : List.of(NowWidget.class, Small.class)) {
             for (int id : widgets.getAppWidgetIds(new ComponentName(c, kind))) {
                 if (face == null) face = Face.of(c, now);
-                widgets.updateAppWidget(id, views(c, face, sizes(widgets.getAppWidgetOptions(id), kind), now));
+                widgets.updateAppWidget(id, views(c, face, sizes(widgets.getAppWidgetOptions(id), kind), zoom(c, id), now));
             }
         }
         // Without waking the phone: nobody looks at the home screen of a sleeping one.
@@ -66,41 +65,71 @@ public class NowWidget extends AppWidgetProvider {
     }
 
     /** The sizes the home screen may show it in, such as a fold's two screens. */
-    private static List<SizeF> sizes(Bundle options, Class<?> kind) {
+    static List<SizeF> sizes(Bundle options, Class<?> kind) {
         List<SizeF> sizes = options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF.class);
         if (sizes != null) sizes = sizes.stream().filter(s -> s.getWidth() >= 40 && s.getHeight() >= 40).distinct().toList();
         return sizes == null || sizes.isEmpty() ? List.of(new SizeF(kind == Small.class ? 176 : 372, 184)) : sizes;
     }
 
-    static RemoteViews views(Context c, Face face, List<SizeF> sizes, long now) {
+    /** How large the owner wants the contents of one widget; see {@link ZoomActivity}. */
+    static float zoom(Context c, int id) {
+        return Phone.store(c).getInt("zoom" + id, 100) / 100f;
+    }
+
+    static void zoom(Context c, int id, int percent) {
+        Phone.store(c).edit().putInt("zoom" + id, percent).commit();
+        draw(c);
+    }
+
+    @Override
+    public void onDeleted(Context c, int[] ids) {
+        var edit = Phone.store(c).edit();
+        for (int id : ids) edit.remove("zoom" + id);
+        edit.commit();
+    }
+
+    static RemoteViews views(Context c, Face face, List<SizeF> sizes, float zoom, long now) {
         double area = 0;
         for (SizeF s : sizes) area += s.getWidth() * s.getHeight();
         float density = (float) Math.min(c.getResources().getDisplayMetrics().density, Math.sqrt(MAX_PIXELS / area));
         Map<SizeF, RemoteViews> all = new HashMap<>();
-        for (SizeF s : sizes) all.put(s, view(c, face, s, density, now));
+        for (SizeF s : sizes) all.put(s, view(c, face, s, zoom, density, now));
         return all.size() == 1 ? all.values().iterator().next() : new RemoteViews(all);
     }
 
-    private static RemoteViews view(Context c, Face face, SizeF size, float density, long now) {
-        Picture picture = new Picture(c, face, size.getWidth(), size.getHeight(), density, now);
+    private static RemoteViews view(Context c, Face face, SizeF size, float zoom, float density, long now) {
+        Picture picture = new Picture(c, face, size, zoom, density, now);
         RemoteViews views = new RemoteViews(c.getPackageName(), R.layout.widget);
         views.setImageViewBitmap(R.id.picture, picture.bitmap);
         views.setContentDescription(android.R.id.background,
                 String.join(", ", List.of(face.note(), face.title(), face.line()).stream().filter(s -> !s.isEmpty()).toList()));
         views.setOnClickPendingIntent(android.R.id.background, tap(c, face, face.tap()));
-        button(c, views, R.id.main, picture.main, face, face.main());
-        button(c, views, R.id.other, picture.other, face, face.other());
+        RectF main = picture.main;
+        RectF other = picture.other;
+        if (main != null) {
+            // Shares instead of dp, so that a stretched picture takes its buttons along.
+            // A finger needs 48 dp also where the contents were made smaller.
+            float finger = 48 * picture.h / size.getHeight();
+            share(views, R.id.rows, Math.min(picture.h, Math.max(finger, picture.h - main.top)), picture.h);
+            share(views, R.id.columns, picture.w - main.left, picture.w);
+            share(views, R.id.first, main.width(), picture.w - main.left);
+            button(c, views, R.id.main, face, face.main());
+        }
+        if (other != null) {
+            share(views, R.id.second, picture.w - other.left, picture.w - main.left);
+            share(views, R.id.end, other.width(), picture.w - other.left);
+            button(c, views, R.id.other, face, face.other());
+        }
         return views;
     }
 
-    private static void button(Context c, RemoteViews views, int id, RectF at, Face face, Face.Button button) {
-        views.setViewVisibility(id, at == null ? View.GONE : View.VISIBLE);
-        if (at == null) return;
-        int dp = TypedValue.COMPLEX_UNIT_DIP;
-        views.setViewLayoutWidth(id, at.width(), dp);
-        views.setViewLayoutHeight(id, at.height(), dp);
-        views.setViewLayoutMargin(id, RemoteViews.MARGIN_LEFT, at.left, dp);
-        views.setViewLayoutMargin(id, RemoteViews.MARGIN_TOP, at.top, dp);
+    /** Gives the only child of a row or a column this part of it. */
+    private static void share(RemoteViews views, int id, float part, float whole) {
+        views.setFloat(id, "setWeightSum", whole / part);
+    }
+
+    private static void button(Context c, RemoteViews views, int id, Face face, Face.Button button) {
+        views.setViewVisibility(id, View.VISIBLE);
         views.setContentDescription(id, button.text());
         views.setOnClickPendingIntent(id, tap(c, face, button.act()));
     }

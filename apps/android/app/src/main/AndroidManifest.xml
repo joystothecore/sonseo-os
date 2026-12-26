@@ -44,6 +44,17 @@
             android:theme="@style/Ring"
             android:turnScreenOn="true" />
 
+        <activity
+            android:name=".ZoomActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="위젯 크기"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".RingService"
             android:exported="false"
