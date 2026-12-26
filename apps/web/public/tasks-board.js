@@ -86,7 +86,7 @@ export async function push(ids, state, send) {
   if (state.undo) await reopen(state, send);
   state.finished = true;
 }
-export async function save(old, x, send) {
+export async function save(old, x, send, onCreated = () => {}) {
   const update = patch(old, x);
   for (const s of x.sub)
     if (!s.id && s.key) s.id = old?.sub.find((z) => z.key === s.key)?.id;
@@ -96,9 +96,19 @@ export async function save(old, x, send) {
     if (!r.ok) throw r;
     return r.task?.id || key;
   }
+  async function addSub(s, parentId) {
+    s.id = await write(null, "create", { parent_id: parentId, title: s.t, rank: s.rank }, s.key);
+    if (!s.id) throw { code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
+    s.parentId = parentId;
+    s.sub = [];
+  }
   if (!old) {
     const created = await write(null, "create", update, x.key);
     if (!created) throw { code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
+    // From here on the task exists, also when a subtask below fails.
+    onCreated(created);
+    // Google puts each new subtask first, so the last one goes in first.
+    for (const s of [...(x.sub || [])].reverse()) await addSub(s, created);
     return created;
   }
   if (Object.keys(update).length) id = await write(id, "update", update);
@@ -115,17 +125,7 @@ export async function save(old, x, send) {
       if (s[k] !== prev[k]) fields[k === "t" ? "title" : k] = s[k];
     if (Object.keys(fields).length) await write(s.id, "update", fields);
   }
-  for (const s of x.sub.filter((s) => !s.id)) {
-    s.id = await write(
-      null,
-      "create",
-      { parent_id: id, title: s.t, rank: s.rank },
-      s.key,
-    );
-    s.parentId = id;
-    s.sub = [];
-    if (!s.id) throw { code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
-  }
+  for (const s of x.sub.filter((s) => !s.id)) await addSub(s, id);
   for (const [i, s] of x.sub.entries()) {
     if (order[i] === s.id) continue;
     await write(s.id, "reorder", { previous_id: x.sub[i - 1]?.id || null });
@@ -912,7 +912,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     const box = $("children");
     box.replaceChildren();
     lengths();
-    if (!original || original.parentId) return;
+    if (original?.parentId) return;
     function move(i, j) {
       if (j < 0 || j >= ed.sub.length || i === j) return;
       ed.sub.splice(j, 0, ed.sub.splice(i, 1)[0]);
@@ -1054,20 +1054,30 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     if (old) list[list.findIndex((z) => z.id === old.id)] = x;
     else list.unshift(x);
     refresh();
+    let newId = null;
+    const added = () => {
+      aliases.set(x.id, newId);
+      S.chk = S.chk.map((k) => (k === x.id ? newId : k));
+      x.id = newId;
+      if (last?.key === x.key) last = null;
+    };
     enqueue(async () => {
       try {
-        const id = await save(old, x, send);
-        if (!old) {
-          aliases.set(x.id, id);
-          S.chk = S.chk.map((k) => (k === x.id ? id : k));
-          x.id = id;
-          if (last?.key === x.key) last = null;
-        }
+        await save(old, x, send, (id) => (newId = id));
+        if (!old) added();
         for (const s of x.sub)
           if (s.checked && !S.chk.includes(s.id)) S.chk.push(s.id);
         for (const s of x.sub) delete s.checked;
       } catch (error) {
         const i = list.indexOf(x);
+        if (newId) {
+          // The task itself was saved. Keep it with the subtasks that made it, and offer the rest again.
+          added();
+          const saved = { ...x, sub: x.sub.filter((s) => s.id) };
+          if (i >= 0) list[i] = saved;
+          say("하위 할 일을 다 넣지 못했어요", () => open(find(saved.id) || saved, x), "다시 열기", true);
+          return refresh();
+        }
         if (i >= 0) list.splice(i, 1, ...(old ? [old] : []));
         if (!old) S.chk = S.chk.filter((k) => k !== x.id);
         say(

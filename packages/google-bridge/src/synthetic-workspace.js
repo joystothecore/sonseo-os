@@ -218,7 +218,11 @@ function syntheticTaskMethods(seed) {
     if (item) return Response.json(Object.assign(item, body, { updated, etag: String(Number(item.etag) + 1) }));
     const created = { ...body, list, id: generateId("tsk"), parent: params.get("parent"),
       updated, etag: "1", position: String(rows.length).padStart(10, "0") };
-    rows.push(created);
+    // Without a previous sibling Google puts a new subtask first.
+    if (created.parent) {
+      rows.unshift(created);
+      rows.forEach((r, i) => { r.position = String(i).padStart(10, "0"); });
+    } else rows.push(created);
     return Response.json(created);
   };
   const api = createLiveGoogleCalendarTasks({ fetchFn: transport, oauthClient: { getAccessToken: async () => "fixture" } });

@@ -203,3 +203,24 @@ test("re-edit inherits id for newly created subtask with matching key", async ()
     [["p", "update"]],
   );
 });
+test("a new task takes its subtasks along, and stays when one of them fails", async () => {
+  const fresh = () => ({ t: "p", key: "kp", rank: 0, star: false, d: "", time: "", dl: "", m: "", len: null, sub: ["a", "b", "c"].map((t) => ({ t, rank: 0, key: "k" + t })) });
+  const run = async (x, fail) => {
+    const calls = [], made = [];
+    const result = await save(null, x, async (id, verb, data, key) => {
+      calls.push([verb, data.title, data.parent_id, key]);
+      return data.title === fail ? { ok: false, code: "TASK_CONFLICT" } : { ok: true, task: { id: "id-" + data.title } };
+    }, (id) => made.push(id)).catch((e) => e.code);
+    return { calls, made, result };
+  };
+  const x = fresh();
+  const all = await run(x);
+  // Google puts a new subtask above its siblings.
+  assert.deepEqual(all.calls, [["create", "p", undefined, "kp"], ["create", "c", "id-p", "kc"], ["create", "b", "id-p", "kb"], ["create", "a", "id-p", "ka"]]);
+  assert.deepEqual([all.result, all.made, x.sub.map((s) => s.id)], ["id-p", ["id-p"], ["id-a", "id-b", "id-c"]]);
+  const y = fresh();
+  const part = await run(y, "b");
+  assert.deepEqual([part.result, part.made, y.sub.map((s) => s.id)], ["TASK_CONFLICT", ["id-p"], [undefined, undefined, "id-c"]]);
+  const z = fresh();
+  assert.deepEqual((await run(z, "p")).made, []);
+});
