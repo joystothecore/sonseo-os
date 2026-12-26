@@ -1,5 +1,14 @@
 # 개발 상태
 
+## 메모에 사진, 파일, 영상 넣기
+
+`feat/memo-media`를 `feat/v60`에서 화면 v60으로 올렸다. Worker, 웹, 앱 1.5가 바뀌었다. D1은 그대로다. 규칙은 `docs/DECISIONS.md`에 있다.
+
+- 사진과 파일은 주인의 Google Drive에 둔다. Worker 비밀값 `GOOGLE_DRIVE_REFRESH_TOKEN`이 없으면 이 기능만 꺼진다.
+- 유튜브, X, 틱톡은 제목이나 글을 미리 보여 준다. 인스타그램과 스레드는 누를 때 그 자리에서 연다.
+- Pages 중계가 DELETE를 막아서 메모 버리기가 실패할 수 있던 것을 고쳤다.
+- 실제 Drive, 영상 사이트, 폰에서는 아직 시험하지 않았다.
+
 ## 두 번째 폰 캡처 고치기
 
 `fix/phone-notes-3`. 화면 v58 위에 만들었다. 화면 v59.
