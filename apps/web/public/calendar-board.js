@@ -85,26 +85,35 @@ export function mountCalendar(host, {
     const r = await api(path, { timeoutMs: 20000 }).catch(() => null);
     return r?.ok && r.data?.ok ? r.data : null;
   };
+  let asking = ""; // The dates being read right now.
   async function load() {
     const run = ++seq;
     if (!connected()) {
+      asking = "";
       covered = null;
       trouble = "";
       return render();
     }
     const { from, to } = period(view, date);
-    const [plan, finished, garden] = await Promise.all([
-      get(`/api/schedule?start=${step("day", from, -1)}&end=${to}`),
+    asking = `${from} ${to}`;
+    const rest = Promise.all([
       get(`/api/tasks/done?from=${from}&to=${to}`),
       from <= iso() ? get(`/api/now?from=${from}&to=${to < iso() ? to : iso()}`) : null,
     ]);
+    const plan = await get(`/api/schedule?start=${step("day", from, -1)}&end=${to}`);
+    if (run !== seq) return;
+    asking = "";
     // A move that is still being saved knows more than this answer.
-    if (run !== seq || writing) return;
+    if (writing) return;
     trouble = plan && !plan.degraded ? "" : "구글 캘린더를 불러오지 못했어요";
     if (!trouble) {
       events = plan.events || [];
       covered = { from, to };
     }
+    render();
+    // Finished tasks take Google longer than the events, so the events do not wait for them.
+    const [finished, garden] = await rest;
+    if (run !== seq || writing) return;
     if (finished) done = [...done.filter((t) => t.dueDate < from || t.dueDate > to), ...finished.tasks];
     for (const d of garden?.days || []) plants.set(d.day, d);
     render();
@@ -714,7 +723,8 @@ export function mountCalendar(host, {
       moved = null;
       flash = null;
       render();
-      load();
+      const { from, to } = period(view, date);
+      if (asking !== `${from} ${to}`) load();
     },
     today: realToday,
     destroy: () => clearInterval(timer),

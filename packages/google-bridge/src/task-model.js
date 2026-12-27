@@ -214,7 +214,7 @@ export function taskModel({ request, defaultList, extractTime, now, today, memor
   // Finished tasks whose date falls in the range, for drawing what was done on the calendar.
   async function done({ from, to }) {
     const pad = (day, n) => new Date(Date.parse(day + "T00:00:00Z") + n * 86400000).toISOString();
-    const { entries } = await readAll({ showCompleted: "true", showHidden: "true", dueMin: pad(from, -1), dueMax: pad(to, 2) }, false);
+    const { entries } = await readAll({ showCompleted: "true", showHidden: "true", dueMin: pad(from, -1), dueMax: pad(to, 2) }, false, true);
     return entries
       .filter(({ row }) => row.status === "completed" && !row.parent)
       .map(({ row, slot }) => view(row, slot))

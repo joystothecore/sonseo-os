@@ -1385,7 +1385,11 @@ async function syncWithBackend() {
 
     // What the first screen shows goes first.
     const first = Promise.allSettled([tasks.load(), nowCard?.refresh()]);
-    first.then(uncover);
+    first.then(() => {
+      uncover();
+      // Read ahead, so the calendar is there when its tab is opened.
+      if (state.activeTab !== "calendar") calendar?.load();
+    });
     // The list says itself when it is still being read, so a slow Google does not hold the app.
     setTimeout(uncover, 2500);
     if (state.activeTab === "calendar") calendar?.load();
