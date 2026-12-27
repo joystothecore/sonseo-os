@@ -49,6 +49,7 @@ const STATIC_TYPES = new Map([
   ["/sky.js", "javascript"],
   ["/app.js", "javascript"],
   ["/app-base.js", "javascript"],
+  ["/app-chat.js", "javascript"],
   ["/app-event.js", "javascript"],
   ["/app-tabs.js", "javascript"],
   ["/manifest.webmanifest", "json"],
