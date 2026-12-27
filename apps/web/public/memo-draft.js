@@ -18,8 +18,12 @@ export function addDraft(hub) {
   // Saves the draft. Resolves to false while something typed is still only on the screen.
   async function finish(quiet = false) {
     if (!hub.draft) return true;
-    if (hub.draft.busy) return hub.draft.busy;
     const mine = hub.draft;
+    if (mine.busy) {
+      const ok = await mine.busy;
+      // That save took only what was written when it began, so what was typed since goes now.
+      return ok && hub.draft === mine ? finish(quiet) : ok;
+    }
     const m = hub.get(hub.open);
     const title = mine.title.trim();
     const { body } = mine;
