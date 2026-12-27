@@ -42,6 +42,7 @@ import {
   pickQueue,
   pickWish,
   firstStep,
+  splitPrompt,
   cleanFirst,
   putFirst,
   planLabel,
@@ -203,9 +204,11 @@ export function mountNow({
   <form class="ask" id="fsp" hidden>
     <p class="fq" id="fsq"></p>
     <div id="fsv"><b id="fsa" tabindex="-1"></b></div>
+    <p id="fsr" tabindex="0" aria-label="AI에게 줄 프롬프트" hidden></p><p id="fsh" role="status"></p>
     <div id="fse" hidden><label for="fsi">딱 하나, 바로 할 수 있는 것</label><input id="fsi" maxlength="40" autocomplete="off"><small>다음에도 이 할 일에는 이걸 보여 줘요.</small></div>
     <button class="go" id="fsg">이것만 하기</button>
-    <button class="go sub" type="button" id="fsc">내가 정하기</button><button class="skip" type="button" id="fsb">이전으로</button>
+    <div id="fst"><button class="go sub" type="button" id="fsm">AI에게 부탁하기</button><button class="go sub" type="button" id="fsc">내가 정하기</button></div>
+    <button class="skip" type="button" id="fsb">이전으로</button>
   </form>
   <form class="ask" id="nof" hidden>
     <label for="wt">지금 하고 싶은 건 뭐예요?</label><input id="wt" maxlength="40" autocomplete="off" placeholder="예: 스듀"><div class="ch" id="wca"></div><div class="ch" id="wch"></div>
@@ -2675,7 +2678,8 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     renderNoForm();
     $o("pick").hidden = false;
     $o("nof").hidden = true;
-    firstTarget = { id: x.id, key: currentView.key, title: currentView.step?.t ?? x.t, of: currentView.step ? x.t : "" };
+    targetFirst(currentView);
+    showAsking(false);
     $o("fsp").hidden = true;
     $o("noh").textContent = "하기 싫어";
     $o("okt").textContent = "괜찮아!";
@@ -2707,7 +2711,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   function editFirst(editing) {
     $o("fsv").hidden = editing;
     $o("fse").hidden = !editing;
-    $o("fsc").hidden = editing;
+    $o("fst").hidden = editing;
     $o("fsg").disabled = editing && !$o("fsi").value.trim();
     if (editing) {
       $o("fsi").focus();
@@ -2715,8 +2719,88 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     } else $o("fsa").focus();
   }
 
+  function targetFirst(view) {
+    const { task, step, key } = view;
+    firstTarget = { id: task.id, key, title: step?.t ?? task.t, of: step ? task.t : "" };
+  }
+
+  // The owner asks an AI outside the app, which splits the task into subtasks. The app
+  // only copies the words and reads the tasks again when the owner comes back.
+  const ASK_WAIT = 30 * 60_000;
+  let asking = false;
+  let asked = null;
+  let fetching = false;
+  function showAsking(on) {
+    asking = on;
+    $o("fsp").classList.toggle("asking", on);
+    $o("fsr").hidden = !on;
+    $o("fsh").textContent = "";
+    $o("fsg").textContent = on ? "지피티 열기" : "이것만 하기";
+    $o("fsm").textContent = on ? "다시 복사" : "AI에게 부탁하기";
+    $o("fsm").hidden = !connected();
+    $o("fsc").textContent = on ? "다시 불러오기" : "내가 정하기";
+  }
+  async function askAi() {
+    const x = liveTasks(tasks.getState().items).find((t) => t.id === firstTarget.id);
+    if (!x) return $o("no").close();
+    const { of, title } = firstTarget;
+    asked = { id: x.id, at: nowFn(), had: x.sub.map((s) => s.id) };
+    const text = splitPrompt({
+      title: x.t,
+      step: of ? title : "",
+      others: x.sub.map((s) => s.t).filter((t) => !of || t !== title),
+      rank: x.rank,
+      date: x.d,
+    });
+    showAsking(true);
+    $o("fsq").textContent = x.t;
+    $o("fsr").textContent = text;
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      copied = false;
+    }
+    if (!asking) return;
+    $o("fsa").textContent = copied ? "프롬프트를 복사했어요" : "아래 글을 복사해 주세요";
+    $o("fsh").textContent = "지피티에 붙여 넣고 돌아오면 먼저 할 것이 여기에 떠요.";
+    $o("fsa").focus();
+  }
+  async function fetchSplit() {
+    if (!asked || fetching) return;
+    const { id } = asked;
+    const showing = () => $o("no").open && !$o("fsp").hidden && $o("fse").hidden && firstTarget.id === id;
+    if (nowFn() - asked.at > ASK_WAIT && !(showing() && asking)) return void (asked = null);
+    fetching = true;
+    if (showing() && asking) $o("fsh").textContent = "불러오는 중이에요.";
+    try {
+      await tasks.load();
+    } finally {
+      fetching = false;
+    }
+    if (asked?.id !== id) return;
+    const state = tasks.getState();
+    const x = liveTasks(state.items).find((t) => t.id === id);
+    const added = !state.blocked && x ? x.sub.filter((s) => !asked.had.includes(s.id)).length : 0;
+    // The AI may still be adding, so the next return reads again.
+    if (added) asked.had = x.sub.map((s) => s.id);
+    if (!showing()) return;
+    if (added && currentView?.task?.id === id) {
+      targetFirst(currentView);
+      suggestFirst();
+      $o("fsh").textContent = `하위 할 일 ${added}개가 추가됐어요. 이것부터 하면 돼요.`;
+    } else if (asking) {
+      $o("fsh").textContent = state.blocked
+        ? "할 일을 불러오지 못했어요. 잠시 뒤에 다시 불러와 주세요."
+        : x
+          ? "아직 추가된 게 없어요. 지피티가 다 했는지 보고 다시 불러와 주세요."
+          : "이 할 일을 찾지 못했어요. 끝냈거나 지워졌을 수 있어요.";
+    }
+  }
+
   function suggestFirst() {
     const { title, of } = firstTarget;
+    showAsking(false);
     $o("pick").hidden = true;
     $o("fsp").hidden = false;
     $o("noh").textContent = "작은 첫 행동";
@@ -2726,10 +2810,15 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   }
 
   $o("how1").onclick = suggestFirst;
-  $o("fsc").onclick = () => editFirst(true);
+  $o("fsm").onclick = askAi;
+  $o("fsc").onclick = () => {
+    if (asking) return fetchSplit();
+    $o("fsh").textContent = "";
+    editFirst(true);
+  };
   $o("fsi").oninput = () => { $o("fsg").disabled = !$o("fsi").value.trim(); };
   $o("fsb").onclick = () => {
-    if (!$o("fse").hidden) return suggestFirst();
+    if (asking || !$o("fse").hidden) return suggestFirst();
     $o("fsp").hidden = true;
     $o("pick").hidden = false;
     $o("noh").textContent = "하기 싫어";
@@ -2737,6 +2826,10 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   };
   $o("fsp").onsubmit = (e) => {
     e.preventDefault();
+    if (asking) {
+      window.open("https://chatgpt.com/", "_blank", "noopener");
+      return;
+    }
     const { id, key, title } = firstTarget;
     const suggestion = $o("fsa").textContent;
     const action = $o("fse").hidden ? suggestion : cleanFirst($o("fsi").value);
@@ -2970,6 +3063,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     visit();
     refreshFromServer();
     daily.load();
+    fetchSplit();
   });
 
   // An app left open counts as opened again on the first touch of another day.

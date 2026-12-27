@@ -565,6 +565,25 @@ export function firstStep(firsts, title, isSubtask = false) {
     FIRST_STEPS.find(([pattern]) => pattern.test(title))?.[1] || "";
 }
 
+// The owner pastes this into an AI that can write to Google Tasks. It carries the
+// task's title, list, date and subtask titles, and nothing else about the owner.
+export function splitPrompt({ title, step = "", others = [], rank = 0, date = "" }) {
+  const where = [rank ? `${rank}순위 목록` : "", date ? `날짜 ${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : ""].filter(Boolean).join(", ");
+  return [
+    `TasksBoard로 구글 태스크에 있는 할 일 '${title}'${where ? `(${where})` : ""}${step ? "의 하위 할 일을 더 잘게 나눠 줘." : "의 하위 할 일을 만들어 줘. 이 할 일을 끝내는 데 필요한 단계로 잘게 나누면 돼."}`,
+    ...(step ? [`지금 '${step}'에서 막혔어. 이걸 끝내는 데 필요한 단계로 나눠서 그 바로 위에 넣어 줘.`] : []),
+    ...(others.length ? [`이미 있는 하위 할 일: ${others.join(", ")}. 이건 그대로 두고 겹치지 않게 해 줘.`] : []),
+    "",
+    "- 1개에서 5개까지, 꼭 필요한 만큼만 나누기",
+    `- 다 하면 ${step ? "그 단계가" : "이 할 일이"} 끝나게 하기`,
+    "- 하는 순서대로 위에서 아래로 놓기",
+    "- 첫 번째는 2분 안에 끝나고 고민 없이 손부터 움직이는 것으로 하기",
+    "- 하나에 행동 하나만, 20자 안쪽으로 짧게 '~기'로 끝내기",
+    "- 원래 할 일의 제목, 날짜, 메모는 고치지 않기",
+    "- 할 일을 못 찾거나 같은 제목이 여러 개면 새로 만들지 말고 나한테 물어보기",
+  ].join("\n");
+}
+
 export function cleanFirst(action) {
   return action.trim().replace(/\s+/g, " ").slice(0, 40);
 }

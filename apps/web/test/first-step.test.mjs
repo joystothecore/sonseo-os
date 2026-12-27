@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { firstStep, putFirst, pauseRun, resumeRun } from "../public/now-model.js";
+import { firstStep, splitPrompt, putFirst, pauseRun, resumeRun } from "../public/now-model.js";
 
 test("exact title wins, then the first matching rule, with no automatic fallback", () => {
   const title = "별자리 공부 문제";
@@ -38,4 +38,15 @@ test("a subtask is the first action itself, unless the owner chose another", () 
   assert.equal(firstStep([], "문제집 꺼내기", true), "문제집 꺼내기");
   assert.equal(firstStep([{ t: "표 찾기", a: "앱 켜기" }], "표 찾기", true), "앱 켜기");
   assert.equal(firstStep([], "수령액 확인"), "검색창에 제목만 쳐 보기");
+});
+
+test("the prompt for an AI names only the task and asks for one to five steps", () => {
+  const plain = splitPrompt({ title: "책상 정리", rank: 2, date: "2026-01-05" });
+  assert.match(plain, /^TasksBoard로 .*'책상 정리'\(2순위 목록, 날짜 1\/5\)의 하위 할 일을 만들어 줘/);
+  assert.match(plain, /1개에서 5개까지/);
+  assert.doesNotMatch(plain, /막혔어|이미 있는/);
+  const stuck = splitPrompt({ title: "책상 정리", step: "서랍 비우기", others: ["먼지 닦기"] });
+  assert.match(stuck, /'서랍 비우기'에서 막혔어/);
+  assert.match(stuck, /이미 있는 하위 할 일: 먼지 닦기\./);
+  assert.doesNotMatch(stuck.split("\n")[0], /\(/);
 });
