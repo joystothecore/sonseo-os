@@ -1,21 +1,18 @@
 // The memo tab: writing, the board of sticky notes, one memo, and finding things to do in it.
 import { MEMO_HTML } from "./memo-html.js";
 import {
-  bare, cover, fill, frame, insert, long, send, short, site, split, thumb, token, without
+  bare, fill, frame, insert, long, send, short, site, split, token, without
 } from "./memo-media.js";
 import {
-  card, COLORS, edges, face, freeSpot, isPlan, kin, linked, markdown, parts, seek, SIZE, tagAt,
-  tagsLike, tick, titleOf, unsettled, when, whole
+  COLORS, face, freeSpot, isPlan, kin, linked, markdown, parts, seek, SIZE, tagAt, tagsLike, tick,
+  titleOf, unsettled, when, whole
 } from "./memo-model.js";
 import { addSync } from "./memo-sync.js";
 import { slashAt, toolRow, TOOLS, toolsLike } from "./memo-tools.js";
+import { addTouch } from "./memo-touch.js";
+import { addView, MAP } from "./memo-view.js";
 import { esc } from "./now-model.js";
 
-// Below MAP the board becomes a map of dots; past MAX the nearest memo opens.
-const MIN = 0.3;
-const MAP = 0.68;
-const MAX = 2.4;
-const HOLD = 280;
 const PAPER = ["노랑", "보라", "분홍", "초록"];
 
 export function mountMemos(host, { api, base = () => "", auth = () => ({}), connected, demo, nowFn = Date.now, onChange = () => {}, onRegistered = () => {} }) {
@@ -25,281 +22,15 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   const page = $("one");
 
   // What the parts share: the app's tools, the screen, and each part's own state and functions.
-  const hub = { $, api, base, connected, demo, onChange };
+  const hub = { root, $, page, api, base, connected, demo, onChange };
   addSync(hub);
+  addView(hub);
+  addTouch(hub);
 
   hub.open = null; // The memo on screen, and the draft while it is being edited.
-  let draft = null;
-  let view = null; // Where the board is looking: { x, y, z }.
+  hub.draft = null;
   let found = [];
-  let seeking = false; // The search row and its results stand in for the board.
-  let pinching = false; // While two fingers are down the layout must not change under them.
-
-  let lines = []; // Worked out once for each drawing, so they hold still while a memo is carried.
-  const pinPicture = (m) => {
-    const c = cover(m.content || "");
-    return c ? `<img src="${esc(c.kind === "yt" ? thumb(c.id) : hub.fileUrl(c, "small"))}" alt="" loading="lazy" decoding="async" draggable="false" referrerpolicy="no-referrer">` : "";
-  };
-  const pin = (m) => {
-    const f = face(m);
-    const n = lines.filter((e) => e.includes(m) && !(e[2] && e[3])).length;
-    return `<div class="pi c${m.color ?? 0}" role="button" tabindex="0" data-id="${esc(m.id)}" aria-label="${esc(f.t)}" style="left:${m.board_x}px;top:${m.board_y}px;--d:${18 + Math.min(5, n) * 7}px"><div class="pt">${pinPicture(m)}<h4>${esc(f.t)}</h4><div class="bd" inert>${card(f.rest)}</div></div><div class="nd" aria-hidden="true"><i></i><span>${esc(f.t)}</span></div></div>`;
-  };
-  const el = (id) => $("wld").querySelector(`[data-id="${id}"]`);
-  let drag = null;
-  let stale = false;
-  function render() {
-    if (drag) return void (stale = true);
-    stale = false;
-    $("desk").hidden = !!hub.open;
-    $("one").hidden = !hub.open;
-    // What is being written or played stays as it is.
-    if (hub.open) return draft || page.querySelector("iframe:not([data-auto])") ? undefined : drawOne();
-    $("desk").classList.toggle("seek", seeking);
-    $("sk").hidden = $("sr").hidden = !seeking;
-    if (seeking) drawHits();
-    $("wld").querySelectorAll(".pi").forEach((x) => x.remove());
-    lines = edges(hub.memos);
-    $("wld").insertAdjacentHTML("beforeend", hub.memos.map(pin).join(""));
-    $("none").hidden = hub.memos.length > 0 || (connected() && !hub.loaded);
-    const n = left().length;
-    $("left").hidden = !n;
-    $("left").textContent = `확인할 일 ${n}`;
-    drawLines();
-    if (!hub.memos.length) view = null; // An empty board has no map to be left in.
-    else if (!view) return home();
-    look();
-  }
-  function drawLines(extra) {
-    const line = (a, b, c = "") => `<line${c} x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`;
-    const mid = (m) => [m.board_x + SIZE / 2, m.board_y + SIZE / 2];
-    // Two lines between the same memos lie side by side.
-    const beside = ([ax, ay], [bx, by], way) => {
-      const d = Math.hypot(bx - ax, by - ay) || 1;
-      return ` style="--ox:${((ay - by) / d) * way};--oy:${((bx - ax) / d) * way}"`;
-    };
-    $("ln").innerHTML = lines.map(([a, b, tag, both]) => line(mid(a), mid(b), (tag ? ' class="tg"' : "") + (both ? beside(mid(a), mid(b), tag ? 3 : -3) : ""))).join("") + (extra ? line(extra[0], mid(extra[1]), ' class="ex"') : "");
-  }
-  function look() {
-    const v = view || { x: 0, y: 0, z: 1 };
-    const map = v.z < MAP;
-    $("wld").style.transform = `translate(${v.x}px,${v.y}px) scale(${v.z})`;
-    $("wld").style.setProperty("--iz", 1 / v.z);
-    $("brd").classList.toggle("map", map);
-    if (!pinching) $("memo").classList.toggle("full", map);
-  }
-  const center = (m, z = 1) => {
-    view = { x: $("brd").clientWidth / 2 - (m.board_x + SIZE / 2) * z, y: $("brd").clientHeight / 2 - (m.board_y + SIZE / 2) * z, z };
-  };
-  // The newest memo in the top left corner.
-  function home() {
-    const m = hub.memos.reduce((a, b) => ((b.created_at || "") > (a?.created_at || "") ? b : a), null);
-    view = m ? { x: 14 - m.board_x, y: 14 - m.board_y, z: 1 } : null;
-    look();
-  }
-  function zoomAt(z, x, y) {
-    if (!hub.memos.length) return;
-    view ??= { x: 0, y: 0, z: 1 };
-    z = Math.max(MIN, Math.min(MAX, z));
-    const k = z / view.z;
-    view = { x: x - (x - view.x) * k, y: y - (y - view.y) * k, z };
-    look();
-  }
-  function fitMap() {
-    if (!hub.memos.length) return;
-    view = { ...view, z: MAP - 0.02 };
-    look(); // The board grows to the whole screen first, then its size is read.
-    const xs = hub.memos.map((m) => m.board_x + SIZE / 2);
-    const ys = hub.memos.map((m) => m.board_y + SIZE / 2);
-    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-    const { clientWidth: w, clientHeight: h } = $("brd");
-    const z = Math.max(MIN, Math.min(MAP - 0.02, (w - 110) / Math.max(1, x1 - x0), (h - 190) / Math.max(1, y1 - y0)));
-    view = { z, x: w / 2 - ((x0 + x1) / 2) * z, y: h / 2 - ((y0 + y1) / 2) * z };
-    look();
-  }
-  function nearest([x, y]) {
-    const far = (m) => Math.hypot(view.x + (m.board_x + SIZE / 2) * view.z - x, view.y + (m.board_y + SIZE / 2) * view.z - y);
-    return hub.memos.reduce((a, b) => (!a || far(b) < far(a) ? b : a), null);
-  }
-  const middle = () => [$("brd").clientWidth / 2, $("brd").clientHeight / 2];
-  $("zin").onclick = () => {
-    if (!hub.memos.length) return;
-    if (view.z < MAP) return home();
-    const z = view.z * 1.6;
-    z > MAX ? openMemo(nearest(middle()).id) : zoomAt(z, ...middle());
-  };
-  $("zout").onclick = () => {
-    if (!hub.memos.length) return;
-    view.z * 0.62 < MAP ? fitMap() : zoomAt(view.z * 0.62, ...middle());
-  };
-  $("back").onclick = home;
-
-  const brd = $("brd");
-  const fingers = new Map();
-  let one = null;
-  let two = null;
-  let hold = 0;
-  const at = (e) => {
-    const b = brd.getBoundingClientRect();
-    return [e.clientX - b.left, e.clientY - b.top];
-  };
-  const spread = () => {
-    const [a, b] = [...fingers.values()];
-    return { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
-  };
-  function lift() {
-    if (!one?.m || !view || view.z < MAP) return;
-    one.up = true;
-    drag = one;
-    el(one.m.id).classList.add("up");
-    navigator.vibrate?.(15);
-  }
-  function carry(p) {
-    const { m, old, start } = one;
-    m.board_x = old[0] + (p[0] - start[0]) / view.z;
-    m.board_y = old[1] + (p[1] - start[1]) / view.z;
-    const pinned = el(m.id);
-    pinned.style.left = m.board_x + "px";
-    pinned.style.top = m.board_y + "px";
-    const [x, y] = [(p[0] - view.x) / view.z, (p[1] - view.y) / view.z];
-    one.over = hub.memos.find((o) => o !== m && x > o.board_x + 10 && x < o.board_x + SIZE - 10 && y > o.board_y + 10 && y < o.board_y + SIZE - 10);
-    root.querySelectorAll(".hit").forEach((e) => e.classList.remove("hit"));
-    if (one.over) el(one.over.id).classList.add("hit");
-    drawLines(one.over && [[old[0] + SIZE / 2, old[1] + SIZE / 2], one.over]);
-  }
-  function putDown(ok) {
-    const { m, old, over } = one;
-    drag = null;
-    if (!ok || over) [m.board_x, m.board_y] = old;
-    else [m.board_x, m.board_y] = [Math.round(m.board_x), Math.round(m.board_y)];
-    if (ok && over) join(m, over);
-    else if (ok && (m.board_x !== old[0] || m.board_y !== old[1])) move(m, old);
-    if (stale) hub.load();
-    render();
-  }
-  function move(m, old) {
-    if (!hub.online()) return void ([m.board_x, m.board_y] = old);
-    const to = [m.board_x, m.board_y];
-    hub.queue(() => hub.call("/api/memos/places", "POST", { items: [{ id: m.id, x: to[0], y: to[1] }] })).then((r) => {
-      if (r.ok) return;
-      if (m.board_x === to[0] && m.board_y === to[1]) [m.board_x, m.board_y] = old;
-      render();
-      hub.say("자리를 저장하지 못해서 원래대로 돌렸어요");
-    });
-  }
-  function join(a, b) {
-    if (linked(a, hub.memos).includes(b) || linked(b, hub.memos).includes(a)) return hub.say("이미 이어진 메모예요");
-    if (!hub.online()) return;
-    setLinks(a, [...(a.links || []), b.id]);
-    hub.say("두 메모를 이었어요", () => unlink(a, b));
-  }
-  function setLinks(m, links) {
-    const old = m.links || [];
-    m.links = links;
-    return hub.patch(m, () => ({ links: m.links }), () => (m.links = old));
-  }
-  function unlink(a, b) {
-    if (!hub.online()) return () => {};
-    const cut = [[a, b], [b, a]].filter(([m, o]) => m.links?.includes(o.id));
-    for (const [m, o] of cut) setLinks(m, m.links.filter((id) => id !== o.id));
-    render();
-    return () => {
-      if (!hub.online()) return;
-      for (const [m, o] of cut) if (!m.links.includes(o.id)) setLinks(m, [...m.links, o.id]);
-      render();
-    };
-  }
-
-  brd.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button") || (e.pointerType === "mouse" && e.button)) return;
-    if (fingers.size >= 2) return;
-    if (root.activeElement?.matches("input, textarea")) root.activeElement.blur();
-    const p = at(e);
-    try {
-      brd.setPointerCapture(e.pointerId);
-    } catch {}
-    fingers.set(e.pointerId, p);
-    view ??= { x: 0, y: 0, z: 1 };
-    clearTimeout(hold);
-    if (fingers.size === 2) {
-      if (one?.up) putDown(false);
-      one = null;
-      pinching = true;
-      two = { ...spread(), z: view.z, raw: view.z };
-      return;
-    }
-    const m = hub.get(e.target.closest(".pi")?.dataset.id);
-    one = { m, start: p, from: [view.x, view.y], old: m && [m.board_x, m.board_y] };
-    if (m) hold = setTimeout(lift, HOLD);
-  });
-  brd.addEventListener("pointermove", (e) => {
-    if (!fingers.has(e.pointerId)) return;
-    const p = at(e);
-    fingers.set(e.pointerId, p);
-    if (two) {
-      const s = spread();
-      view.x += s.m[0] - two.m[0];
-      view.y += s.m[1] - two.m[1];
-      two.m = s.m;
-      two.raw = (two.z * s.d) / two.d;
-      return zoomAt(two.raw, ...s.m);
-    }
-    if (!one) return;
-    if (one.up) return carry(p);
-    const [dx, dy] = [p[0] - one.start[0], p[1] - one.start[1]];
-    if (!one.pan && Math.hypot(dx, dy) <= 8) return;
-    clearTimeout(hold);
-    one.pan = true;
-    view.x = one.from[0] + dx;
-    view.y = one.from[1] + dy;
-    look();
-  });
-  const release = (ok) => (e) => {
-    if (!fingers.delete(e.pointerId)) return;
-    clearTimeout(hold);
-    if (two) {
-      const { raw, m } = two;
-      two = null;
-      one = null;
-      pinching = false;
-      look();
-      if (!hub.memos.length) return;
-      if (ok && raw > MAX * 1.08) openMemo(nearest(m).id);
-      else if (view.z < MAP) fitMap();
-      return;
-    }
-    if (!one) return;
-    if (one.up) putDown(ok);
-    else if (ok && !one.pan && one.m) openMemo(one.m.id);
-    one = null;
-  };
-  brd.addEventListener("pointerup", release(true));
-  brd.addEventListener("pointercancel", release(false));
-  // A tap opens a memo before its click comes, and that click would land on the open memo.
-  brd.addEventListener("touchend", (e) => {
-    if (!e.target.closest("button") && e.cancelable) e.preventDefault();
-  });
-  brd.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    if (!hub.memos.length || drag) return;
-    const z = view.z * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
-    z > MAX * 1.05 ? openMemo(nearest(at(e)).id) : zoomAt(z, ...at(e));
-  }, { passive: false });
-  // Focus can make the browser scroll the board by itself. That becomes part of the view.
-  brd.addEventListener("scroll", () => {
-    const { scrollLeft: x, scrollTop: y } = brd;
-    if (!x && !y) return;
-    brd.scrollTo(0, 0);
-    view = { x: view.x - x, y: view.y - y, z: view.z };
-    look();
-  });
-  brd.addEventListener("contextmenu", (e) => e.preventDefault());
-  brd.addEventListener("keydown", (e) => {
-    const id = e.target.closest(".pi")?.dataset.id;
-    if (!id || (e.key !== "Enter" && e.key !== " ")) return;
-    e.preventDefault();
-    openMemo(id);
-  });
+  hub.seeking = false; // The search row and its results stand in for the board.
 
   function drawHits() {
     const q = $("sq").value;
@@ -309,10 +40,10 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
       .join("") || (q.trim() ? '<p class="hint">찾은 메모가 없어요</p>' : "");
   }
   function seekOn(on, text = "") {
-    seeking = on;
+    hub.seeking = on;
     $("sq").value = text;
     if (on) $("memo").classList.remove("full");
-    render();
+    hub.render();
     if (on && !text) $("sq").focus();
   }
   $("sb").onclick = () => seekOn(true);
@@ -330,8 +61,8 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   let sending = false;
   let attempt = null;
   async function create({ title, content, near }) {
-    const [w, h] = middle();
-    const v = !near && view && view.z >= MAP ? view : { x: 0, y: 0, z: 1 };
+    const [w, h] = hub.middle();
+    const v = !near && hub.view && hub.view.z >= MAP ? hub.view : { x: 0, y: 0, z: 1 };
     const spot = near
       ? freeSpot(hub.memos, near.board_x + SIZE, near.board_y)
       : freeSpot(hub.memos, ((w || 200) - v.x) / v.z - SIZE / 2, ((h || 200) - v.y) / v.z - SIZE / 2);
@@ -378,8 +109,8 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
       held = new Map();
     }
     root.activeElement?.blur();
-    center(memo);
-    render();
+    hub.center(memo);
+    hub.render();
     hub.say("보드에 붙였어요");
   };
 
@@ -478,22 +209,22 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
 
   function openMemo(id) {
     hub.open = id;
-    draft = null;
+    hub.draft = null;
     page.textContent = "";
-    render();
+    hub.render();
   }
   function shut() {
     const m = hub.get(hub.open);
     hub.open = null;
     // Also stops a video.
     page.textContent = "";
-    draft = null;
-    if (m && view && (view.z > 1.6 || view.z < MAP)) {
+    hub.draft = null;
+    if (m && hub.view && (hub.view.z > 1.6 || hub.view.z < MAP)) {
       $("desk").hidden = false;
       $("memo").classList.remove("full");
-      center(m);
+      hub.center(m);
     }
-    render();
+    hub.render();
   }
   // A memo is written where it is read: the title is always a field, and a tap on the text turns
   // it into one, on the same paper.
@@ -505,12 +236,12 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
     const same = kin(m, hub.memos);
     const byHand = (o) => m.links?.includes(o.id) || o.links?.includes(m.id);
     const chip = (o, cut) => `<span class="ch1"><button type="button" data-go="${esc(o.id)}">${esc(titleOf(o))}</button>${cut ? `<button type="button" data-cut="${esc(o.id)}" aria-label="${esc(titleOf(o))} 잇기 풀기">✕</button>` : ""}</span>`;
-    const writing = !!draft?.open;
+    const writing = !!hub.draft?.open;
     const up = ups.filter((u) => u.memo === hub.open);
-    const words = writing && short(draft.body);
+    const words = writing && short(hub.draft.body);
     $("memo").classList.remove("full");
-    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${seeking ? "〈 검색으로" : "〈 보드로"}</button><div id="nc" role="group" aria-label="메모 배경색">${PAPER.map((name, i) => `<button type="button" class="c${i}" data-paint="${i}" aria-label="${name}" aria-pressed="${i === (m.color ?? 0)}"><i></i></button>`).join("")}</div></div>
-<textarea id="nh" rows="1" maxlength="100" autocomplete="off" enterkeyhint="next" aria-label="제목" placeholder="제목">${esc(draft ? draft.title : parts(m).title)}</textarea>
+    $("one").innerHTML = `<div class="nt"><button type="button" class="tx" data-do="back">${hub.seeking ? "〈 검색으로" : "〈 보드로"}</button><div id="nc" role="group" aria-label="메모 배경색">${PAPER.map((name, i) => `<button type="button" class="c${i}" data-paint="${i}" aria-label="${name}" aria-pressed="${i === (m.color ?? 0)}"><i></i></button>`).join("")}</div></div>
+<textarea id="nh" rows="1" maxlength="100" autocomplete="off" enterkeyhint="next" aria-label="제목" placeholder="제목">${esc(hub.draft ? hub.draft.title : parts(m).title)}</textarea>
 ${writing
   ? `<textarea id="nb" class="paper c${m.color ?? 0}" aria-label="내용" placeholder="여기에 적어 주세요">\n${esc(words.shown)}</textarea><div class="tl" role="toolbar" aria-label="메모에 넣기">${toolRow()}</div>`
   : `<div class="paper read c${m.color ?? 0}" id="nr" tabindex="0" aria-label="내용, 누르면 고칠 수 있어요">${f.rest.trim() ? markdown(f.rest, f.from, hub.fileUrl) : up.length ? "" : '<p class="empty">여기를 눌러 적어 보세요</p>'}${up.map(coming).join("")}</div>
@@ -526,13 +257,13 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       write();
     };
     if (!writing) return peek();
-    draft.names = words.names;
+    hub.draft.names = words.names;
     suggest($("nb"));
     $("nb").addEventListener("input", keep);
     // The tools act on the caret, so a press on them must not take it away.
     page.querySelector(".tl").onmousedown = (e) => e.preventDefault();
   }
-  const keep = () => (draft.body = long($("nb").value, draft.names));
+  const keep = () => (hub.draft.body = long($("nb").value, hub.draft.names));
   // What videos and posts are called. It is asked once, and the memo is there without waiting for it.
   const known = new Map();
   function peek() {
@@ -551,15 +282,15 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   }
   // What is being written, from the first change on.
   function begin() {
-    if (draft) return draft;
+    if (hub.draft) return hub.draft;
     const m = hub.get(hub.open);
     const { title, head, body } = parts(m);
-    return (draft = { title, body, head, was: title, content: m.content.trim(), version: m.updated_at });
+    return (hub.draft = { title, body, head, was: title, content: m.content.trim(), version: m.updated_at });
   }
   // `line` is the line of the text that was tapped; without one the caret goes to the end.
   function write(line = Infinity) {
     const top = $("nr")?.scrollTop || 0;
-    if (!draft?.open) {
+    if (!hub.draft?.open) {
       begin().open = true;
       drawOne();
     }
@@ -575,7 +306,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     if (color === old || !hub.online()) return;
     const wear = (c) => {
       m.color = c;
-      if (hub.open !== m.id) return render();
+      if (hub.open !== m.id) return hub.render();
       const paper = page.querySelector(".paper");
       paper.className = paper.className.replace(/\bc\d\b/, "c" + c);
       for (const b of $("nc").children) b.setAttribute("aria-pressed", String(Number(b.dataset.paint) === c));
@@ -589,9 +320,9 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   }
   // Saves the draft. Resolves to false while something typed is still only on the screen.
   async function finish(quiet = false) {
-    if (!draft) return true;
-    if (draft.busy) return draft.busy;
-    const mine = draft;
+    if (!hub.draft) return true;
+    if (hub.draft.busy) return hub.draft.busy;
+    const mine = hub.draft;
     const m = hub.get(hub.open);
     const title = mine.title.trim();
     const { body } = mine;
@@ -602,7 +333,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       ...(next.title !== undefined && (next.title || m.title) && { title: next.title }),
     };
     if (!Object.keys(fields).length) {
-      if (!quiet) draft = null;
+      if (!quiet) hub.draft = null;
       return true;
     }
     if (!content && !(fields.title ?? m.title)) return hub.say("제목이나 내용을 적어 주세요. 지우려면 버리기를 눌러 주세요"), false;
@@ -644,12 +375,12 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     })();
     const ok = await mine.busy;
     mine.busy = null;
-    if (!ok || draft !== mine) return ok;
+    if (!ok || hub.draft !== mine) return ok;
     // What is typed from here on is compared with what was just saved.
     const now = hub.get(hub.open);
     Object.assign(mine, { was: title, content: now.content, version: now.updated_at, ...(next.head !== undefined && { head: next.head }) });
     if (mine.title.trim() !== title || mine.body !== body) return false;
-    if (!quiet) draft = null;
+    if (!quiet) hub.draft = null;
     return true;
   }
   async function leave() {
@@ -675,15 +406,15 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   async function toss() {
     const m = hub.get(hub.open);
     if (!hub.online()) return;
-    draft = null;
+    hub.draft = null;
     hub.memos = hub.memos.filter((o) => o !== m);
     hub.open = null;
     onChange(hub.memos);
-    render();
+    hub.render();
     const bring = () => {
       if (!hub.get(m.id)) hub.memos.unshift(m);
       onChange(hub.memos);
-      render();
+      hub.render();
     };
     hub.say("메모를 버렸어요", async () => {
       bring();
@@ -711,11 +442,11 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     if (tool) return use($("nb"), TOOLS[tool]);
     if (color !== undefined) return paint(Number(color));
     // The rest leaves the text or changes the same memo, so what was written is saved first.
-    if (draft && !(await finish())) return;
+    if (hub.draft && !(await finish())) return;
     if (file) return viewFile(file);
     if (go) return openMemo(go);
     if (cut) {
-      const back = unlink(hub.get(hub.open), hub.get(cut));
+      const back = hub.unlink(hub.get(hub.open), hub.get(cut));
       return hub.say("이은 것을 풀었어요", back);
     }
     if (line !== undefined) return toggle(Number(line));
@@ -741,9 +472,9 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     if (put) return mark(t, put);
     if (act === "memo") return pickLink(t);
     if (act === "find") return findIn(t);
-    const full = t.id === "nb" ? draft.body : written();
+    const full = t.id === "nb" ? hub.draft.body : written();
     // Below the line where the caret is, counted in the whole memo.
-    const above = t.id === "nb" && draft.head !== null ? draft.head.split("\n").length : 0;
+    const above = t.id === "nb" && hub.draft.head !== null ? hub.draft.head.split("\n").length : 0;
     const n = t.value.slice(0, t.selectionEnd).split("\n").length - 1;
     below = { at: above + n, line: full.split("\n")[n] };
     if (act !== "url") {
@@ -830,25 +561,25 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const id = hub.open;
     if (!id) return add(address);
     if (!(await finish())) return;
-    render();
+    hub.render();
     if (hub.get(id)) place(hub.get(id), address);
   };
   // Adds one line to a memo, whatever the memo is doing by then.
   function place(m, line) {
-    if (hub.open === m.id && draft?.open) {
+    if (hub.open === m.id && hub.draft?.open) {
       const t = $("nb");
       const [a, b] = [t.selectionStart, t.selectionEnd];
-      draft.body = draft.body ? `${draft.body}\n${line}` : line;
-      const words = short(draft.body);
-      draft.names = words.names;
+      hub.draft.body = hub.draft.body ? `${hub.draft.body}\n${line}` : line;
+      const words = short(hub.draft.body);
+      hub.draft.names = words.names;
       t.value = words.shown;
       t.setSelectionRange(a, b);
       return Promise.resolve({ ok: true });
     }
     // Only the title is being written: it is saved together with this.
-    if (hub.open === m.id && draft) {
-      draft.body = draft.body ? `${draft.body}\n${line}` : line;
-      return finish().then((ok) => (render(), { ok }));
+    if (hub.open === m.id && hub.draft) {
+      hub.draft.body = hub.draft.body ? `${hub.draft.body}\n${line}` : line;
+      return finish().then((ok) => (hub.render(), { ok }));
     }
     if (!hub.online()) return Promise.resolve({ ok: false });
     const old = m.content;
@@ -858,7 +589,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const sent = hub.patch(m, () => ({ content: m.content }), () => {
       if (m.content === next.text) m.content = old;
     });
-    render();
+    hub.render();
     if (hub.open === m.id) page.querySelectorAll("#nr > *")[Math.max(0, next.spot.at - face(m).from)]?.scrollIntoView({ block: "nearest" });
     return sent;
   }
@@ -872,7 +603,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const id = hub.open;
     if (!list.length || (id && !(await finish()))) return;
     if (!connected()) return void (demo() ? hub.say("연결되면 넣을 수 있어요") : hub.online());
-    const redraw = () => (id ? render() : drawComing());
+    const redraw = () => (id ? hub.render() : drawComing());
     const mine = list.map((file) => ({ key: String(Math.random()).slice(2), memo: id, name: file.name, done: 0, file }));
     ups.push(...mine);
     redraw();
@@ -942,7 +673,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const put = (text, before) => {
       m.content = text;
       hub.patch(m, () => ({ content: m.content }), () => m.content === text && (m.content = before));
-      render();
+      hub.render();
     };
     put(next, old);
     hub.say("메모에서 뺐어요", () => hub.get(m.id) && m.content === next && put(old, next));
@@ -961,7 +692,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   }, { passive: false });
   for (const t of ["touchend", "touchcancel"]) page.addEventListener(t, (e) => !e.touches.length && (wide = 0));
   // A phone can close the app without asking, so what is being written goes out first.
-  document.addEventListener("visibilitychange", () => document.hidden && draft && finish(true));
+  document.addEventListener("visibilitychange", () => document.hidden && hub.draft && finish(true));
 
   const left = () => unsettled(found, nowFn());
   async function loadFound() {
@@ -969,7 +700,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     const r = await hub.call("/api/proactive/candidates", "GET");
     if (!r.ok) return false;
     found = r.data.candidates || [];
-    if (!hub.open) render();
+    if (!hub.open) hub.render();
     if ($("fs").open) drawFound();
     return true;
   }
@@ -1059,7 +790,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   function finishFound(text) {
     const more = listed().length;
     drawFound();
-    if (!hub.open) render();
+    if (!hub.open) hub.render();
     if (more) $("fsm").textContent = text || $("fsm").textContent;
     else hub.say(text || "다 정리했어요");
   }
@@ -1124,9 +855,9 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   root.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
   $("mnote").lastChild.onclick = hub.load;
 
-  Object.assign(hub, { render, shut });
+  Object.assign(hub, { drawHits, drawOne, left, openMemo, shut });
 
-  render();
+  hub.render();
   return {
     load: hub.load,
     // Only for the made-up data before the first connection.
@@ -1134,16 +865,16 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
       hub.memos.unshift(memo);
       hub.settle();
       onChange(hub.memos);
-      render();
+      hub.render();
     },
     async show() {
-      render();
+      hub.render();
       const [ok] = await Promise.all([hub.load(), loadFound()]);
       return ok;
     },
     compose() {
-      if (hub.open && !draft) shut();
-      if (seeking && !hub.open) seekOn(false);
+      if (hub.open && !hub.draft) shut();
+      if (hub.seeking && !hub.open) seekOn(false);
       if (!hub.open) $("mt").focus();
     },
   };
