@@ -18,7 +18,7 @@ test("phone navigation matches swipe order and desktop retains chat", () => {
 test("one swipe-protected task board and the existing chat entry", () => {
   assert.equal(html.match(/id="googleTasksCard"/g).length, 1);
   assert.match(html, /id="tab-tasks"[^>]*>\s*<section id="googleTasksCard" data-no-swipe="true"/);
-  assert.match(source("now-board.js"), /aria-label="대화 열기"[^>]*>\s*<img src="\/assets\/icons\/cat.svg"/);
+  assert.match(source("now-html.js"), /aria-label="대화 열기"[^>]*>\s*<img src="\/assets\/icons\/cat.svg"/);
   assert.match(app, /onNavigateChat: .*switchTab\("chat"/);
   assert.match(html, /id="tab-chat"/);
 });
@@ -29,7 +29,7 @@ test("restart and memory open from another tab and lead back to it", () => {
   assert.match(html, /id="tab-memory"[^>]*>\s*<button class="back-link" data-go-tab="status"/);
   assert.match(html, /id="tab-share"[^>]*>\s*<button class="back-link" data-go-tab="memory"/);
   assert.match(html, /id="tab-notify"[^>]*>\s*<button class="back-link" data-go-tab="status"/);
-  assert.match(source("now-board.js"), /id="again"[^>]*>자꾸 막힌다면 <b>다시 시작하기/);
+  assert.match(source("now-html.js"), /id="again"[^>]*>자꾸 막힌다면 <b>다시 시작하기/);
 });
 
 test("every button that opens a screen or a window has one to open", () => {
