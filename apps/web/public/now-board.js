@@ -1,10 +1,12 @@
 import { CARD_HTML, OVERLAY_HTML, icon, SMALL_RING, optBtn } from "./now-html.js";
+import { addStore } from "./now-store.js";
+import { addSync } from "./now-sync.js";
 import { mountOverdue } from "./overdue-board.js";
 import { moment } from "./overdue-model.js";
 import { mountPhoneAlarm, phoneView } from "./phone-alarm.js";
 import { mountPhoneUpdate } from "./phone-update.js";
 import { mountReplan } from "./replan-board.js";
-import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from "./tasks-model.js";
+import { getDayStart, group, off, realDate, setFinishedSteps } from "./tasks-model.js";
 import { WANTS, wantOf, wantSvg, artLabel, artNames, artOf, lightRing, plantImage, ringSvg } from "./pixel-ui.js";
 import * as PX from "./pixel-plants.js";
 import { isNight, mountSky } from "./sky.js";
@@ -12,11 +14,9 @@ import { mountSuggest } from "./suggest-board.js";
 import { mountToday } from "./today-board.js";
 import {
   CAT_VIDEOS,
-  DEFAULT_PLAN,
   DEFAULT_REWARD,
   MAX_WISHES,
   PLANS,
-  POSTPONE_LIMIT,
   REFRESH_ITEMS,
   WHY,
   addMinutesHHMM,
@@ -33,12 +33,10 @@ import {
   hm,
   learnWant,
   liveTasks,
-  makeStatePatch,
   mmss,
   nextVideoIndex,
   nowKstHHMM,
   parseYoutubeMessage,
-  pendingDelta,
   pickCurrent,
   pickQueue,
   pickWish,
@@ -48,7 +46,6 @@ import {
   putFirst,
   planLabel,
   plantText,
-  pruneTimerMaps,
   safeHttpUrls,
   stripHttpUrls,
   tidy,
@@ -131,34 +128,11 @@ export function mountNow({
   cardRoot.innerHTML = CARD_HTML;
   ovRoot.innerHTML = OVERLAY_HTML;
 
-  const storageKey = () =>
-    connected() ? "sonseo.now.live.v1" : "sonseo.now.demo.v1";
+  // What the parts share: the app's tools, the screen, and each part's own state and functions.
+  const hub = { tasks, onDayStart, nowFn, storage, uuid, connected, api, say, render };
+  addStore(hub);
+  addSync(hub);
 
-  function readLocal(key, fallback) {
-    try {
-      const raw = storage?.getItem(key);
-      return raw ? JSON.parse(raw) : fallback;
-    } catch {
-      return fallback;
-    }
-  }
-  function writeLocal(key, val) {
-    try {
-      storage?.setItem(key, JSON.stringify(val));
-    } catch {}
-  }
-
-  let serverAvailable = true;
-  let countedDay = ""; // The day whose finished count the server has told.
-  let serverVersion = 0;
-  let serverBank = 0;
-  let serverPostponed = 0;
-  let serverDoneToday = 0;
-  let readSeq = 0;
-  let stateWriteSeq = 0;
-  let flushing = false;
-  const sentEvents = new Map();
-  let flushTimer = null;
   let weather = "";
   let currentKey = "";
   let currentView = null;
@@ -173,18 +147,14 @@ export function mountNow({
   // The cat video of a rest day. It belongs to no task and is not stored.
   let lounge = null;
   let awayAt = 0;
-  // When the app was last opened, while the greeting for a long absence is due.
-  let lastSeen = null;
-  let visitDay = "";
-  let visitSeq = 0;
   let countdownTimer = null;
   let toastTimer = null;
   let toastUndo = null;
   let wantMin = 30;
   let useMin = 30;
-  let pass = [];
+  hub.pass = [];
   let audioCtx = null;
-  let wonJob = null;
+  hub.wonJob = null;
   let postponing = false;
   let ideaDraft = null;
   let shownDay = todayKst(nowFn());
@@ -196,84 +166,6 @@ export function mountNow({
   let videoListenTimer = null;
   let videoStatusText = "영상이 끝나면 여기서 멈춰요.";
   let wishDraft = [];
-  let wishBase = [];
-
-  const defaultLocal = () => ({
-    plan: { ...DEFAULT_PLAN },
-    wishes: [],
-    firsts: [],
-    wants: [],
-    rewards: {},
-    timer: {
-      run: null,
-      rem: null,
-      aft: null,
-      play: null,
-      won: null,
-      peek: false,
-      last: null,
-      ms: {},
-      steps: {},
-    },
-    outbox: [],
-    dayStart: 0,
-    demoBank: 0,
-    demoPostponed: 0,
-    demoDone: 0,
-    demoDay: todayKst(nowFn()),
-  });
-
-  let loadedKey = storageKey();
-  let L = loadLocalState();
-  let serverDayStart = L.dayStart;
-  let savesDayStart = true;
-  serverVersion = L.version || 0;
-
-  function syncStorageKey() {
-    if (loadedKey === storageKey()) return;
-    const before = getDayStart();
-    loadedKey = storageKey();
-    L = loadLocalState();
-    serverDayStart = L.dayStart;
-    if (before !== getDayStart()) dayStartChanged();
-    serverVersion = L.version || 0;
-    pass = [];
-    wonJob = null;
-  }
-
-  function loadLocalState() {
-    const raw = readLocal(storageKey(), null);
-    const base = defaultLocal();
-    setDayStart(raw?.dayStart);
-    if (!raw || typeof raw !== "object") return base;
-    const today = todayKst(nowFn());
-    const merged = {
-      ...base,
-      ...raw,
-      plan: raw.plan && typeof raw.plan === "object" ? raw.plan : base.plan,
-      firsts: Array.isArray(raw.firsts) ? raw.firsts : [],
-      wishes: Array.isArray(raw.wishes) ? raw.wishes : [],
-      wants: Array.isArray(raw.wants) ? raw.wants : [],
-      rewards: raw.rewards && typeof raw.rewards === "object" ? raw.rewards : {},
-      timer:
-        raw.timer && typeof raw.timer === "object"
-          ? { ...base.timer, ...raw.timer, won: null }
-          : base.timer,
-      outbox: Array.isArray(raw.outbox) ? raw.outbox : [],
-      dayStart: getDayStart(),
-      version: Math.max(0, Math.floor(Number(raw.version) || 0)),
-    };
-    if (!connected() && merged.demoDay !== today) {
-      merged.demoDay = today;
-      merged.demoPostponed = 0;
-      merged.demoDone = 0;
-    }
-    return merged;
-  }
-
-  function persistLocal() {
-    writeLocal(loadedKey, { ...L, version: serverVersion, timer: { ...L.timer, won: null } });
-  }
 
   function say(text, undoFn = null, hold = false) {
     toastUndo = undoFn;
@@ -326,374 +218,6 @@ export function mountNow({
     } catch {}
   }
 
-  function getBank() {
-    const today = todayKst(nowFn());
-    if (!connected()) return Math.max(0, L.demoBank || 0);
-    if (!serverAvailable) return 0;
-    const { bankDelta } = pendingDelta(L.outbox, today);
-    return Math.max(0, serverBank + bankDelta);
-  }
-
-  function getPostponedToday() {
-    const today = todayKst(nowFn());
-    if (!connected()) return Math.max(0, L.demoPostponed || 0);
-    if (!serverAvailable) return POSTPONE_LIMIT;
-    const { postponeDelta } = pendingDelta(L.outbox, today);
-    return Math.max(0, serverPostponed + postponeDelta);
-  }
-
-  function getPostponeLeft() {
-    if (connected() && !serverAvailable) return 0;
-    return Math.max(0, POSTPONE_LIMIT - getPostponedToday());
-  }
-
-  function getDoneToday() {
-    const today = todayKst(nowFn());
-    if (!connected()) return Math.max(0, L.demoDone || 0);
-    if (!serverAvailable) return 0;
-    const { doneDelta } = pendingDelta(L.outbox, today);
-    return Math.max(0, serverDoneToday + doneDelta);
-  }
-
-  function queueOutbox(entry) {
-    L.outbox.push(entry);
-    persistLocal();
-  }
-
-  // Cancels a recorded event: drop it if it never left, otherwise ask the server.
-  function cancelEvent(id) {
-    const entry = L.outbox.find((e) => e.type === "event" && e.id === id);
-    if (entry) {
-      entry.undone = true;
-      persistLocal();
-      return;
-    }
-    const sent = sentEvents.get(id);
-    queueOutbox({ type: "undo", id: uuid(), eventId: id, day: sent?.day, payload: sent?.payload });
-  }
-
-  // Every screen reads the same day start, so redraw them together.
-  function dayStartChanged() {
-    setDayStart(L.dayStart);
-    pass = [];
-    tasks.replan.refresh();
-    onDayStart(getDayStart());
-  }
-
-  function useDayStart(minutes) {
-    if (minutes === L.dayStart) return;
-    L.dayStart = minutes;
-    dayStartChanged();
-  }
-
-  async function saveDayStart(minutes) {
-    if (connected() && (!serverAvailable || !savesDayStart)) return "unavailable";
-    useDayStart(minutes);
-    if (!connected()) {
-      persistLocal();
-      render();
-      return "saved";
-    }
-    queueStateChange(["day_start"]);
-    await flushJob;
-    await refreshFromServer();
-    if (L.outbox.some((e) => e.type === "state" && "day_start" in e.changes)) return "waiting";
-    return L.dayStart === minutes ? "saved" : "failed";
-  }
-
-  function applyServerState(st = {}) {
-    savesDayStart = "day_start" in st;
-    serverDayStart = Number(st.day_start) || 0;
-    useDayStart(serverDayStart);
-    if (st.plan) L.plan = st.plan;
-    if (Array.isArray(st.firsts)) L.firsts = st.firsts;
-    if (Array.isArray(st.wishes)) L.wishes = st.wishes;
-    if (Array.isArray(st.wants)) L.wants = st.wants;
-    if (st.rewards && typeof st.rewards === "object") L.rewards = st.rewards;
-    if (st.timer && typeof st.timer === "object") {
-      L.timer = { ...defaultLocal().timer, ...st.timer, won: L.timer.won };
-    }
-  }
-
-  function queueStateChange(keys) {
-    if (!connected()) return persistLocal();
-    const liveIds = liveTasks(tasks.getState().items).map((x) => x.id);
-    const pruned = pruneTimerMaps(L.timer.ms, L.timer.steps, liveIds, 20);
-    L.timer.ms = pruned.ms;
-    L.timer.steps = pruned.steps;
-    const changes = {};
-    for (const k of keys) {
-      if (k === "plan") changes.plan = { w: L.plan.w, r: L.plan.r };
-      if (k === "firsts") changes.firsts = L.firsts;
-      if (k === "wishes") changes.wishes = cleanWishes(L.wishes);
-      if (k === "wants") changes.wants = [...L.wants].slice(0, 4);
-      if (k === "day_start") changes.day_start = L.dayStart;
-      if (k === "rewards") changes.rewards = { ...L.rewards };
-      if (k === "timer") {
-        const serialized = JSON.stringify({ ...L.timer, won: null });
-        if (serialized.length <= 4096) changes.timer = JSON.parse(serialized);
-      }
-    }
-    if (!Object.keys(changes).length) return persistLocal();
-    const entry = { type: "state", id: uuid(), seq: ++stateWriteSeq, changes };
-    if (changes.firsts) entry.first = changes.firsts[0];
-    if (changes.wishes) entry.wishBase = wishBase;
-    L.outbox.push(entry);
-    persistLocal();
-    flushOutbox();
-  }
-
-  async function sendSingleEvent(entry) {
-    const res = await api("/api/now/events", {
-      method: "POST",
-      timeoutMs: 15000,
-      body: JSON.stringify(entry.payload),
-    });
-    if (res?.ok && res.data?.ok) {
-      serverAvailable = true;
-      if (typeof res.data.bank_minutes === "number") serverBank = res.data.bank_minutes;
-      if (typeof res.data.postponed_today === "number") serverPostponed = res.data.postponed_today;
-      return { status: "ok", data: res.data };
-    }
-    const httpStatus = res?.status || 0;
-    if (httpStatus === 400 || httpStatus === 409) {
-      return { status: "reject", code: res?.data?.code || "INVALID_NOW_EVENT" };
-    }
-    if (httpStatus === 404 || httpStatus === 503 || httpStatus === 502) {
-      serverAvailable = false;
-    }
-    return { status: "retry" };
-  }
-
-  let flushJob = null;
-  async function flushOutbox() {
-    if (!connected() || flushing || !L.outbox.length) return;
-    flushJob = sendOutbox();
-    await flushJob;
-  }
-
-  async function sendOutbox() {
-    flushing = true;
-    clearTimeout(flushTimer);
-    try {
-      while (L.outbox.length) {
-        const head = L.outbox[0];
-        if (head.type === "event") {
-          if (head.undone) {
-            // A tried event may already be stored even if no answer came back.
-            if (head.tried) L.outbox[0] = { type: "undo", id: uuid(), eventId: head.id };
-            else L.outbox.shift();
-            persistLocal();
-            continue;
-          }
-          head.tried = true;
-          persistLocal();
-          const r = await sendSingleEvent(head);
-          if (r.status === "ok") {
-            sentEvents.set(head.id, { day: head.day, payload: head.payload });
-            if (head.payload.kind === "done" && head.payload.counts_today && head.day === todayKst(nowFn())) {
-              serverDoneToday += 1;
-            }
-            if (head.undone) {
-              L.outbox[0] = { type: "undo", id: uuid(), eventId: head.id, day: head.day, payload: head.payload };
-            } else {
-              L.outbox.shift();
-            }
-            persistLocal();
-          } else if (r.status === "reject") {
-            L.outbox.shift();
-            persistLocal();
-            if (head.undone) continue;
-            if (r.code === "POSTPONE_LIMIT") say("오늘은 3번 다 썼어요");
-            else if (r.code === "BANK_NOT_ENOUGH") say("모은 시간이 모자라요");
-            else say("기록을 저장하지 못했어요");
-            render();
-          } else {
-            break;
-          }
-        } else if (head.type === "undo") {
-          const res = await api(`/api/now/events/${encodeURIComponent(head.eventId)}/undo`, {
-            method: "POST",
-            timeoutMs: 15000,
-          });
-          if (res?.ok && res.data?.ok) {
-            if (typeof res.data.bank_minutes === "number") serverBank = res.data.bank_minutes;
-            if (typeof res.data.postponed_today === "number") serverPostponed = res.data.postponed_today;
-            if (head.payload?.kind === "done" && head.payload.counts_today && head.day === todayKst(nowFn())) {
-              serverDoneToday = Math.max(0, serverDoneToday - 1);
-            }
-            L.outbox.shift();
-            persistLocal();
-          } else if ([400, 404, 409].includes(res?.status)) {
-            L.outbox.shift();
-            persistLocal();
-          } else {
-            break;
-          }
-        } else if (head.type === "state") {
-          const res = await api("/api/now/state", {
-            method: "PATCH",
-            timeoutMs: 15000,
-            body: JSON.stringify(makeStatePatch(serverVersion, head.changes)),
-          });
-          if (res?.ok && res.data?.ok) {
-            serverAvailable = true;
-            serverVersion = Number(res.data.version) || serverVersion + 1;
-            if ("day_start" in head.changes) serverDayStart = head.changes.day_start;
-            L.outbox.shift();
-            persistLocal();
-          } else if (res?.status === 409 && res.data?.code === "VERSION_CONFLICT") {
-            serverVersion = Number(res.data.version) || serverVersion;
-            const st = res.data.state || {};
-            // Our own earlier write whose answer was lost, not another device.
-            if (Object.entries(head.changes).every(([k, v]) => JSON.stringify(v) === JSON.stringify(st[k]))) {
-              L.outbox.shift();
-              persistLocal();
-              continue;
-            }
-            // Wishes are typed by hand, so carry them over instead of dropping them.
-            const typed = L.outbox.filter((e) => e.type === "state" && e.changes.wishes).at(-1);
-            // The day start was just picked on the settings screen, so it wins as well.
-            const picked = L.outbox.filter((e) => e.type === "state" && "day_start" in e.changes).at(-1);
-            const pending = L.outbox.filter((e) => e.type === "state" && e.first);
-            applyServerState(st);
-            L.outbox = L.outbox.filter((e) => e.type !== "state");
-            if (picked) {
-              useDayStart(picked.changes.day_start);
-              L.outbox.push({ ...picked, changes: { day_start: L.dayStart } });
-            }
-            if (typed) {
-              const mine = typed.changes.wishes;
-              const known = new Set([...(typed.wishBase || []), ...mine.map((w) => w.t)]);
-              const added = (Array.isArray(st.wishes) ? st.wishes : []).filter((w) => !known.has(w.t));
-              L.wishes = cleanWishes([...mine, ...added]);
-              L.outbox.push({ ...typed, changes: { wishes: L.wishes } });
-            }
-            // Rebuild snapshots in queue order, retaining each edit for a subsequent conflict.
-            for (const entry of pending) {
-              L.firsts = putFirst(L.firsts, entry.first.t, entry.first.a);
-              L.outbox.push({ ...entry, changes: { firsts: L.firsts } });
-            }
-            if (picked || typed || pending.length) {
-              persistLocal();
-              render();
-              continue;
-            }
-            persistLocal();
-            say("다른 기기에서 바뀌어서 다시 불러왔어요");
-            render();
-            break;
-          } else if (res?.status === 400) {
-            L.outbox.shift();
-            if ("day_start" in head.changes) useDayStart(serverDayStart);
-            persistLocal();
-            say("상태를 저장하지 못했어요");
-          } else {
-            if (res?.status === 404 || res?.status === 503) serverAvailable = false;
-            break;
-          }
-        } else {
-          L.outbox.shift();
-          persistLocal();
-        }
-      }
-    } finally {
-      flushing = false;
-      if (L.outbox.length && connected()) {
-        flushTimer = setTimeout(async () => {
-          await flushOutbox();
-          render();
-        }, serverAvailable ? 5000 : 60_000);
-      }
-    }
-  }
-
-  async function refreshFromServer() {
-    syncStorageKey();
-    if (!connected()) {
-      serverAvailable = false;
-      render();
-      return;
-    }
-    await flushOutbox();
-    if (L.outbox.length) {
-      render();
-      return;
-    }
-    const seq = ++readSeq;
-    const writeSnap = stateWriteSeq;
-    const today = todayKst(nowFn());
-    let res;
-    try {
-      res = await api(`/api/now?from=${today}&to=${today}`, { timeoutMs: 15000 });
-    } catch {}
-    if (seq !== readSeq || writeSnap !== stateWriteSeq || L.outbox.length) return;
-    if (!res?.ok || !res.data?.ok) {
-      serverAvailable = false;
-      render();
-      return;
-    }
-    serverAvailable = true;
-    serverVersion = Number(res.data.version) || 0;
-    serverBank = Number(res.data.bank_minutes) || 0;
-    serverPostponed = Number(res.data.postponed_today) || 0;
-    const dayEntry = (res.data.days || []).find((d) => d.day === today);
-    serverDoneToday = Number(dayEntry?.done) || 0;
-    countedDay = today;
-    applyServerState(res.data.state);
-    persistLocal();
-    // Another device moved the day start: these counts belong to a different day.
-    if (today !== todayKst(nowFn())) return refreshFromServer();
-    checkMissingRunningTask();
-    render();
-  }
-
-  // Tells the server the app is in use. It answers with the previous time after two or
-  // more days away, and keeps answering so until the owner presses restart.
-  async function visit() {
-    syncStorageKey();
-    if (!connected()) return;
-    const seq = ++visitSeq;
-    const restart = Boolean(L.restart);
-    const res = await api("/api/now/seen", {
-      method: "POST",
-      timeoutMs: 15000,
-      body: JSON.stringify({ restart }),
-    });
-    if (seq !== visitSeq || !res?.ok || !res.data?.ok) return;
-    if (restart) {
-      L.restart = false;
-      persistLocal();
-    }
-    visitDay = todayKst(nowFn());
-    lastSeen = res.data.away ? res.data.seen : null;
-    render();
-  }
-
-  function restart() {
-    if (lastSeen === null) return;
-    lastSeen = null;
-    L.restart = true;
-    persistLocal();
-    visit();
-  }
-
-  function checkMissingRunningTask() {
-    const tState = tasks.getState();
-    if (!tState.initialLoaded || tState.blocked) return;
-    const live = liveTasks(tState.items);
-    if (L.timer.run && !live.some((x) => x.id === L.timer.run.id)) {
-      L.timer.run = null;
-      L.timer.peek = false;
-      persistLocal();
-      say("하던 일이 완료되거나 지워져서 타이머를 멈췄어요");
-    }
-    if (L.timer.aft && !live.some((x) => x.id === L.timer.aft.id)) {
-      L.timer.aft = null;
-      persistLocal();
-    }
-  }
-
   function finText(text, can = false) {
     $c("fit").textContent = text;
     $c("fic").hidden = !can;
@@ -721,23 +245,23 @@ export function mountNow({
   }
 
   function holdRun() {
-    const R = L.timer.run;
+    const R = hub.L.timer.run;
     if (!R) return;
     const now = nowFn();
     const left = R.five ? 0 : timerRemainingMs(R, now);
-    L.timer.rem = left > 0 ? { id: R.id, ms: left, dur: R.dur, min: R.min } : null;
-    L.timer.ms[R.id] = (L.timer.ms[R.id] || 0) + runElapsedMs(R, now);
-    L.timer.last = R.id;
-    L.timer.run = null;
+    hub.L.timer.rem = left > 0 ? { id: R.id, ms: left, dur: R.dur, min: R.min } : null;
+    hub.L.timer.ms[R.id] = (hub.L.timer.ms[R.id] || 0) + runElapsedMs(R, now);
+    hub.L.timer.last = R.id;
+    hub.L.timer.run = null;
   }
 
   function beginRun(id, min = 0) {
-    const rem = L.timer.rem?.id === id ? L.timer.rem : null;
+    const rem = hub.L.timer.rem?.id === id ? hub.L.timer.rem : null;
     const now = nowFn();
-    const dur = (min || L.plan.w) * 60_000;
-    L.timer.rem = null;
-    L.timer.peek = false;
-    L.timer.run = {
+    const dur = (min || hub.L.plan.w) * 60_000;
+    hub.L.timer.rem = null;
+    hub.L.timer.peek = false;
+    hub.L.timer.run = {
       id,
       at: now,
       ...(min || rem?.min ? { min: min || rem.min } : {}),
@@ -749,7 +273,7 @@ export function mountNow({
     };
     $o("back").hidden = true;
     $o("js").textContent = "";
-    queueStateChange(["timer"]);
+    hub.queueStateChange(["timer"]);
     render();
     $o("foc").scrollTop = 0;
     $o("fb").focus({ preventScroll: true });
@@ -757,10 +281,10 @@ export function mountNow({
 
   // Keeps the restart tab's five-minute history going, once per timer and only on the device that started it.
   function endFive(outcome, reason = null) {
-    const title = L.fiveTitle;
+    const title = hub.L.fiveTitle;
     if (!title) return;
-    L.fiveTitle = null;
-    persistLocal();
+    hub.L.fiveTitle = null;
+    hub.persistLocal();
     onFiveEnd({ title, outcome, reason });
   }
 
@@ -825,7 +349,7 @@ export function mountNow({
   }
 
   function onYoutubeMessage(e) {
-    const a = L.timer.aft || lounge;
+    const a = hub.L.timer.aft || lounge;
     if (!a || a.step !== "cat" || !videoIframe) return;
     if (e.origin === "https://www.youtube-nocookie.com" && e.source === videoIframe.contentWindow) {
       clearInterval(videoListenTimer);
@@ -851,7 +375,7 @@ export function mountNow({
       a.vid = next;
       videoIframe = null;
       videoFailed = false;
-      if (a !== lounge) queueStateChange(["timer"]);
+      if (a !== lounge) hub.queueStateChange(["timer"]);
       renderCatBox(a);
     }
   }
@@ -862,10 +386,10 @@ export function mountNow({
     const view = pickCurrent({
       items: tState.items,
       chk: tState.chk,
-      pass,
-      last: L.timer.last,
-      runId: targetTaskId || L.timer.run?.id || null,
-      stepsMap: L.timer.steps,
+      pass: hub.pass,
+      last: hub.L.timer.last,
+      runId: targetTaskId || hub.L.timer.run?.id || null,
+      stepsMap: hub.L.timer.steps,
       nowHHMM: nowKstHHMM(nowFn()),
       today: todayKst(nowFn()),
     });
@@ -874,19 +398,19 @@ export function mountNow({
       return;
     }
     const title = view.step?.t ?? view.task.t;
-    const action = chosen?.k === view.key ? chosen.t : firstStep(L.firsts, title, Boolean(view.step));
+    const action = chosen?.k === view.key ? chosen.t : firstStep(hub.L.firsts, title, Boolean(view.step));
     countIn(action || title, () => {
       stopCatVideo();
-      L.timer.aft = null;
-      L.timer.rem = null;
+      hub.L.timer.aft = null;
+      hub.L.timer.rem = null;
       beginRun(view.task.id, 5);
-      L.timer.run.five = true;
+      hub.L.timer.run.five = true;
       // Doing the subtask itself needs no smaller action before it: 완료 checks it off.
-      if (action && action !== title) L.timer.run.fa = { k: view.key, t: action };
-      L.fiveTitle = view.task.t;
-      L.timer.run.dur = 300_000;
-      L.timer.run.end = L.timer.run.at + 300_000;
-      queueStateChange(["timer"]);
+      if (action && action !== title) hub.L.timer.run.fa = { k: view.key, t: action };
+      hub.L.fiveTitle = view.task.t;
+      hub.L.timer.run.dur = 300_000;
+      hub.L.timer.run.end = hub.L.timer.run.at + 300_000;
+      hub.queueStateChange(["timer"]);
       render();
     }, onCancel);
   }
@@ -922,34 +446,34 @@ export function mountNow({
   function openPlay(title, minutes) {
     const now = nowFn();
     const till = addMinutesHHMM(nowKstHHMM(now), minutes);
-    L.timer.play = { t: title, dur: minutes * 60_000, end: now + minutes * 60_000, till };
-    queueStateChange(["timer"]);
+    hub.L.timer.play = { t: title, dur: minutes * 60_000, end: now + minutes * 60_000, till };
+    hub.queueStateChange(["timer"]);
   }
 
   async function recordSpend(title, minutes) {
     if (!connected()) {
-      L.demoBank = Math.max(0, (L.demoBank || 0) - minutes);
-      persistLocal();
+      hub.L.demoBank = Math.max(0, (hub.L.demoBank || 0) - minutes);
+      hub.persistLocal();
       return { ok: true };
     }
     const id = uuid();
     const payload = buildSpendEvent({ id, title, minutes });
     const entry = { type: "event", id, day: todayKst(nowFn()), payload };
-    queueOutbox(entry);
-    flushOutbox();
+    hub.queueOutbox(entry);
+    hub.flushOutbox();
     return { ok: true, id };
   }
 
   async function postponeTask(task) {
     if (!task || postponing) return;
-    if (connected() && !serverAvailable) {
+    if (connected() && !hub.serverAvailable) {
       return say("지금은 미루기 횟수를 확인할 수 없어요");
     }
     const tState = tasks.getState();
     if (tState.blocked) {
       return say("할 일 연결을 점검해 주세요");
     }
-    if (getPostponeLeft() <= 0) {
+    if (hub.getPostponeLeft() <= 0) {
       return say("오늘은 3번 다 썼어요");
     }
     const today = todayKst(nowFn());
@@ -957,68 +481,68 @@ export function mountNow({
     const leftCount = Math.max(0, todayTopTasks(tState.items, today).filter((x) => x.id !== task.id).length);
     const evId = uuid();
     const payload = buildPostponeEvent({ id: evId, taskId: task.id, title: task.t, leftCount });
-    const before = { aft: L.timer.aft, last: L.timer.last };
+    const before = { aft: hub.L.timer.aft, last: hub.L.timer.last };
     const putBack = (text) => {
-      pass = pass.filter((p) => p !== task.id);
-      L.timer.aft = before.aft;
-      L.timer.last = before.last;
+      hub.pass = hub.pass.filter((p) => p !== task.id);
+      hub.L.timer.aft = before.aft;
+      hub.L.timer.last = before.last;
       postponing = false;
-      queueStateChange(["timer"]);
+      hub.queueStateChange(["timer"]);
       say(text);
       render();
     };
     replan.invalidate([task.id]);
     postponing = true;
-    pass.push(task.id);
-    L.timer.last = null;
-    L.timer.aft = null;
+    hub.pass.push(task.id);
+    hub.L.timer.last = null;
+    hub.L.timer.aft = null;
     render();
 
     if (connected()) {
-      const r = await sendSingleEvent({ payload });
+      const r = await hub.sendSingleEvent({ payload });
       if (r.status === "reject") {
         return putBack(r.code === "POSTPONE_LIMIT" ? "오늘은 3번 다 썼어요" : "미루기를 저장하지 못했어요");
       }
       if (r.status === "retry") {
         // The count may have been saved without an answer, so give it back.
-        queueOutbox({ type: "undo", id: uuid(), eventId: evId });
-        flushOutbox();
+        hub.queueOutbox({ type: "undo", id: uuid(), eventId: evId });
+        hub.flushOutbox();
         return putBack("연결을 확인한 뒤 다시 미뤄 주세요");
       }
-      sentEvents.set(evId, { day: today, payload });
+      hub.sentEvents.set(evId, { day: today, payload });
     } else {
-      L.demoPostponed = (L.demoPostponed || 0) + 1;
-      persistLocal();
+      hub.L.demoPostponed = (hub.L.demoPostponed || 0) + 1;
+      hub.persistLocal();
     }
 
     const moved = await tasks.setDueDate(task.id, realDate(tomorrow, task.time));
     if (!moved.ok) {
       if (connected()) {
-        cancelEvent(evId);
-        flushOutbox();
+        hub.cancelEvent(evId);
+        hub.flushOutbox();
       } else {
-        L.demoPostponed = Math.max(0, (L.demoPostponed || 0) - 1);
-        persistLocal();
+        hub.L.demoPostponed = Math.max(0, (hub.L.demoPostponed || 0) - 1);
+        hub.persistLocal();
       }
       return putBack("날짜를 옮기지 못했어요");
     }
 
     postponing = false;
-    queueStateChange(["timer"]);
+    hub.queueStateChange(["timer"]);
     const msg =
       task.dl && off(task.dl, today) <= 0
         ? "내일로 옮김, 마감은 오늘"
-        : `내일로 옮겼어요. 오늘 ${getPostponeLeft()}번 남음`;
+        : `내일로 옮겼어요. 오늘 ${hub.getPostponeLeft()}번 남음`;
     say(msg, async () => {
       const back = await tasks.setDueDate(task.id, moved.prevDate || "");
       if (!back.ok) return say("날짜를 되돌리지 못했어요");
-      pass = pass.filter((p) => p !== task.id);
+      hub.pass = hub.pass.filter((p) => p !== task.id);
       if (connected()) {
-        cancelEvent(evId);
-        flushOutbox();
+        hub.cancelEvent(evId);
+        hub.flushOutbox();
       } else {
-        L.demoPostponed = Math.max(0, (L.demoPostponed || 0) - 1);
-        persistLocal();
+        hub.L.demoPostponed = Math.max(0, (hub.L.demoPostponed || 0) - 1);
+        hub.persistLocal();
       }
       render();
     });
@@ -1039,7 +563,7 @@ export function mountNow({
 
     if (isStep && targetStep) {
       // Count first: the finished step leaves the list right away.
-      L.timer.steps[targetTask.id] = (L.timer.steps[targetTask.id] || 0) + 1;
+      hub.L.timer.steps[targetTask.id] = (hub.L.timer.steps[targetTask.id] || 0) + 1;
       const res = await tasks.completeWithResult([targetStep.id]);
       let stepDone = res.done.includes(targetStep.id);
       if (!stepDone && res.uncertain) {
@@ -1048,16 +572,16 @@ export function mountNow({
         stepDone = Boolean(parent) && !parent.sub.some((x) => x.id === targetStep.id);
       }
       if (!stepDone) {
-        L.timer.steps[targetTask.id] = Math.max(0, (L.timer.steps[targetTask.id] || 0) - 1);
+        hub.L.timer.steps[targetTask.id] = Math.max(0, (hub.L.timer.steps[targetTask.id] || 0) - 1);
         say("단계를 완료하지 못했어요");
       }
-      queueStateChange(["timer"]);
+      hub.queueStateChange(["timer"]);
       render();
       return;
     }
 
-    const reward = L.rewards[targetTask.id] || DEFAULT_REWARD;
-    const savedReward = L.rewards[targetTask.id] ? { ...L.rewards[targetTask.id] } : null;
+    const reward = hub.L.rewards[targetTask.id] || DEFAULT_REWARD;
+    const savedReward = hub.L.rewards[targetTask.id] ? { ...hub.L.rewards[targetTask.id] } : null;
     const countsToday = runsToday(targetTask, today);
     const leftCount = Math.max(
       0,
@@ -1065,21 +589,21 @@ export function mountNow({
     );
 
     holdRun();
-    delete L.timer.ms[targetTask.id];
-    delete L.timer.steps[targetTask.id];
-    delete L.rewards[targetTask.id];
-    L.timer.last = null;
-    L.timer.rem = null;
+    delete hub.L.timer.ms[targetTask.id];
+    delete hub.L.timer.steps[targetTask.id];
+    delete hub.L.rewards[targetTask.id];
+    hub.L.timer.last = null;
+    hub.L.timer.rem = null;
     const evId = uuid();
-    L.timer.won = {
+    hub.L.timer.won = {
       t: reward.t,
       m: reward.m,
       done: `${targetTask.t} 완료`,
-      why: pickWish(L.wishes, targetTask.t),
+      why: pickWish(hub.L.wishes, targetTask.t),
       evId,
     };
     const job = { evId, taskId: targetTask.id, savedReward, countsToday, pending: true, undone: false, spend: null };
-    wonJob = job;
+    hub.wonJob = job;
     const work = tasks.completeWithResult([targetTask.id]);
     job.undo = work.undo;
     render();
@@ -1096,19 +620,19 @@ export function mountNow({
     if (job.undone) return;
 
     if (!confirmed) {
-      if (savedReward) L.rewards[targetTask.id] = savedReward;
-      if (L.timer.won?.evId === evId) L.timer.won = null;
-      if (job.spend) L.timer.play = null;
-      queueStateChange(["rewards", "timer"]);
+      if (savedReward) hub.L.rewards[targetTask.id] = savedReward;
+      if (hub.L.timer.won?.evId === evId) hub.L.timer.won = null;
+      if (job.spend) hub.L.timer.play = null;
+      hub.queueStateChange(["rewards", "timer"]);
       say(job.spend ? "완료하지 못해서 노는 시간도 멈췄어요" : "완료하지 못해서 되돌렸어요");
       render();
       return;
     }
 
     if (!connected()) {
-      L.demoBank = (L.demoBank || 0) + reward.m;
-      if (countsToday) L.demoDone = (L.demoDone || 0) + 1;
-      persistLocal();
+      hub.L.demoBank = (hub.L.demoBank || 0) + reward.m;
+      if (countsToday) hub.L.demoDone = (hub.L.demoDone || 0) + 1;
+      hub.persistLocal();
     } else {
       const evPayload = buildDoneEvent({
         id: evId,
@@ -1118,8 +642,8 @@ export function mountNow({
         countsToday,
         leftCount,
       });
-      queueOutbox({ type: "event", id: evId, day: today, payload: evPayload });
-      queueStateChange(["rewards", "timer"]);
+      hub.queueOutbox({ type: "event", id: evId, day: today, payload: evPayload });
+      hub.queueStateChange(["rewards", "timer"]);
     }
     // '지금 쓰기' pressed while Google was still answering.
     if (job.spend) recordSpend(job.spend.t, job.spend.m);
@@ -1127,23 +651,23 @@ export function mountNow({
   }
 
   function undoWon() {
-    const w = L.timer.won;
+    const w = hub.L.timer.won;
     if (!w) return;
-    const job = wonJob;
+    const job = hub.wonJob;
     if (!job || job.evId !== w.evId) return;
     if (job.undoList) return void job.undoList();
     job.undone = true;
     job.undo();
-    if (job.savedReward) L.rewards[job.taskId] = job.savedReward;
-    L.timer.won = null;
+    if (job.savedReward) hub.L.rewards[job.taskId] = job.savedReward;
+    hub.L.timer.won = null;
     if (!job.pending) {
-      if (connected()) cancelEvent(job.evId);
+      if (connected()) hub.cancelEvent(job.evId);
       else {
-        L.demoBank = Math.max(0, (L.demoBank || 0) - w.m);
-        if (job.countsToday) L.demoDone = Math.max(0, (L.demoDone || 0) - 1);
+        hub.L.demoBank = Math.max(0, (hub.L.demoBank || 0) - w.m);
+        if (job.countsToday) hub.L.demoDone = Math.max(0, (hub.L.demoDone || 0) - 1);
       }
     }
-    queueStateChange(["rewards", "timer"]);
+    hub.queueStateChange(["rewards", "timer"]);
     render();
     $c("fin").focus({ preventScroll: true });
   }
@@ -1151,8 +675,8 @@ export function mountNow({
   // Subtasks finished from the list count like the ones finished on the card.
   function countSteps(parents, n) {
     for (const id of parents)
-      L.timer.steps[id] = Math.max(0, (L.timer.steps[id] || 0) + n);
-    queueStateChange(["timer"]);
+      hub.L.timer.steps[id] = Math.max(0, (hub.L.timer.steps[id] || 0) + n);
+    hub.queueStateChange(["timer"]);
     render();
   }
 
@@ -1163,7 +687,7 @@ export function mountNow({
     const today = todayKst(nowFn());
     const { totalMinutes, todayDoneDelta, entries } = computeRewardsForCompletion(
       removedTopLevel,
-      L.rewards,
+      hub.L.rewards,
       today,
     );
     if (!entries.length) return { undo: unstep };
@@ -1173,14 +697,14 @@ export function mountNow({
     const leftCount = todayTopTasks(tasks.getState().items, today).length;
     for (const entry of entries) {
       const tid = entry.task.id;
-      if (L.rewards[tid]) {
-        savedRewards.push([tid, { ...L.rewards[tid] }]);
-        delete L.rewards[tid];
+      if (hub.L.rewards[tid]) {
+        savedRewards.push([tid, { ...hub.L.rewards[tid] }]);
+        delete hub.L.rewards[tid];
       }
       const evId = uuid();
       eventIds.push({ evId, minutes: entry.reward.m, countsToday: entry.countsToday });
       if (connected()) {
-        queueOutbox({
+        hub.queueOutbox({
           type: "event",
           id: evId,
           day: today,
@@ -1194,12 +718,12 @@ export function mountNow({
           }),
         });
       } else {
-        L.demoBank = (L.demoBank || 0) + entry.reward.m;
-        if (entry.countsToday) L.demoDone = (L.demoDone || 0) + 1;
+        hub.L.demoBank = (hub.L.demoBank || 0) + entry.reward.m;
+        if (entry.countsToday) hub.L.demoDone = (hub.L.demoDone || 0) + 1;
       }
     }
     // The same screen as after finishing from the now card, unless something is going on.
-    const T = L.timer;
+    const T = hub.L.timer;
     const shown = Boolean(undoTasks) && !T.run && !T.won && !T.aft && !T.play && !$o("cnt").open;
     const wonId = eventIds[0].evId;
     if (shown) {
@@ -1209,16 +733,16 @@ export function mountNow({
         t: same ? reward.t : DEFAULT_REWARD.t,
         m: totalMinutes,
         done: entries.length > 1 ? `할 일 ${entries.length}개 완료` : `${task.t} 완료`,
-        why: pickWish(L.wishes, task.t),
+        why: pickWish(hub.L.wishes, task.t),
         evId: wonId,
       };
-      wonJob = { evId: wonId, undoList: undoTasks };
+      hub.wonJob = { evId: wonId, undoList: undoTasks };
     }
     if (connected()) {
-      queueStateChange(["rewards"]);
-      flushOutbox();
+      hub.queueStateChange(["rewards"]);
+      hub.flushOutbox();
     } else {
-      persistLocal();
+      hub.persistLocal();
     }
     render();
     if (shown) {
@@ -1231,18 +755,18 @@ export function mountNow({
       text: `${hm(totalMinutes)}을 얻었어요`,
       undo() {
         unstep();
-        if (L.timer.won?.evId === wonId) L.timer.won = null;
-        for (const [tid, rw] of savedRewards) L.rewards[tid] = rw;
+        if (hub.L.timer.won?.evId === wonId) hub.L.timer.won = null;
+        for (const [tid, rw] of savedRewards) hub.L.rewards[tid] = rw;
         if (connected()) {
           for (const ev of eventIds) {
-            cancelEvent(ev.evId);
+            hub.cancelEvent(ev.evId);
           }
-          queueStateChange(["rewards"]);
-          flushOutbox();
+          hub.queueStateChange(["rewards"]);
+          hub.flushOutbox();
         } else {
-          L.demoBank = Math.max(0, (L.demoBank || 0) - totalMinutes);
-          L.demoDone = Math.max(0, (L.demoDone || 0) - todayDoneDelta);
-          persistLocal();
+          hub.L.demoBank = Math.max(0, (hub.L.demoBank || 0) - totalMinutes);
+          hub.L.demoDone = Math.max(0, (hub.L.demoDone || 0) - todayDoneDelta);
+          hub.persistLocal();
         }
         render();
       },
@@ -1260,13 +784,13 @@ export function mountNow({
     a.noted = true;
     if (connected()) {
       const evId = uuid();
-      queueOutbox({
+      hub.queueOutbox({
         type: "event",
         id: evId,
         day: todayKst(nowFn()),
         payload: buildReasonEvent({ id: evId, taskId: x.id, title: x.t, reason: text }),
       });
-      flushOutbox();
+      hub.flushOutbox();
     }
   }
 
@@ -1294,7 +818,7 @@ export function mountNow({
   }
 
   function renderAfter() {
-    const a = L.timer.aft;
+    const a = hub.L.timer.aft;
     if (!a && lounge) {
       $o("aft").hidden = false;
       return;
@@ -1310,14 +834,14 @@ export function mountNow({
     const x = liveTasks(tState.items).find((item) => item.id === a.id);
     if (!x) {
       stopCatVideo();
-      L.timer.aft = null;
+      hub.L.timer.aft = null;
       return;
     }
     const view = pickCurrent({
       items: tState.items,
       chk: tState.chk,
       runId: x.id,
-      stepsMap: L.timer.steps,
+      stepsMap: hub.L.timer.steps,
       nowHHMM: nowKstHHMM(nowFn()),
       today: todayKst(nowFn()),
     });
@@ -1327,7 +851,7 @@ export function mountNow({
     const rg = (cls = "") =>
       `<div class="rg ${cls}" role="timer"><div id="aarc">${ringSvg(cls ? SMALL_RING : { dots: 44, dot: 12 })}</div><b id="al">0:00</b></div>`;
     const goButtons = `<div class="en"><button class="ab wn" type="button" data-af="go">레츠고! ${a.min}분 시작</button><button class="ab wh" type="button" data-af="kit">5분 응급키트</button></div>`;
-    const left = getPostponeLeft();
+    const left = hub.getPostponeLeft();
 
     // Never recreate the cat iframe on unrelated re-renders.
     if (a.step === "cat" && afterKey === `${a.id}:cat` && $o("vd")) {
@@ -1337,7 +861,7 @@ export function mountNow({
 
     // Rebuilding would drop the keyboard focus, so only do it when something changed.
     const typing = ovRoot.activeElement?.matches?.("#ay, #am");
-    const sig = JSON.stringify([a.id, a.step, a.why, a.min, a.stop, a.early, a.did, a.doing, a.vid, L.plan.r, nm, left, serverAvailable]);
+    const sig = JSON.stringify([a.id, a.step, a.why, a.min, a.stop, a.early, a.did, a.doing, a.vid, hub.L.plan.r, nm, left, hub.serverAvailable]);
     if (afterKey === `${a.id}:${a.step}` && (typing || afterSig === sig)) return;
     afterSig = sig;
     $o("aft").dataset.s = a.step;
@@ -1357,13 +881,13 @@ export function mountNow({
         `<input class="wi" id="ay" maxlength="80" autocomplete="off" placeholder="직접 적기" aria-label="이유 직접 적기" value="${esc(a.txt || "")}">` +
         `<h4>이제 어떻게 할까요?</h4>` +
         `<button class="ab pr" type="button" data-af="how">계속하기</button>` +
-        `<button class="ab sb" type="button" data-af="late" ${left ? "" : "disabled"}>미루기<span>${left ? `내일로 옮겨요. 오늘 ${left}번 남음` : connected() && !serverAvailable ? "횟수를 확인할 수 없어요" : "오늘은 3번 다 썼어요"}</span></button>` +
+        `<button class="ab sb" type="button" data-af="late" ${left ? "" : "disabled"}>미루기<span>${left ? `내일로 옮겨요. 오늘 ${left}번 남음` : connected() && !hub.serverAvailable ? "횟수를 확인할 수 없어요" : "오늘은 3번 다 썼어요"}</span></button>` +
         (a.stop ? `<button class="ab qt" type="button" data-af="quit">그만하기</button>` : "");
     } else if (a.step === "how") {
       $o("ab").innerHTML =
         hd("계속하기", "이전으로", "why") +
         `<h3 tabindex="-1" style="margin-top:24px">어떻게 이어서 할까요?</h3>` +
-        `<button class="rf" type="button" data-af="rest"><span><b>리프레시가 필요해</b>${L.plan.r || 10}분 동안 기분 바꾸고 와요</span></button>` +
+        `<button class="rf" type="button" data-af="rest"><span><b>리프레시가 필요해</b>${hub.L.plan.r || 10}분 동안 기분 바꾸고 와요</span></button>` +
         `<h4 style="margin-bottom:0">바로 이어서 하기</h4><p style="margin:2px 0 0;color:var(--mute)">몇 분 더 할까요?</p>` +
         `<div class="mn">${[10, 20, 30, 50].map((m) => `<button type="button" data-mn="${m}" aria-pressed="${a.min === m}">${m}분</button>`).join("")}</div>` +
         `<input class="wi" id="am" type="number" inputmode="numeric" min="1" max="180" placeholder="직접 정하기" aria-label="몇 분 할지 직접 정하기" value="${[10, 20, 30, 50].includes(a.min) ? "" : a.min}">` +
@@ -1428,13 +952,13 @@ export function mountNow({
   }
 
   function togglePause() {
-    const R = L.timer.run;
+    const R = hub.L.timer.run;
     if (!R) return;
     buzz();
     readyAudio();
     $o("back").hidden = true;
-    L.timer.run = (R.hz ? resumeRun : pauseRun)(R, nowFn());
-    queueStateChange(["timer"]);
+    hub.L.timer.run = (R.hz ? resumeRun : pauseRun)(R, nowFn());
+    hub.queueStateChange(["timer"]);
     tick();
   }
 
@@ -1477,23 +1001,23 @@ export function mountNow({
       const { date, time } = moment(now);
       if (clock.textContent !== `${date} ${time}`) clock.textContent = `${date} ${time}`;
     }
-    const R = L.timer.run;
+    const R = hub.L.timer.run;
     if (R) {
       const ms = timerRemainingMs(R, now);
       if (R.end && !R.five && timerFinished(R, now)) {
         const id = R.id;
-        const peek = L.timer.peek;
+        const peek = hub.L.timer.peek;
         holdRun();
-        L.timer.peek = false;
-        L.timer.rem = null;
-        L.timer.aft = { id, peek, step: "ask", min: 30, did: Math.round((R.dur || 0) / 60_000) };
+        hub.L.timer.peek = false;
+        hub.L.timer.rem = null;
+        hub.L.timer.aft = { id, peek, step: "ask", min: 30, did: Math.round((R.dur || 0) / 60_000) };
         ringBell();
         if ($o("tim").open) $o("tim").close();
-        queueStateChange(["timer"]);
+        hub.queueStateChange(["timer"]);
         render();
         return;
       }
-      const m = Math.floor(((L.timer.ms[R.id] || 0) + runElapsedMs(R, now)) / 60_000);
+      const m = Math.floor(((hub.L.timer.ms[R.id] || 0) + runElapsedMs(R, now)) / 60_000);
       const tLabel = m ? `${m}분째` : "방금 시작";
       const over = Boolean(R.five && R.end && ms === 0);
       const clocked = timed(R);
@@ -1513,7 +1037,7 @@ export function mountNow({
       $o("pln").hidden = Boolean(R.five);
       $o("kit").hidden = !R.five || over;
       $o("foc").classList.toggle("five", Boolean(R.five));
-      $o("plw").textContent = R.min ? `${R.min}분 하는 중` : L.plan.w ? planLabel(L.plan) : "시간 없이 하는 중";
+      $o("plw").textContent = R.min ? `${R.min}분 하는 중` : hub.L.plan.w ? planLabel(hub.L.plan) : "시간 없이 하는 중";
       $o("more").hidden = !over;
       $o("fin2").hidden = !over;
       $o("fd").hidden = over;
@@ -1522,7 +1046,7 @@ export function mountNow({
       const paused = R.hz ? Math.floor((now - R.hz) / 60_000) : 0;
       $o("ft").textContent = !R.hz ? `하는 중, ${tLabel}` : paused > 0 ? `멈춘 지 ${hm(paused)}` : "잠깐 멈췄어요";
       focusText(R, now);
-      if (L.timer.peek && !L.timer.won) {
+      if (hub.L.timer.peek && !hub.L.timer.won) {
         $c("nh").textContent = R.hz ? "멈춤" : "하는 중";
         $c("why").textContent = !clocked ? tLabel : over ? "5분 해냈어요" : `${mmss(ms)} 남음`;
         finText(R.hz ? "이어서 하기" : "하던 일로 돌아가기");
@@ -1531,13 +1055,13 @@ export function mountNow({
       }
     }
 
-    const a = L.timer.aft;
+    const a = hub.L.timer.aft;
     if (a) {
       const ms = a.end ? Math.max(0, a.end - now) : 0;
       if (a.end && !ms && !a.rung) {
         a.rung = true;
         ringBell();
-        queueStateChange(["timer"]);
+        hub.queueStateChange(["timer"]);
       }
       if (!a.peek) {
         const ring = $o("aarc")?.firstChild;
@@ -1558,7 +1082,7 @@ export function mountNow({
         if (a.step === "cat" && at) {
           at.textContent = ms ? `${mmss(ms)} 남음` : "쉬는 시간 끝";
         }
-      } else if (!L.timer.won) {
+      } else if (!hub.L.timer.won) {
         $c("nh").textContent = a.end ? "쉬는 중" : a.early ? "멈춤" : "시간 끝";
         $c("why").textContent = !a.end
           ? "다 했는지 알려 주세요"
@@ -1571,7 +1095,7 @@ export function mountNow({
       }
     }
 
-    const p = L.timer.play;
+    const p = hub.L.timer.play;
     if (p?.end) {
       const ms = Math.max(0, p.end - now);
       $c("pt").textContent = mmss(ms);
@@ -1588,7 +1112,7 @@ export function mountNow({
 
   const replan = mountReplan({
     tasks, api, storage, now: nowFn, say, render, startFiveMin, card: $c, overlay: $o,
-    reset() { pass = []; L.timer.last = null; persistLocal(); overdue.picks.clear(); },
+    reset() { hub.pass = []; hub.L.timer.last = null; hub.persistLocal(); overdue.picks.clear(); },
     picks: () => overdue.picks,
   });
   const overdue = mountOverdue({
@@ -1610,7 +1134,7 @@ export function mountNow({
     onEnergy, onNavigateCalendar, onNavigateMemo, onOpenEvent, eventNote, demoEvents,
     view: () => currentView,
     start(id) {
-      pass = pass.filter((p) => p !== id);
+      hub.pass = hub.pass.filter((p) => p !== id);
       front = null;
       beginRun(id);
     },
@@ -1621,7 +1145,7 @@ export function mountNow({
         const r = await tasks.setDueDate(id, today);
         if (!r.ok) return say("오늘로 옮기지 못했어요");
       }
-      pass = pass.filter((p) => p !== id);
+      hub.pass = hub.pass.filter((p) => p !== id);
       front = id;
       render();
       scrollTo(0, 0);
@@ -1633,7 +1157,7 @@ export function mountNow({
     mode: () => daily.mode(),
     aiReady: () => connected() && suggestAi(),
     bringForward(id) {
-      pass = pass.filter((p) => p !== id);
+      hub.pass = hub.pass.filter((p) => p !== id);
       front = id;
       scrollTo(0, 0);
     },
@@ -1666,16 +1190,16 @@ export function mountNow({
       if (called !== action) return;
     }
     // Wait for the newest timer: starting on an old one would be undone as a conflict.
-    for (let i = 0, seq; i < 3 && readSeq !== seq; i++) {
-      seq = readSeq + 1;
-      await refreshFromServer();
+    for (let i = 0, seq; i < 3 && hub.readSeq !== seq; i++) {
+      seq = hub.readSeq + 1;
+      await hub.refreshFromServer();
     }
     if (action.id && !find()) await tasks.load();
     if (called !== action) return;
     called = null;
     if (!loaded()) return say("할 일을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요");
     // A timer that is already on comes before any other button of the widget.
-    const running = widget && act !== "rest" && L.timer.run;
+    const running = widget && act !== "rest" && hub.L.timer.run;
     if (act === "run" && !running) return;
     if (widget && action.id && !running) {
       const { items, chk } = tasks.getState();
@@ -1694,25 +1218,25 @@ export function mountNow({
     stopCatVideo();
     if (act === "rest") return daily.ask("rest");
     if (running) {
-      if (L.timer.peek) {
-        L.timer.peek = false;
-        queueStateChange(["timer"]);
+      if (hub.L.timer.peek) {
+        hub.L.timer.peek = false;
+        hub.queueStateChange(["timer"]);
       }
       return render();
     }
-    pass = pass.filter((id) => id !== action.id);
-    const same = L.timer.run?.id === action.id;
-    L.timer.aft = L.timer.play = L.timer.won = null;
-    L.timer.peek = false;
+    hub.pass = hub.pass.filter((id) => id !== action.id);
+    const same = hub.L.timer.run?.id === action.id;
+    hub.L.timer.aft = hub.L.timer.play = hub.L.timer.won = null;
+    hub.L.timer.peek = false;
     if (same) {
-      L.timer.run = resumeRun(L.timer.run, nowFn());
+      hub.L.timer.run = resumeRun(hub.L.timer.run, nowFn());
     } else {
       endFive("incomplete");
       holdRun();
       if (act === "go" && !widget) return beginRun(action.id);
       front = action.id;
     }
-    queueStateChange(["timer"]);
+    hub.queueStateChange(["timer"]);
     render();
     scrollTo(0, 0);
     lounge = null;
@@ -1733,22 +1257,22 @@ export function mountNow({
     scrollTo(0, 0);
   }
   tasks.onReview(() => {
-    restart();
+    hub.restart();
     overdue.open("list");
   });
 
   function render() {
     // The day start is stored per account, so read it before anything asks for today.
-    syncStorageKey();
+    hub.syncStorageKey();
     const now = nowFn();
     const today = todayKst(now);
     const nowHHMM = nowKstHHMM(now);
     const tState = tasks.getState();
 
     const unavailableTasks = tState.liveMode && (!tState.initialLoaded || tState.blocked);
-    const inUse = !!(L.timer.run || L.timer.won || L.timer.aft || L.timer.play || $o("cnt").open);
-    setFinishedSteps(L.timer.steps);
-    const back = lastSeen !== null && !unavailableTasks && !inUse;
+    const inUse = !!(hub.L.timer.run || hub.L.timer.won || hub.L.timer.aft || hub.L.timer.play || $o("cnt").open);
+    setFinishedSteps(hub.L.timer.steps);
+    const back = hub.lastSeen !== null && !unavailableTasks && !inUse;
     const rp = replan.sync(tState, today, inUse || back);
     // Days away come first, then today's tasks whose time has passed.
     // A task called up by its notice stays in front until the app is left.
@@ -1757,25 +1281,25 @@ export function mountNow({
     const greet = !front && mode === "normal" && (back || rp.greet);
     if (mode !== "normal") $c("rps").hidden = true;
     $c("now").classList.toggle("bk", greet);
-    $c("now").classList.toggle("pl", Boolean(L.timer.play));
+    $c("now").classList.toggle("pl", Boolean(hub.L.timer.play));
     $c("nd").textContent = greet ? "" : formatHeaderDate(today);
     $c("wti").src = `/assets/icons/${/^(cloud|rain|snow)$/.test(weather) ? `weather-${weather}` : isNight(now) ? "moon" : "sun"}.svg`;
     const view = pickCurrent({
       items: tState.items,
       chk: tState.chk,
-      pass,
-      last: L.timer.last,
-      runId: L.timer.run?.id || front,
-      stepsMap: L.timer.steps,
+      pass: hub.pass,
+      last: hub.L.timer.last,
+      runId: hub.L.timer.run?.id || front,
+      stepsMap: hub.L.timer.steps,
       nowHHMM,
       today,
     });
-    pass = view.pass;
+    hub.pass = view.pass;
     currentView = view;
     if (!view.task) front = null;
 
     const todayLeft = todayTopTasks(tState.items, today).length;
-    const todayDone = getDoneToday();
+    const todayDone = hub.getDoneToday();
     const reviewing = overdue.sync(inUse || rp.open);
     ovRoot.host.toggleAttribute("data-overdue", reviewing);
     const x = view.task;
@@ -1795,7 +1319,7 @@ export function mountNow({
     // Nothing left today: say whether something was done, and offer what is written down.
     const idle =
       !unavailableTasks && !greet && !inUse && !front && !x && !todayLeft && mode !== "rest" && !instead?.big && !rp.finished && !rp.open;
-    const counted = !connected() || (serverAvailable && countedDay === today);
+    const counted = !connected() || (hub.serverAvailable && hub.countedDay === today);
     if (idle && counted) {
       const text = mode === "low" ? todayDone && "이만하면 충분해요" : todayDone ? "이제 마음 편히 쉬어도 돼요" : "화분은 그대로 있어요";
       if (text) instead = { ...instead, plant: { ...instead?.plant, text } };
@@ -1804,7 +1328,7 @@ export function mountNow({
     renderPlant(todayDone, todayLeft, instead?.plant);
     $c("other").textContent = "다른 일";
     $c("hate").textContent = "하기 싫어";
-    const didMin = x && L.timer.ms[x.id] ? Math.floor(L.timer.ms[x.id] / 60_000) : -1;
+    const didMin = x && hub.L.timer.ms[x.id] ? Math.floor(hub.L.timer.ms[x.id] / 60_000) : -1;
 
     if (unavailableTasks) {
       $c("nh").textContent = "오늘";
@@ -1852,14 +1376,14 @@ export function mountNow({
           : view.totalSteps && !view.remainingSteps
             ? "단계를 모두 끝냈어요. 완료를 누르면 마무리돼요."
             : stripHttpUrls(x.m || "");
-      const wishText = x ? pickWish(L.wishes, x.t) : "";
+      const wishText = x ? pickWish(hub.L.wishes, x.t) : "";
       $c("g1").innerHTML = x
         ? `<button type="button" id="wg"${wishText ? "" : ' class="lk"'}>${esc(wishText) || "잊지 말아야 할 본질 적기"}</button>`
         : "";
       if (x && $c("g1").innerHTML) $c("sub").textContent = "";
       finText(!x ? "할 일 추가" : didMin >= 0 ? "이어서 하기" : "실행하기", Boolean(x));
       $c("other").hidden = view.queue.length < 2;
-      $c("hate").hidden = !x || Boolean(L.timer.run);
+      $c("hate").hidden = !x || Boolean(hub.L.timer.run);
     }
 
     if (instead) {
@@ -1882,8 +1406,8 @@ export function mountNow({
       if (mode === "rest") $c("hate").hidden = true;
     }
 
-    const bank = getBank();
-    const showBank = bank > 0 && (!connected() || serverAvailable);
+    const bank = hub.getBank();
+    const showBank = bank > 0 && (!connected() || hub.serverAvailable);
     $c("bank").hidden = !showBank;
     $c("bank").textContent = `모은 시간 ${hm(bank)}`;
 
@@ -1891,7 +1415,7 @@ export function mountNow({
     if (greet) {
       const count = (g) => tState.items.filter((i) => !i.arc && group(i, today) === g).length;
       const hello = back ? "오랜만이에요!" : "아직 오늘이에요!";
-      const last = back ? moment(lastSeen) : null;
+      const last = back ? moment(hub.lastSeen) : null;
       if (!todayDone && todayLeft) $c("pls").textContent = "하나 해내면 자라기 시작해요";
       else if (!back) $c("pls").textContent = `오늘 ${todayDone}개 해냈어요`;
       $c("nh").textContent = "지금";
@@ -1915,7 +1439,7 @@ export function mountNow({
       $c("ti3").parentNode.hidden = !count(3);
     }
 
-    const p = L.timer.play;
+    const p = hub.L.timer.play;
     $c("pr").hidden = !p;
     if (p) {
       $c("nh").textContent = "노는 시간";
@@ -1940,11 +1464,11 @@ export function mountNow({
     currentKey = key;
 
     // Focus overlay
-    const showFoc = Boolean(L.timer.run && x?.id === L.timer.run.id && !L.timer.peek);
+    const showFoc = Boolean(hub.L.timer.run && x?.id === hub.L.timer.run.id && !hub.L.timer.peek);
     if (!showFoc) editing = null;
     $o("foc").hidden = !showFoc;
     if (showFoc) {
-      focusText(L.timer.run, nowFn());
+      focusText(hub.L.timer.run, nowFn());
       drawRunCards(x, step);
       $o("fm").textContent = stripHttpUrls(x.m || "");
       $o("fl").innerHTML = safeHttpUrls(x.m || "")
@@ -1956,14 +1480,14 @@ export function mountNow({
     }
 
     // Won overlay
-    const w = L.timer.won;
+    const w = hub.L.timer.won;
     $o("won").hidden = !w;
     if (w) {
       $o("wa").textContent = w.done;
       $o("wb").textContent = `${w.t} ${hm(w.m)} 확보!`;
       const art = picture(w.t, 64);
       if ($o("wsa").innerHTML !== art) $o("wsa").innerHTML = art;
-      const b = getBank();
+      const b = hub.getBank();
       $o("wc").textContent = [w.why, b > w.m ? `모은 시간은 모두 ${hm(b)}` : ""]
         .filter(Boolean)
         .join("\n");
@@ -1971,14 +1495,14 @@ export function mountNow({
 
     renderAfter();
     const anyOverlay =
-      showFoc || Boolean(w) || Boolean(L.timer.aft && !L.timer.aft.peek) || Boolean(lounge);
+      showFoc || Boolean(w) || Boolean(hub.L.timer.aft && !hub.L.timer.aft.peek) || Boolean(lounge);
     const ready = connected() && tState.liveMode && !unavailableTasks;
     const setting = alarm.sync(
-      ready && alarm.on ? phoneView(tState, L.timer, plantCanvas.toDataURL(), today, {
+      ready && alarm.on ? phoneView(tState, hub.L.timer, plantCanvas.toDataURL(), today, {
         ...daily.known(),
-        pass,
-        done: serverAvailable && countedDay === today ? todayDone : null,
-        seen: lastSeen !== null ? todayKst(lastSeen) : visitDay || null,
+        pass: hub.pass,
+        done: hub.serverAvailable && hub.countedDay === today ? todayDone : null,
+        seen: hub.lastSeen !== null ? todayKst(hub.lastSeen) : hub.visitDay || null,
       }) : null,
       ready && !inUse && !greet,
     );
@@ -1991,13 +1515,13 @@ export function mountNow({
   let editing = null; // { kind: "rw" | "ws", id, from, t, m, art }
   let cardsKey = "";
   // Pictures stay on this device, under the text they belong to.
-  const pictures = readLocal("sonseo.art.v1", {});
+  const pictures = hub.readLocal("sonseo.art.v1", {});
   const picture = (text, size) => artOf(text, pictures[text], size);
 
   function drawRunCards(x, step) {
     if (editing && editing.id !== x.id) editing = null;
-    const rw = L.rewards[x.id] || DEFAULT_REWARD;
-    const wish = pickWish(L.wishes, x.t);
+    const rw = hub.L.rewards[x.id] || DEFAULT_REWARD;
+    const wish = pickWish(hub.L.wishes, x.t);
     const key = JSON.stringify([x.id, Boolean(step), rw.t, rw.m, wish, editing, pictures[rw.t], pictures[wish]]);
     // Rebuilding while typing would break Korean composition.
     if (editing?.typing || key === cardsKey) return;
@@ -2053,8 +1577,8 @@ export function mountNow({
       return render();
     }
     if (d.edit) {
-      const rw = L.rewards[x.id] || DEFAULT_REWARD;
-      const t = d.edit === "rw" ? rw.t : pickWish(L.wishes, x.t);
+      const rw = hub.L.rewards[x.id] || DEFAULT_REWARD;
+      const t = d.edit === "rw" ? rw.t : pickWish(hub.L.wishes, x.t);
       editing = { kind: d.edit, id: x.id, from: t, t, m: rw.m, art: pictures[t] || "" };
       redrawCards();
       $o("eft").focus();
@@ -2090,15 +1614,15 @@ export function mountNow({
     editing = null;
     if (c.art) pictures[t] = c.art;
     else delete pictures[t];
-    writeLocal("sonseo.art.v1", pictures);
+    hub.writeLocal("sonseo.art.v1", pictures);
     if (c.kind === "rw") {
-      L.rewards[c.id] = { t, m: c.m };
-      L.wants = learnWant(L.wants, t);
-      queueStateChange(["rewards", "wants"]);
+      hub.L.rewards[c.id] = { t, m: c.m };
+      hub.L.wants = learnWant(hub.L.wants, t);
+      hub.queueStateChange(["rewards", "wants"]);
     } else if (t !== c.from) {
-      wishBase = L.wishes.map((w) => w.t);
-      L.wishes = cleanWishes(L.wishes.map((w) => (w.t === c.from ? { ...w, t } : w)));
-      queueStateChange(["wishes"]);
+      hub.wishBase = hub.L.wishes.map((w) => w.t);
+      hub.L.wishes = cleanWishes(hub.L.wishes.map((w) => (w.t === c.from ? { ...w, t } : w)));
+      hub.queueStateChange(["wishes"]);
     }
     render();
     $o("g2").querySelector(`[data-edit="${c.kind}"]`)?.focus();
@@ -2114,34 +1638,34 @@ export function mountNow({
       return;
     }
     if ($c("now").classList.contains("bk")) {
-      if (lastSeen === null) return void replan.open();
-      restart();
+      if (hub.lastSeen === null) return void replan.open();
+      hub.restart();
       if (overdue.count()) return overdue.open();
       render();
       scrollTo(0, 0);
       return;
     }
-    if (L.timer.aft) {
-      L.timer.aft.peek = false;
-      queueStateChange(["timer"]);
+    if (hub.L.timer.aft) {
+      hub.L.timer.aft.peek = false;
+      hub.queueStateChange(["timer"]);
       render();
       return;
     }
-    if (L.timer.play) {
-      L.timer.play = null;
-      queueStateChange(["timer"]);
+    if (hub.L.timer.play) {
+      hub.L.timer.play = null;
+      hub.queueStateChange(["timer"]);
       render();
       return;
     }
-    if (L.timer.run && L.timer.peek) {
-      L.timer.peek = false;
-      L.timer.run = resumeRun(L.timer.run, nowFn());
-      queueStateChange(["timer"]);
+    if (hub.L.timer.run && hub.L.timer.peek) {
+      hub.L.timer.peek = false;
+      hub.L.timer.run = resumeRun(hub.L.timer.run, nowFn());
+      hub.queueStateChange(["timer"]);
       render();
       $o("fb").focus({ preventScroll: true });
       return;
     }
-    L.timer.peek = false;
+    hub.L.timer.peek = false;
     const own = instead?.fin?.[1];
     if (own === "cat") return openLounge();
     if (own === "five") return startFiveMin(currentView.task.id);
@@ -2157,8 +1681,8 @@ export function mountNow({
   $c("other").onclick = () => {
     if (instead?.other) return instead.other[1]();
     if (!currentView?.task) return;
-    pass.push(currentView.task.id);
-    L.timer.last = front = null;
+    hub.pass.push(currentView.task.id);
+    hub.L.timer.last = front = null;
     render();
   };
 
@@ -2174,16 +1698,16 @@ export function mountNow({
   };
 
   $o("h1").onclick = () => {
-    L.timer.peek = true;
-    queueStateChange(["timer"]);
+    hub.L.timer.peek = true;
+    hub.queueStateChange(["timer"]);
     render();
     scrollTo(0, 0);
     $c("fin").focus({ preventScroll: true });
   };
 
   $o("h2").onclick = () => {
-    L.timer.won = null;
-    queueStateChange(["timer"]);
+    hub.L.timer.won = null;
+    hub.queueStateChange(["timer"]);
     onNavigateToday();
     render();
     scrollTo(0, 0);
@@ -2191,18 +1715,18 @@ export function mountNow({
   };
 
   $o("wk").onclick = () => {
-    L.timer.won = null;
-    queueStateChange(["timer"]);
+    hub.L.timer.won = null;
+    hub.queueStateChange(["timer"]);
     render();
     say("모은 시간에 넣었어요");
   };
 
   $o("wy").onclick = () => {
-    const w = L.timer.won;
+    const w = hub.L.timer.won;
     if (!w) return;
-    L.timer.won = null;
+    hub.L.timer.won = null;
     openPlay(w.t, w.m);
-    if (wonJob?.evId === w.evId && wonJob.pending) wonJob.spend = { t: w.t, m: w.m };
+    if (hub.wonJob?.evId === w.evId && hub.wonJob.pending) hub.wonJob.spend = { t: w.t, m: w.m };
     else recordSpend(w.t, w.m);
     render();
   };
@@ -2211,13 +1735,13 @@ export function mountNow({
 
   let ignoreDoneUntil = 0;
   $o("fd").onclick = () => {
-    if (!currentView?.task || !L.timer.run || performance.now() < ignoreDoneUntil) return;
-    if (showingFirst(L.timer.run, nowFn())) {
+    if (!currentView?.task || !hub.L.timer.run || performance.now() < ignoreDoneUntil) return;
+    if (showingFirst(hub.L.timer.run, nowFn())) {
       ignoreDoneUntil = performance.now() + 600;
-      delete L.timer.run.fa;
-      L.timer.run.st = true;
+      delete hub.L.timer.run.fa;
+      hub.L.timer.run.st = true;
       buzz();
-      queueStateChange(["timer"]);
+      hub.queueStateChange(["timer"]);
       render();
       $o("fb").focus({ preventScroll: true });
       return;
@@ -2226,11 +1750,11 @@ export function mountNow({
       finishCurrent(true, currentView.task, currentView.step);
       return;
     }
-    const R = L.timer.run;
+    const R = hub.L.timer.run;
     const left = timed(R) ? Math.max(1000, timerRemainingMs(R, nowFn())) : 0;
     holdRun();
-    L.timer.rem = null;
-    L.timer.aft = {
+    hub.L.timer.rem = null;
+    hub.L.timer.aft = {
       id: R.id,
       step: "ask",
       early: true,
@@ -2238,7 +1762,7 @@ export function mountNow({
       did: 0,
       run: { left, dur: R.dur, five: R.five, fa: R.fa, st: R.st, min: R.min, hz: Boolean(R.hz) },
     };
-    queueStateChange(["timer"]);
+    hub.queueStateChange(["timer"]);
     render();
   };
 
@@ -2250,31 +1774,31 @@ export function mountNow({
   };
 
   $o("more").onclick = () => {
-    if (!L.timer.run) return;
+    if (!hub.L.timer.run) return;
     readyAudio();
-    delete L.timer.run.fa;
-    L.timer.run.end = nowFn() + 300_000;
-    L.timer.run.dur = 300_000;
-    L.timer.run.rung = false;
-    queueStateChange(["timer"]);
+    delete hub.L.timer.run.fa;
+    hub.L.timer.run.end = nowFn() + 300_000;
+    hub.L.timer.run.dur = 300_000;
+    hub.L.timer.run.rung = false;
+    hub.queueStateChange(["timer"]);
     tick();
     $o("fs").focus({ preventScroll: true });
   };
 
   $o("fs").onclick = () => {
-    if (!L.timer.run) return;
-    const R = L.timer.run;
+    if (!hub.L.timer.run) return;
+    const R = hub.L.timer.run;
     const left = timerRemainingMs(R, nowFn());
     holdRun();
-    L.timer.rem = null;
-    L.timer.aft = {
+    hub.L.timer.rem = null;
+    hub.L.timer.aft = {
       id: R.id,
       step: "why",
       stop: true,
       min: 30,
       run: { left, dur: R.dur, five: R.five, fa: R.fa, st: R.st, min: R.min, hz: Boolean(R.hz) },
     };
-    queueStateChange(["timer"]);
+    hub.queueStateChange(["timer"]);
     render();
   };
 
@@ -2316,29 +1840,29 @@ export function mountNow({
 
   // Plan picker dialog
   $o("plb").onclick = () => {
-    const k = PLANS.findIndex((p) => p[0] === L.plan.w && p[1] === L.plan.r);
+    const k = PLANS.findIndex((p) => p[0] === hub.L.plan.w && p[1] === hub.L.plan.r);
     $o("tl").innerHTML =
       PLANS.map(
         ([w, r, note], i) =>
           `<button type="button" class="pk" role="radio" data-pl="${i}" aria-checked="${i === k}"><i></i><span><b>${planLabel({ w, r })}</b>${note ? `<span>${note}</span>` : ""}</span></button>`,
       ).join("") +
-      `<button type="button" class="pk" role="radio" data-pl="own" aria-checked="${k < 0}"><i></i><span><b>직접 정하기</b>${k < 0 ? `<span>${planLabel(L.plan)}</span>` : ""}</span></button>`;
+      `<button type="button" class="pk" role="radio" data-pl="own" aria-checked="${k < 0}"><i></i><span><b>직접 정하기</b>${k < 0 ? `<span>${planLabel(hub.L.plan)}</span>` : ""}</span></button>`;
     $o("own").hidden = true;
     $o("tim").showModal();
   };
   $o("timx").onclick = () => $o("tim").close();
   const applyPlan = (w, r) => {
-    L.plan = { w, r };
-    L.timer.rem = null;
+    hub.L.plan = { w, r };
+    hub.L.timer.rem = null;
     const now = nowFn();
-    if (L.timer.run) {
-      const R = L.timer.run;
+    if (hub.L.timer.run) {
+      const R = hub.L.timer.run;
       const next = { id: R.id, at: now, ...(w ? { end: now + w * 60_000, dur: w * 60_000 } : {}) };
-      L.timer.ms[R.id] = (L.timer.ms[R.id] || 0) + runElapsedMs(R, now);
-      L.timer.run = R.hz ? pauseRun(next, now) : next;
+      hub.L.timer.ms[R.id] = (hub.L.timer.ms[R.id] || 0) + runElapsedMs(R, now);
+      hub.L.timer.run = R.hz ? pauseRun(next, now) : next;
     }
     $o("tim").close();
-    queueStateChange(["plan", "timer"]);
+    hub.queueStateChange(["plan", "timer"]);
     render();
   };
   $o("tl").onclick = (e) => {
@@ -2350,8 +1874,8 @@ export function mountNow({
     }
     $o("tl").querySelectorAll(".pk").forEach((q) => q.setAttribute("aria-checked", String(q === b)));
     $o("own").hidden = false;
-    $o("ow").value = String(L.plan.w || 25);
-    $o("or").value = String(L.plan.r || 5);
+    $o("ow").value = String(hub.L.plan.w || 25);
+    $o("or").value = String(hub.L.plan.r || 5);
     $o("ow").focus();
   };
   $o("own").onsubmit = (e) => {
@@ -2364,7 +1888,7 @@ export function mountNow({
 
   // After timer clicks
   $o("ab").oninput = (e) => {
-    const a = L.timer.aft;
+    const a = hub.L.timer.aft;
     if (!a) return;
     if (e.target.id === "ay") a.txt = e.target.value;
     if (e.target.id === "am") {
@@ -2381,10 +1905,10 @@ export function mountNow({
 
   $o("ab").onclick = (e) => {
     const b = e.target.closest("button");
-    if (b && lounge && !L.timer.aft) return b.dataset.af === "next" ? openLounge() : closeLounge();
-    if (!b || !L.timer.aft) return;
+    if (b && lounge && !hub.L.timer.aft) return b.dataset.af === "next" ? openLounge() : closeLounge();
+    if (!b || !hub.L.timer.aft) return;
     ovRoot.activeElement?.blur?.();
-    const a = L.timer.aft;
+    const a = hub.L.timer.aft;
     const d = b.dataset;
     if (d.why !== undefined) {
       a.why = a.why === Number(d.why) ? null : Number(d.why);
@@ -2400,7 +1924,7 @@ export function mountNow({
     }
     if (d.do !== undefined) {
       a.doing = a.doing === Number(d.do) ? null : Number(d.do);
-      queueStateChange(["timer"]);
+      hub.queueStateChange(["timer"]);
       renderAfter();
       tick();
       $o("ab").querySelector(`[data-do="${d.do}"]`)?.focus();
@@ -2411,10 +1935,10 @@ export function mountNow({
       const now = nowFn();
       const addMs = addMin * 60_000;
       const left = (R.left || 0) + addMs;
-      L.timer.aft = null;
-      L.timer.rem = null;
+      hub.L.timer.aft = null;
+      hub.L.timer.rem = null;
       beginRun(a.id);
-      L.timer.run = {
+      hub.L.timer.run = {
         id: a.id,
         at: now,
         ...(R.five && !addMin ? { five: true, fa: R.fa, st: R.st } : {}),
@@ -2425,16 +1949,16 @@ export function mountNow({
             ? { end: now, dur: R.dur, rung: true }
             : {}),
       };
-      if (addMin && !R.dur) L.timer.run.min = addMin;
-      if (R.hz && !addMin) L.timer.run = pauseRun(L.timer.run, now);
-      queueStateChange(["timer"]);
+      if (addMin && !R.dur) hub.L.timer.run.min = addMin;
+      if (R.hz && !addMin) hub.L.timer.run = pauseRun(hub.L.timer.run, now);
+      hub.queueStateChange(["timer"]);
       render();
     };
     if (d.ad !== undefined) {
       readyAudio();
       if (a.early) return resume(Number(d.ad));
-      L.timer.aft = null;
-      L.timer.rem = null;
+      hub.L.timer.aft = null;
+      hub.L.timer.rem = null;
       return beginRun(a.id, Number(d.ad));
     }
     if (d.af === "back") return resume();
@@ -2442,10 +1966,10 @@ export function mountNow({
       noteReason(a);
       if (a.run?.five) endFive("incomplete", reasonText(a));
       const R = a.run || {};
-      L.timer.aft = null;
-      L.timer.last = a.id;
-      L.timer.rem = !R.five && R.left > 0 ? { id: a.id, ms: R.left, dur: R.dur, min: R.min } : null;
-      queueStateChange(["timer"]);
+      hub.L.timer.aft = null;
+      hub.L.timer.last = a.id;
+      hub.L.timer.rem = !R.five && R.left > 0 ? { id: a.id, ms: R.left, dur: R.dur, min: R.min } : null;
+      hub.queueStateChange(["timer"]);
       render();
       scrollTo(0, 0);
       $c("fin").focus({ preventScroll: true });
@@ -2454,7 +1978,7 @@ export function mountNow({
     if (d.af === "ah") {
       stopCatVideo();
       a.peek = true;
-      queueStateChange(["timer"]);
+      hub.queueStateChange(["timer"]);
       render();
       scrollTo(0, 0);
       $c("fin").focus({ preventScroll: true });
@@ -2464,9 +1988,9 @@ export function mountNow({
       if (a.run?.five) endFive("completed");
       const target = liveTasks(tasks.getState().items).find((item) => item.id === a.id);
       const tState = tasks.getState();
-      const step = pickCurrent({ items: tState.items, chk: tState.chk, runId: a.id, stepsMap: L.timer.steps }).step;
-      L.timer.aft = null;
-      L.timer.peek = false;
+      const step = pickCurrent({ items: tState.items, chk: tState.chk, runId: a.id, stepsMap: hub.L.timer.steps }).step;
+      hub.L.timer.aft = null;
+      hub.L.timer.peek = false;
       finishCurrent(Boolean(step), target, step);
       if (step) beginRun(a.id);
       return;
@@ -2494,11 +2018,11 @@ export function mountNow({
       stopCatVideo();
       a.step = "rest";
       if (!a.end) {
-        a.dur = (L.plan.r || 10) * 60_000;
+        a.dur = (hub.L.plan.r || 10) * 60_000;
         a.end = nowFn() + a.dur;
         a.rung = false;
       }
-      queueStateChange(["timer"]);
+      hub.queueStateChange(["timer"]);
       renderAfter();
       tick();
       return;
@@ -2512,7 +2036,7 @@ export function mountNow({
       videoStatusText = "영상이 끝나면 여기서 멈춰요.";
       videoIframe = null;
       afterKey = "";
-      queueStateChange(["timer"]);
+      hub.queueStateChange(["timer"]);
       renderAfter();
       tick();
       return;
@@ -2522,8 +2046,8 @@ export function mountNow({
       stopCatVideo();
       if (a.step === "cat") renderCatBox(a);
       const restoreRest = () => {
-        if (L.timer.aft) {
-          L.timer.aft.peek = false;
+        if (hub.L.timer.aft) {
+          hub.L.timer.aft.peek = false;
           render();
         }
       };
@@ -2533,8 +2057,8 @@ export function mountNow({
     if (d.af === "go") {
       readyAudio();
       stopCatVideo();
-      L.timer.aft = null;
-      L.timer.rem = null;
+      hub.L.timer.aft = null;
+      hub.L.timer.rem = null;
       beginRun(a.id, a.min);
     }
   };
@@ -2545,15 +2069,15 @@ export function mountNow({
     const kind = wantOf(t);
     $o("wca").innerHTML = WANTS.map(([w, , rows]) => `<button type="button" data-pick="${w}" aria-pressed="${w === kind}">${wantSvg(rows)}${w}</button>`).join("");
     // What was typed before stays one press away.
-    $o("wch").innerHTML = L.wants.filter((w) => !WANTS.some(([name]) => name === w)).map((w) => optBtn("pick", w, w, w === t)).join("");
+    $o("wch").innerHTML = hub.L.wants.filter((w) => !WANTS.some(([name]) => name === w)).map((w) => optBtn("pick", w, w, w === t)).join("");
     $o("wmh").innerHTML = [15, 30, 60].map((m, i) => `<button type="button" data-len="${m}" aria-pressed="${m === wantMin}">${"<i></i>".repeat(i + 1)}${hm(m)}</button>`).join("");
     $o("nog").textContent = t ? `${t} ${hm(wantMin)} 걸고 실행하기` : "실행하기";
     $o("nog").disabled = !t;
   }
   function renderUseForm() {
-    const bank = getBank();
+    const bank = hub.getBank();
     const t = tidy($o("ut").value);
-    $o("uch").innerHTML = L.wants.map((w) => optBtn("pick", w, w, w === t)).join("");
+    $o("uch").innerHTML = hub.L.wants.map((w) => optBtn("pick", w, w, w === t)).join("");
     const choices = [...new Set([15, 30, 60, bank])].filter((m) => m > 0 && m <= bank).sort((a, b) => a - b);
     if (choices.length && !choices.includes(useMin)) useMin = choices[0];
     $o("umh").innerHTML = choices.map((m) => optBtn("len", m, hm(m), m === useMin)).join("");
@@ -2566,14 +2090,14 @@ export function mountNow({
     if (instead?.hate) return instead.hate[1]();
     const x = currentView?.task;
     if (!x) return;
-    const left = getPostponeLeft();
+    const left = hub.getPostponeLeft();
     $o("skip").disabled = !left;
     $o("skn").textContent = left
       ? `내일로 옮겨요. 오늘 ${left}번 남음`
-      : connected() && !serverAvailable
+      : connected() && !hub.serverAvailable
         ? "횟수를 확인할 수 없어요"
         : "오늘은 3번 다 썼어요";
-    const rw = L.rewards[x.id];
+    const rw = hub.L.rewards[x.id];
     $o("wt").value = rw?.t || "";
     wantMin = rw?.m || 30;
     renderNoForm();
@@ -2706,7 +2230,7 @@ export function mountNow({
     $o("fsp").hidden = false;
     $o("noh").textContent = "작은 첫 행동";
     $o("fsq").textContent = of || title;
-    $o("fsa").textContent = $o("fsi").value = firstStep(L.firsts, title, Boolean(of)) || "필요한 것만 꺼내 놓기";
+    $o("fsa").textContent = $o("fsi").value = firstStep(hub.L.firsts, title, Boolean(of)) || "필요한 것만 꺼내 놓기";
     editFirst(false);
   }
 
@@ -2736,8 +2260,8 @@ export function mountNow({
     const action = $o("fse").hidden ? suggestion : cleanFirst($o("fsi").value);
     if (!action) return;
     if (action !== suggestion && title.trim() && title.length <= 100) {
-      L.firsts = putFirst(L.firsts, title, action);
-      queueStateChange(["firsts"]);
+      hub.L.firsts = putFirst(hub.L.firsts, title, action);
+      hub.queueStateChange(["firsts"]);
     }
     $o("no").close();
     startFiveMin(id, null, { k: key, t: action });
@@ -2760,9 +2284,9 @@ export function mountNow({
     if (!x) return;
     const t = tidy($o("wt").value);
     if (t) {
-      L.rewards[x.id] = { t: t.slice(0, 40), m: wantMin };
-      L.wants = learnWant(L.wants, t.slice(0, 40));
-      queueStateChange(["rewards", "wants"]);
+      hub.L.rewards[x.id] = { t: t.slice(0, 40), m: wantMin };
+      hub.L.wants = learnWant(hub.L.wants, t.slice(0, 40));
+      hub.queueStateChange(["rewards", "wants"]);
     }
     $o("no").close();
     beginRun(x.id);
@@ -2770,9 +2294,9 @@ export function mountNow({
 
   // Use bank dialog
   $c("bank").onclick = () => {
-    const bank = getBank();
+    const bank = hub.getBank();
     if (bank <= 0) return;
-    $o("ut").value = L.wants[0] || "";
+    $o("ut").value = hub.L.wants[0] || "";
     useMin = Math.min(30, bank);
     renderUseForm();
     $o("use").showModal();
@@ -2789,11 +2313,11 @@ export function mountNow({
   $o("usf").onsubmit = async (e) => {
     e.preventDefault();
     const t = tidy($o("ut").value);
-    if (!t || useMin > getBank()) return;
-    L.wants = learnWant(L.wants, t.slice(0, 40));
+    if (!t || useMin > hub.getBank()) return;
+    hub.L.wants = learnWant(hub.L.wants, t.slice(0, 40));
     openPlay(t.slice(0, 40), useMin);
     await recordSpend(t.slice(0, 40), useMin);
-    queueStateChange(["wants", "timer"]);
+    hub.queueStateChange(["wants", "timer"]);
     $o("use").close();
     render();
   };
@@ -2813,7 +2337,7 @@ export function mountNow({
       const { mountGarden } = await import("./garden-board.js");
       garden ||= mountGarden($o("gar"), {
         getToday: () => todayKst(nowFn()),
-        getStats: (today) => ({ done: getDoneToday(), left: todayTopTasks(tasks.getState().items, today).length }),
+        getStats: (today) => ({ done: hub.getDoneToday(), left: todayTopTasks(tasks.getState().items, today).length }),
         load: async (today) => {
           if (!connected()) return [];
           const res = await api(`/api/now?from=${gardenQueryFrom(today)}&to=${today}`, { timeoutMs: 15000 });
@@ -2880,11 +2404,11 @@ export function mountNow({
     $o("wl").querySelectorAll("[data-wa]").forEach((q) => addWishWords(Number(q.dataset.wa), q.value));
   }
   function openWishes() {
-    wishDraft = (Array.isArray(L.wishes) ? L.wishes : []).map((w) => ({
+    wishDraft = (Array.isArray(hub.L.wishes) ? hub.L.wishes : []).map((w) => ({
       t: String(w.t || ""),
       w: Array.isArray(w.w) ? [...w.w] : [],
     }));
-    wishBase = wishDraft.map((w) => w.t);
+    hub.wishBase = wishDraft.map((w) => w.t);
     ensureWishTail();
     renderWishes();
     $o("wis").showModal();
@@ -2926,8 +2450,8 @@ export function mountNow({
   $o("wif").onsubmit = (e) => {
     e.preventDefault();
     collectWishWords();
-    L.wishes = cleanWishes(wishDraft);
-    queueStateChange(["wishes"]);
+    hub.L.wishes = cleanWishes(wishDraft);
+    hub.queueStateChange(["wishes"]);
     $o("wis").close();
     render();
   };
@@ -2944,9 +2468,9 @@ export function mountNow({
   const minuteInterval = setInterval(() => {
     if (shownDay !== todayKst(nowFn())) {
       shownDay = todayKst(nowFn());
-      serverDoneToday = 0;
-      serverPostponed = 0;
-      refreshFromServer();
+      hub.serverDoneToday = 0;
+      hub.serverPostponed = 0;
+      hub.refreshFromServer();
       daily.load();
     }
     render();
@@ -2958,49 +2482,49 @@ export function mountNow({
       front = null;
       return;
     }
-    if (awayAt && nowFn() - awayAt > 5000 && L.timer.run && !L.timer.run.hz) {
+    if (awayAt && nowFn() - awayAt > 5000 && hub.L.timer.run && !hub.L.timer.run.hz) {
       $o("back").hidden = false;
     }
-    visit();
-    refreshFromServer();
+    hub.visit();
+    hub.refreshFromServer();
     daily.load();
     fetchSplit();
   });
 
   // An app left open counts as opened again on the first touch of another day.
   document.addEventListener("pointerdown", () => {
-    if (visitDay && visitDay !== todayKst(nowFn())) visit();
+    if (hub.visitDay && hub.visitDay !== todayKst(nowFn())) hub.visit();
   });
 
   window.addEventListener?.("online", () => {
-    visit();
-    refreshFromServer();
+    hub.visit();
+    hub.refreshFromServer();
   });
 
   tasks.subscribe(() => {
-    checkMissingRunningTask();
+    hub.checkMissingRunningTask();
     render();
   });
 
   onDayStart(getDayStart());
   tasks.replan.refresh();
   render();
-  visit();
-  if (connected()) refreshFromServer();
+  hub.visit();
+  if (connected()) hub.refreshFromServer();
 
   return {
-    saveDayStart,
+    saveDayStart: hub.saveDayStart,
     showToday: render,
     askEnergy: daily.ask,
     refresh() {
-      visit();
+      hub.visit();
       daily.load();
-      return refreshFromServer();
+      return hub.refreshFromServer();
     },
     startFiveMin,
     openGarden,
     openWishes,
-    dayStats: () => ({ done: getDoneToday(), left: todayTopTasks(tasks.getState().items, todayKst(nowFn())).length }),
+    dayStats: () => ({ done: hub.getDoneToday(), left: todayTopTasks(tasks.getState().items, todayKst(nowFn())).length }),
     currentTask: () => currentView?.task?.id ?? null,
     onTasksComplete,
     setWeather(kind) {
@@ -3015,7 +2539,7 @@ export function mountNow({
       clearInterval(minuteInterval);
       clearTimeout(countdownTimer);
       clearTimeout(toastTimer);
-      clearTimeout(flushTimer);
+      clearTimeout(hub.flushTimer);
       stopCatVideo();
       window.removeEventListener?.("message", onYoutubeMessage);
     },

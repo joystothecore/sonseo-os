@@ -19,6 +19,8 @@ const STATIC_TYPES = new Map([
   ["/overdue-model.js", "javascript"],
   ["/now-board.js", "javascript"],
   ["/now-html.js", "javascript"],
+  ["/now-store.js", "javascript"],
+  ["/now-sync.js", "javascript"],
   ["/now.css", "text/css"],
   ["/pixel-plants.js", "javascript"],
   ["/garden-board.js", "javascript"],
