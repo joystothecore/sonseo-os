@@ -16,18 +16,17 @@ import {
   PROHIBITED_CATEGORIES, RETRIEVAL_LIMITS, SENSITIVITY_RANK, SHAREABLE_LIFE_CATEGORIES
 } from "./constants.js";
 import { googleApiFetch } from "./google/request.js";
-import {
-  addDaysYmd, cleanUntrusted, generateId, KST_OFFSET_MS, resolveDateKst, toKstDateString, toKstHHMM
-} from "./google/shared.js";
+import { cleanUntrusted, generateId, resolveDateKst } from "./google/shared.js";
+import { extractTaskTimeKst } from "./google/task-time.js";
 import { taskModel } from "./task-model.js";
 import {
-  hasFormulaInjection, hasSecretContent, isValidIdempotencyKey, queryHash12, sha256Hex,
-  validateCandidateInput
+  hasFormulaInjection, hasSecretContent, isValidIdempotencyKey, queryHash12, validateCandidateInput
 } from "./validation.js";
+import { makeCalendar } from "./google/calendar.js";
+import { makeCalendarWrites } from "./google/calendar-writes.js";
 
 export { createGoogleOAuthClient } from "./google/oauth.js";
 
-const GOOGLE_CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3";
 const GOOGLE_TASKS_API_BASE = "https://tasks.googleapis.com/tasks/v1";
 const GOOGLE_SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const SAFE_SHEET_ID_REGEX = /^[A-Za-z0-9_-]{10,120}$/;
@@ -85,15 +84,6 @@ function rowsToObjects(values) {
   return out;
 }
 
-// Why an event has to be changed in Google Calendar itself, or null when it can be moved here.
-function eventLock(item) {
-  if (!item?.start?.dateTime || !item?.end?.dateTime) return "all_day";
-  if (item.recurringEventId || item.recurrence?.length) return "repeats";
-  if (item.attendees?.some(person => !person.self)) return "guests";
-  if (item.locked || (item.organizer && !item.organizer.self) || (item.eventType && item.eventType !== "default")) return "read_only";
-  return null;
-}
-
 // The task lists last seen with a sign-in, kept as long as the Worker keeps that sign-in.
 const taskListMemory = new WeakMap();
 
@@ -108,278 +98,12 @@ export function createLiveGoogleCalendarTasks({
   now = () => Date.now()
 } = {}) {
   const safeCalId = encodeURIComponent(String(calendarId || "primary").trim());
-  const eventIdemMap = new Map();
   if (oauthClient && !taskListMemory.has(oauthClient)) taskListMemory.set(oauthClient, {});
 
-  const timeLine = /^SONSEO_TIME_KST=((?:[01]\d|2[0-3]):[0-5]\d)(\r\n|\n|\r|$)/m;
-
-  async function listEventsInRange(startDateKst = "today", endDateKst = startDateKst) {
-    const startDate = resolveDateKst(startDateKst, now());
-    const rawEnd = resolveDateKst(endDateKst, now());
-    const endDate = rawEnd < startDate ? startDate : rawEnd;
-    const timeMin = encodeURIComponent(`${startDate}T00:00:00+09:00`);
-    const timeMax = encodeURIComponent(`${endDate}T23:59:59+09:00`);
-    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${timeMin}&timeMax=${timeMax}`;
-
-    const res = await googleApiFetch(oauthClient, fetchFn, url, {
-      method: "GET",
-      allowSingleAuthRetry: true
-    });
-    if (!res.ok) {
-      console.error("GOOGLE_CALENDAR_READ_ERROR", res.status);
-      const err = new Error(`Google Calendar read failed (${res.status}).`);
-      err.code = res.status === 403 ? "GOOGLE_CALENDAR_FORBIDDEN" : "GOOGLE_CALENDAR_READ_FAILED";
-      throw err;
-    }
-
-    const data = await res.json().catch(() => ({}));
-    const items = Array.isArray(data?.items) ? data.items : [];
-    const mapped = [];
-    for (const item of items) {
-      if (item?.status === "cancelled") continue;
-      const isAllDay = Boolean(item?.start?.date && !item?.start?.dateTime);
-      const summary = cleanUntrusted(item?.summary || "(제목 없음)").slice(0, 160);
-      const location = item?.location ? cleanUntrusted(item.location).slice(0, 120) : null;
-      const visibility = String(item?.visibility || "default");
-      // "Free" in Google Calendar: shown, but it does not take up the owner's time.
-      const isFree = item?.transparency === "transparent";
-      const colorId = /^(?:[1-9]|1[01])$/.test(item?.colorId) ? String(item.colorId) : null;
-      const baseId = String(item.id || generateId("evt"));
-
-      if (isAllDay) {
-        const rawStart = String(item.start.date).slice(0, 10);
-        const rawExclusiveEnd = String(item?.end?.date || addDaysYmd(rawStart, 1)).slice(0, 10);
-        const lastInclusive = addDaysYmd(rawExclusiveEnd, -1);
-        const clampStart = rawStart < startDate ? startDate : rawStart;
-        const clampEnd = lastInclusive > endDate ? endDate : lastInclusive;
-        let cur = clampStart;
-        for (let step = 0; step < 45 && cur <= clampEnd; step += 1) {
-          mapped.push({
-            id: cur === rawStart ? baseId : `${baseId}_${cur}`,
-            dateKst: cur,
-            endDateKst: cur,
-            start: "00:00",
-            end: "23:59",
-            isAllDay: true,
-            lock: "all_day",
-            isFree,
-            colorId,
-            summary,
-            category: "general",
-            isFocus: false,
-            location,
-            visibility
-          });
-          cur = addDaysYmd(cur, 1);
-        }
-      } else {
-        const startMs = Date.parse(item?.start?.dateTime || "");
-        const endMs = Date.parse(item?.end?.dateTime || "");
-        const eventDate = Number.isFinite(startMs) ? toKstDateString(startMs) : startDate;
-        if (eventDate < startDate || eventDate > endDate) continue;
-        mapped.push({
-          id: baseId,
-          dateKst: eventDate,
-          endDateKst: Number.isFinite(endMs) ? toKstDateString(endMs) : null,
-          start: toKstHHMM(item?.start?.dateTime),
-          end: toKstHHMM(item?.end?.dateTime),
-          isAllDay: false,
-          lock: eventLock(item),
-          isFree,
-          colorId,
-          summary,
-          category: "general",
-          isFocus: false,
-          location,
-          visibility
-        });
-      }
-    }
-    return mapped;
-  }
-
-  async function listEventsByDate(dateKst = "today") {
-    const targetDate = resolveDateKst(dateKst, now());
-    return listEventsInRange(targetDate, targetDate);
-  }
-
-  async function listTodayEvents() {
-    return listEventsByDate("today");
-  }
-
-  function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
-    let m = String(notes ?? "").match(timeLine);
-    if (m) return m[1];
-
-    const dueStr = String(due ?? "").trim();
-    if (dueStr && !/T00:00:00(?:\.000)?(?:Z|\+00:00|\+09:00)$/i.test(dueStr)) {
-      const ms = Date.parse(dueStr);
-      if (Number.isFinite(ms)) {
-        const kstIso = new Date(ms + KST_OFFSET_MS).toISOString();
-        const hhmm = kstIso.slice(11, 16);
-        if (hhmm !== "00:00") return hhmm;
-      }
-    }
-
-    const titleStr = String(title ?? "");
-    m = titleStr.match(/\[([01]?\d|2[0-3]):([0-5]\d)\]/);
-    if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
-
-    m = titleStr.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?:\s|$|~|-)/);
-    if (m) return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
-
-    m = titleStr.match(/(오전|오후)\s*(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분)?/);
-    if (m) {
-      let hour = Number(m[2]);
-      const min = m[3] ? Number(m[3]) : 0;
-      if (hour >= 1 && hour <= 12 && min >= 0 && min <= 59) {
-        if (m[1] === "오후" && hour < 12) hour += 12;
-        if (m[1] === "오전" && hour === 12) hour = 0;
-        return `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-      }
-    }
-
-    return null;
-  }
-
-  async function addApprovedEvent({
-    summary,
-    dateKst = "today",
-    start = "15:00",
-    end = "16:00",
-    category = "general",
-    location = null,
-    approvalId,
-    idempotencyKey
-  }) {
-    if (!approvalId || !String(approvalId).trim()) {
-      return { ok: false, code: "APPROVAL_REQUIRED", event: null };
-    }
-    if (!idempotencyKey || !String(idempotencyKey).trim()) {
-      return { ok: false, code: "IDEMPOTENCY_KEY_REQUIRED", event: null };
-    }
-    const key = String(idempotencyKey).trim();
-    if (eventIdemMap.has(key)) {
-      return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", event: structuredClone(eventIdemMap.get(key)) };
-    }
-
-    const cleanSummary = String(summary ?? "").trim().slice(0, 160);
-    if (!cleanSummary) {
-      return { ok: false, code: "EMPTY_EVENT_SUMMARY", event: null };
-    }
-
-    const targetDate = resolveDateKst(dateKst, now());
-    const startTime = /^\d{2}:\d{2}$/.test(String(start)) ? String(start) : "15:00";
-    const endTime = /^\d{2}:\d{2}$/.test(String(end)) ? String(end) : "16:00";
-    // An event that ends at or before its start time runs past midnight.
-    const endDate = endTime <= startTime ? addDaysYmd(targetDate, 1) : targetDate;
-
-    // Provider-side deterministic idempotency ID (base32hex subset: lowercase hex 0-9a-f)
-    const deterministicId = `sonseo${(await sha256Hex(key)).slice(0, 32)}`;
-    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events`;
-
-    try {
-      // Single-shot write: NEVER auto-retry uncertain writes
-      const res = await googleApiFetch(oauthClient, fetchFn, url, {
-        method: "POST",
-        allowSingleAuthRetry: false,
-        body: {
-          id: deterministicId,
-          summary: cleanSummary,
-          location: location ? String(location).slice(0, 120) : undefined,
-          description: `SONSEO OS approved write (${String(approvalId)})`,
-          start: { dateTime: `${targetDate}T${startTime}:00+09:00`, timeZone: "Asia/Seoul" },
-          end: { dateTime: `${endDate}T${endTime}:00+09:00`, timeZone: "Asia/Seoul" }
-        }
-      });
-
-      if (res.status === 409) {
-        const replay = {
-          id: deterministicId,
-          dateKst: targetDate,
-          start: startTime,
-          end: endTime,
-          summary: cleanSummary,
-          category: String(category || "general"),
-          location: location ? String(location).slice(0, 120) : null,
-          approval_id: String(approvalId)
-        };
-        eventIdemMap.set(key, replay);
-        return { ok: true, deduplicated: true, code: "IDEMPOTENT_REPLAY", event: structuredClone(replay) };
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        return { ok: false, code: "GOOGLE_CALENDAR_WRITE_FORBIDDEN", event: null };
-      }
-      if (!res.ok) {
-        return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", event: null };
-      }
-
-      const data = await res.json().catch(() => ({}));
-      const created = {
-        id: String(data?.id || deterministicId),
-        dateKst: targetDate,
-        start: startTime,
-        end: endTime,
-        summary: cleanSummary,
-        category: String(category || "general"),
-        isFocus: false,
-        location: location ? String(location).slice(0, 120) : null,
-        visibility: String(data?.visibility || "default"),
-        approval_id: String(approvalId)
-      };
-      eventIdemMap.set(key, created);
-      return { ok: true, deduplicated: false, code: "EVENT_CREATED", event: structuredClone(created) };
-    } catch {
-      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY", event: null };
-    }
-  }
-
-  // Moves one event and keeps its length. The owner's drop on the timetable is the approval.
-  async function moveEvent({ eventId, dateKst, start, expected, approvalId }) {
-    const fail = (code, event = null) => ({ ok: false, code, event });
-    if (!String(approvalId ?? "").trim()) return fail("APPROVAL_REQUIRED");
-    const url = `${GOOGLE_CALENDAR_API_BASE}/calendars/${safeCalId}/events/${encodeURIComponent(eventId)}`;
-    const view = (startMs, endMs) => ({
-      id: eventId, dateKst: toKstDateString(startMs), start: toKstHHMM(new Date(startMs).toISOString()),
-      endDateKst: toKstDateString(endMs), end: toKstHHMM(new Date(endMs).toISOString())
-    });
-    let item;
-    try {
-      const res = await googleApiFetch(oauthClient, fetchFn, url, { allowSingleAuthRetry: true });
-      if (res.status === 404 || res.status === 410) return fail("EVENT_NOT_FOUND");
-      if (!res.ok) return fail("GOOGLE_CALENDAR_READ_FAILED");
-      item = await res.json();
-    } catch {
-      return fail("GOOGLE_CALENDAR_READ_FAILED");
-    }
-    if (item?.status === "cancelled") return fail("EVENT_NOT_FOUND");
-    if (eventLock(item)) return fail("EVENT_NOT_MOVABLE");
-    const oldStart = Date.parse(item.start.dateTime);
-    const oldEnd = Date.parse(item.end.dateTime);
-    if (!item.etag || !Number.isFinite(oldStart) || !Number.isFinite(oldEnd)) return fail("GOOGLE_CALENDAR_READ_FAILED");
-    const newStart = Date.parse(`${dateKst}T${start}:00+09:00`);
-    const newEnd = newStart + oldEnd - oldStart;
-    const current = view(oldStart, oldEnd);
-    // A lost response may leave the move already done.
-    if (oldStart === newStart) return { ok: true, code: "EVENT_MOVED", event: current };
-    if (current.dateKst !== expected.dateKst || current.start !== expected.start) return fail("EVENT_CHANGED", current);
-    const at = (ms, old) => ({ dateTime: new Date(ms).toISOString(), timeZone: old.timeZone || "Asia/Seoul" });
-    try {
-      // Single-shot write: NEVER auto-retry uncertain writes
-      const res = await googleApiFetch(oauthClient, fetchFn, `${url}?sendUpdates=none`, {
-        method: "PATCH",
-        headers: { "If-Match": item.etag },
-        body: { start: at(newStart, item.start), end: at(newEnd, item.end) }
-      });
-      if (res.status === 412) return fail("EVENT_CHANGED");
-      if (res.status === 401 || res.status === 403) return fail("GOOGLE_CALENDAR_WRITE_FORBIDDEN");
-      if (!res.ok) return fail("PROVIDER_WRITE_UNCERTAIN_NO_RETRY");
-      return { ok: true, code: "EVENT_MOVED", event: view(newStart, newEnd) };
-    } catch {
-      return fail("PROVIDER_WRITE_UNCERTAIN_NO_RETRY");
-    }
-  }
+  const { listEventsInRange, listEventsByDate, listTodayEvents } = makeCalendar({
+    fetchFn, now, oauthClient, safeCalId
+  });
+  const { addApprovedEvent, moveEvent } = makeCalendarWrites({ fetchFn, now, oauthClient, safeCalId });
 
   return {
     backend: "google_live_workspace",
