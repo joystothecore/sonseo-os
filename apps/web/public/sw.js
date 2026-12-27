@@ -8,6 +8,7 @@ const STATIC_TYPES = new Map([
   ["/styles.css", "text/css"],
   ["/tasks-model.js", "javascript"],
   ["/tasks-board.js", "javascript"],
+  ["/tasks-actions.js", "javascript"],
   ["/tasks-demo.js", "javascript"],
   ["/tasks-dial.js", "javascript"],
   ["/tasks-done.js", "javascript"],
