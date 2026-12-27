@@ -56,6 +56,7 @@ const STATIC_TYPES = new Map([
   ["/memo-board.js", "javascript"],
   ["/memo-draft.js", "javascript"],
   ["/memo-files.js", "javascript"],
+  ["/memo-found.js", "javascript"],
   ["/memo-html.js", "javascript"],
   ["/memo-insert.js", "javascript"],
   ["/memo-page.js", "javascript"],
