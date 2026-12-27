@@ -8,6 +8,8 @@ import {
   $, apiFetch, boards, escapeHtml, formatMemoTimestampKst, getTodayKstString, MEMORY_CATEGORIES_META,
   MEMORY_CATEGORY_LABEL_MAP, MEMORY_CATEGORY_MAP, readOr, showToast, state
 } from "./app-base.js";
+import { switchTab, wireTabs } from "./app-tabs.js";
+import { eventMemos, openEventModal, wireEventWindow } from "./app-event.js";
 
 /**
  * SONSEO OS mobile and PC PWA client
@@ -24,77 +26,11 @@ function applyEnergyMode(mode) {
   boards.calendar?.render();
 }
 
-const TAB_ORDER = ["today", "tasks", "calendar", "memo", "status"];
-// Screens without their own place in the menu light up the tab they open from.
-const TAB_PARENT = { chat: "today", recovery: "today", memory: "status", share: "status", notify: "status" };
-
-function switchTab(tabName, direction = null) {
-  const prevIdx = TAB_ORDER.indexOf(state.activeTab);
-  const nextIdx = TAB_ORDER.indexOf(tabName);
-  const slideDir = direction || (state.activeTab === "chat" && tabName === "today" ? "left" :
-    nextIdx > prevIdx ? "right" : nextIdx < prevIdx ? "left" : null);
-
-  if (tabName !== state.activeTab) {
-    document.body.scrollTop = 0;
-    $("mainView").scrollTop = 0;
-  }
-  state.activeTab = tabName;
-  document.querySelectorAll(".tab-panel").forEach((p) => {
-    const isTarget = p.id === `tab-${tabName}`;
-    p.classList.remove("slide-from-right", "slide-from-left");
-    p.classList.toggle("active", isTarget);
-    if (isTarget && slideDir) {
-      void p.offsetWidth;
-      p.classList.add(slideDir === "right" ? "slide-from-right" : "slide-from-left");
-    }
-  });
-  document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((b) => {
-    const own = b.parentElement.querySelector(`[data-tab="${tabName}"]`);
-    b.classList.toggle("active", b.dataset.tab === (own ? tabName : TAB_PARENT[tabName]));
-  });
-  if (tabName === "today") boards.nowCard?.showToday();
-  if (tabName !== "tasks") boards.tasks.setEnergy(state.energyMode);
-  if (tabName === "calendar") boards.calendar?.show();
-  if (tabName === "memo") boards.memoBoard?.show();
-  if (tabName === "notify") loadS2DeliveryStatus();
-  readForTab(tabName);
-  if (tabName === "chat") $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
-}
-
 function formatHHMMFromMinutes(totalMin) {
   const clamped = Math.max(0, Math.min(1439, Math.floor(totalMin)));
   const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
   const mm = String(clamped % 60).padStart(2, "0");
   return `${hh}:${mm}`;
-}
-
-function eventMemos(evt) {
-  const prefix = `[${evt.summary}] `;
-  const persisted = (state.savedMemos || [])
-    .filter((m) => String(m.content || "").startsWith(prefix))
-    .map((m) => ({
-      text: String(m.content).slice(prefix.length),
-      at: m.created_at ? new Date(m.created_at).toTimeString().slice(0, 5) : ""
-    }));
-  const seen = new Set();
-  return [...(state.memosByEvent[evt.id] || []), ...persisted].filter((item) => {
-    const key = `${item.text}::${item.at}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-function renderEventMemos() {
-  if (!state.selectedEvent) return;
-  const memoBox = $("nowMemoList");
-  memoBox.innerHTML = "";
-  for (const m of eventMemos(state.selectedEvent)) {
-    const row = document.createElement("div");
-    row.className = "item-row";
-    row.innerHTML = `<span>${escapeHtml(m.text)}</span><span class="micro-label">${escapeHtml(m.at)}</span>`;
-    memoBox.appendChild(row);
-  }
 }
 
 function renderApprovals() {
@@ -143,60 +79,6 @@ async function handleApproval(approvalId, verb) {
   return res.ok;
 }
 
-function openEventModal(evt) {
-  state.selectedEvent = evt;
-  $("modalEventTitle").textContent = evt.summary;
-  $("modalEventMeta").textContent = `${evt.start} ~ ${evt.end} · 카테고리: ${evt.category || "general"}`;
-
-  const transitEl = $("modalEventTransit");
-  if (evt.location) {
-    transitEl.textContent = `🚌 현위치에서 ${evt.location}까지 대중교통 약 22분 · 출발 권장: ${evt.start} 25분 전`;
-    transitEl.classList.remove("hidden");
-  } else {
-    transitEl.classList.add("hidden");
-  }
-
-  $("checkinSituation").value = "";
-  $("reschedulePreview").classList.add("hidden");
-  renderSubTodos();
-  $("nowMemoInput").value = "";
-  renderEventMemos();
-  $("eventModal").showModal();
-}
-
-function renderSubTodos() {
-  const evt = state.selectedEvent;
-  if (!evt) return;
-  const todos = state.subTodosByEvent[evt.id] || [];
-  $("subTodoCount").textContent = `${todos.length}/5`;
-  const list = $("subTodoList");
-  list.innerHTML = "";
-  if (todos.length === 0) {
-    list.innerHTML = `<div class="item-row">세부 투두가 없습니다 (0개 허용).</div>`;
-    return;
-  }
-  todos.forEach((todo, idx) => {
-    const row = document.createElement("div");
-    row.className = "item-row";
-    row.innerHTML = `
-      <label style="display:flex;align-items:center;gap:8px;flex:1;cursor:pointer;">
-        <input type="checkbox" ${todo.done ? "checked" : ""} />
-        <span style="${todo.done ? "text-decoration:line-through;opacity:0.6" : ""}">${escapeHtml(todo.text)}</span>
-      </label>
-      <button class="btn outline sm" type="button">삭제</button>
-    `;
-    row.querySelector("input").addEventListener("change", (e) => {
-      todo.done = e.target.checked;
-      renderSubTodos();
-    });
-    row.querySelector("button").addEventListener("click", () => {
-      todos.splice(idx, 1);
-      renderSubTodos();
-    });
-    list.appendChild(row);
-  });
-}
-
 function renderChatList(targetEl) {
   if (!targetEl) return;
   targetEl.innerHTML = "";
@@ -229,56 +111,6 @@ function renderChatList(targetEl) {
 function renderChat() {
   renderChatList($("chatMessages"));
   renderChatList($("dockChatPreview"));
-}
-
-// Keep one retry key per draft in this page only. A new edit starts a new request.
-const memoAttempts = new WeakMap();
-
-async function submitMemo(input, event = null) {
-  const initial = input.value;
-  const text = initial.trim();
-  if (!text) return;
-  const content = event ? `[${event.summary}] ${text}` : text;
-  const previous = memoAttempts.get(input);
-  if (previous?.sending) return;
-  if (!state.liveConnected) {
-    if (state.hadLiveConnection || previous) {
-      showToast("연결이 끊겨 메모를 저장하지 못했습니다. 연결 후 다시 시도해 주세요.");
-      return;
-    }
-    boards.memoBoard.add({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
-    input.value = "";
-    renderEventMemos();
-    showToast("합성 데모: 메모가 저장되었습니다.");
-    return;
-  }
-
-  const attempt = previous?.content === content && previous.eventId === event?.id
-    ? previous
-    : { content, eventId: event?.id, key: crypto.randomUUID() };
-  memoAttempts.set(input, attempt);
-  attempt.sending = true;
-  let res;
-  try {
-    res = await apiFetch("/api/memos", {
-      method: "POST",
-      headers: { "Idempotency-Key": attempt.key },
-      body: JSON.stringify({ content, kind: "memo" })
-    });
-  } catch {
-    showToast("메모 저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.");
-    return;
-  } finally {
-    attempt.sending = false;
-  }
-  if (!res.ok || !res.data?.ok || !res.data.memo?.id) {
-    showToast(`메모 저장 실패 (${res.data?.code || res.status})`);
-    return;
-  }
-  memoAttempts.delete(input);
-  if (input.value === initial) input.value = "";
-  showToast(event ? "현재 일정 메모를 저장했습니다. (메모 탭에서 모아볼 수 있어요)" : "메모가 저장되었습니다.");
-  if (!(await boards.memoBoard.load())) showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
 }
 
 function renderChatAiControls() {
@@ -1143,13 +975,13 @@ const FOR_TAB = {
   status: () => [readNotifications(), loadAiCost().then(() => renderStatus())]
 };
 const unread = new Set();
-async function readForTab(tab) {
+export async function readForTab(tab) {
   if (!state.liveConnected || !unread.delete(tab)) return;
   const results = await Promise.allSettled(FOR_TAB[tab]());
   if (results.some((r) => r.status === "rejected")) unread.add(tab);
 }
 
-async function syncWithBackend() {
+export async function syncWithBackend() {
   try {
     // The second one verifies owner auth, independently of Google API availability.
     const [health, readiness] = await Promise.all([apiFetch("/api/health"), apiFetch("/api/m4/readiness")]);
@@ -1217,37 +1049,6 @@ async function syncWithBackend() {
   renderStatus(null);
   bootFailed();
   return false;
-}
-
-// A tap on the name goes to today; holding it loads the app again.
-function wireLogo(logo) {
-  let timer = null;
-  let held = false;
-  let at = null;
-  const stop = () => clearTimeout(timer);
-  logo.addEventListener("pointerdown", (e) => {
-    if (e.button) return;
-    held = false;
-    at = [e.clientX, e.clientY];
-    stop();
-    timer = setTimeout(() => {
-      held = true;
-      navigator.vibrate?.(12);
-      // Loading again without a connection would leave only the browser's error page.
-      if (navigator.onLine === false) return showToast("인터넷이 끊겨 있어요. 연결되면 다시 눌러 주세요");
-      showToast("앱을 새로 불러오고 있어요");
-      location.reload();
-    }, 600);
-  });
-  logo.addEventListener("pointermove", (e) => {
-    if (at && Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 12) stop();
-  });
-  for (const type of ["pointerup", "pointercancel", "pointerleave"]) logo.addEventListener(type, stop);
-  logo.addEventListener("contextmenu", (e) => e.preventDefault());
-  logo.addEventListener("click", () => {
-    if (held) held = false;
-    else switchTab("today");
-  });
 }
 
 /* ==================== M3-08~10 Purpose Memory Views & Recovery Dialogue UI ==================== */
@@ -1598,7 +1399,7 @@ async function runS2GoalCheck(saveAsIdea = false) {
 }
 
 /* --- Feature C: 알림 설정의 '발송 상태' 확인란 --- */
-async function loadS2DeliveryStatus() {
+export async function loadS2DeliveryStatus() {
   const res = await apiFetch("/api/proactive/delivery-status");
   if (!res.ok || !res.data?.ok) return;
   S2_STATE.deliveryStatus = res.data.delivery_status;
@@ -1684,16 +1485,9 @@ function wireS2DailyLifecycle() {
 }
 
 function wireEvents() {
-  document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-  });
-  document.querySelectorAll("[data-go-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
-  });
   document.querySelectorAll("[data-open-modal]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.openModal).showModal());
   });
-  for (const logo of document.querySelectorAll("[data-home]")) wireLogo(logo);
   $("btnGarden").addEventListener("click", () => boards.nowCard?.openGarden());
   $("btnWishes").addEventListener("click", () => boards.nowCard?.openWishes());
   $("btnPurposeViews").addEventListener("click", () => {
@@ -1715,44 +1509,6 @@ function wireEvents() {
 
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.closeModal).close());
-  });
-
-  $("subTodoForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const evt = state.selectedEvent;
-    if (!evt) return;
-    const text = $("subTodoInput").value.trim();
-    if (!text) return;
-    const list = (state.subTodosByEvent[evt.id] ||= []);
-    if (list.length >= 5) {
-      showToast("세부 투두는 최대 5개까지 추가할 수 있습니다.");
-      return;
-    }
-    list.push({ text, done: false });
-    $("subTodoInput").value = "";
-    renderSubTodos();
-  });
-
-  $("btnPreviewReschedule").addEventListener("click", () => {
-    const sit = $("checkinSituation").value.trim() || "앞 일정 20분 지연";
-    $("reschedulePreviewText").textContent =
-      `[미리보기] "${sit}" 반영 시 "${state.selectedEvent?.summary}" 일정을 30분 뒤로 이동합니다. 외부 캘린더는 승인 전까지 절대 변경되지 않습니다.`;
-    $("reschedulePreview").classList.remove("hidden");
-  });
-
-  $("btnApproveReschedule").addEventListener("click", async () => {
-    if (state.liveConnected && state.selectedEvent) {
-      await apiFetch("/api/approvals", {
-        method: "POST",
-        body: JSON.stringify({
-          action_type: "calendar_create",
-          payload: { summary: `[재조정] ${state.selectedEvent.summary}`, start: state.selectedEvent.start, end: state.selectedEvent.end }
-        })
-      });
-      await syncWithBackend();
-    }
-    $("eventModal").close();
-    showToast("재조정 1회용 승인 카드가 생성되었습니다.");
   });
 
   $("chatForm").addEventListener("submit", async (e) => {
@@ -2332,52 +2088,6 @@ function wireEvents() {
       showToast("백업 파일을 받지 못했어요. 연결을 확인하고 다시 눌러 주세요");
     }
   });
-
-  $("nowMemoForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (state.selectedEvent) await submitMemo($("nowMemoInput"), state.selectedEvent);
-  });
-
-  // Mobile horizontal swipe between tabs with slide transition
-  let touchStartX = 0;
-  let touchStartY = 0;
-  let swipeTracking = false;
-  const mainView = $("mainView");
-  if (mainView) {
-    mainView.addEventListener(
-      "touchstart",
-      (e) => {
-        swipeTracking = false;
-        if (e.touches.length !== 1 || state.activeTab === "chat") return;
-        const tag = String(e.target?.tagName || "").toUpperCase();
-        if (["INPUT", "TEXTAREA", "SELECT", "DIALOG"].includes(tag)) return;
-        if ($("nowOverlays").matches("[data-replan],[data-overdue],[data-alarm]")) return;
-        if (e.composedPath().some((n) => n.dataset?.noSwipe === "true")) return;
-        touchStartX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-        swipeTracking = true;
-      },
-      { passive: true }
-    );
-    mainView.addEventListener(
-      "touchend",
-      (e) => {
-        if (!swipeTracking || e.changedTouches.length !== 1) return;
-        swipeTracking = false;
-        const dx = e.changedTouches[0].clientX - touchStartX;
-        const dy = e.changedTouches[0].clientY - touchStartY;
-        if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
-        const idx = TAB_ORDER.indexOf(state.activeTab);
-        if (idx < 0) return;
-        if (dx < 0 && idx < TAB_ORDER.length - 1) {
-          switchTab(TAB_ORDER[idx + 1], "right");
-        } else if (dx > 0 && idx > 0) {
-          switchTab(TAB_ORDER[idx - 1], "left");
-        }
-      },
-      { passive: true }
-    );
-  }
 }
 
 const SCREEN_VERSION = "63";
@@ -2492,6 +2202,8 @@ function startApp() {
     }
   });
   wireEvents();
+  wireTabs();
+  wireEventWindow();
   wireM3PurposeAndRecovery();
   wireS2DailyLifecycle();
   renderApprovals();

@@ -5,14 +5,14 @@ import path from "node:path";
 import vm from "node:vm";
 
 function loadWebMemoHandlers() {
-  const appPath = path.resolve("apps/web/public/app.js");
+  const appPath = path.resolve("apps/web/public/app-event.js");
   const src = fs.readFileSync(appPath, "utf8");
   const start1 = src.indexOf("const memoAttempts = new WeakMap();");
-  const end1 = src.indexOf("function renderChatAiControls(");
-  assert.ok(start1 > 0 && end1 > start1, "memo handler slice must exist in apps/web/public/app.js");
+  const end1 = src.indexOf("export function wireEventWindow(");
+  assert.ok(start1 > 0 && end1 > start1, "memo handler slice must exist in apps/web/public/app-event.js");
 
   const snippet = [
-    src.slice(start1, end1),
+    src.slice(start1, end1).replace(/^export /gm, ""),
     "globalThis.__exports = { submitMemo, setHadLive: v => { state.hadLiveConnection = v; } };"
   ].join("\n");
 
