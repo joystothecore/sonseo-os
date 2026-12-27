@@ -11,11 +11,14 @@ import {
   createInMemoryApprovalStore, createInMemoryGoalStore, createInMemoryMemoStore,
   createInMemoryNotificationStore, createInMemoryRecoveryStore
 } from "./engine/in-memory-stores.js";
-import { formatMemoriesByCategory, toKstDate } from "./engine/shared.js";
 import { classifyNaturalIntent, extractMemoryCandidatesFromText, inferMemoryCategory } from "./nlu.js";
+import { formatMemoriesByCategory, toKstDate } from "./engine/shared.js";
 import { makeMemos } from "./engine/memos.js";
 import { makeApprovals } from "./engine/approvals.js";
 import { makeNotifications } from "./engine/notifications.js";
+import { makeGoals } from "./engine/goals.js";
+import { makeRecovery } from "./engine/recovery.js";
+import { makeBriefing } from "./engine/briefing.js";
 
 export {
   classifyDeterministicIntent, classifyNaturalIntent, extractMemoryCandidatesFromText, inferMemoryCategory
@@ -47,237 +50,11 @@ export function createCoreEngine({
     scheduleNotification, reconcileStaleDispatching, listNotifications, snoozeNotification,
     cancelNotification, acknowledgeNotification, dispatchDueNotifications
   } = makeNotifications({ notifications, now });
-
-  // --- M3-01: Goals Management (100% deterministic, ₩0) ---
-  async function createGoal({ ownerId, title, horizon = "long", reason, importance = "high", doneCriteria }) {
-    const cleanTitle = String(title ?? "").trim();
-    const cleanReason = String(reason ?? "").trim();
-    const cleanDone = String(doneCriteria ?? "").trim();
-    if (!cleanTitle || !cleanReason || !cleanDone) {
-      return { ok: false, status: 400, code: "INCOMPLETE_GOAL_FIELDS", goal: null };
-    }
-    const goal = await goals.createGoal({
-      ownerId,
-      title: cleanTitle,
-      horizon,
-      reason: cleanReason,
-      importance,
-      doneCriteria: cleanDone,
-      nowIso: new Date(now()).toISOString()
-    });
-    return { ok: true, status: 201, code: "GOAL_CREATED", goal };
-  }
-
-  async function listGoals({ ownerId, status = null }) {
-    const stored = await goals.listGoals({ ownerId, status });
-    if (stored.length > 0 || status !== null) {
-      return { ok: true, count: stored.length, items: stored };
-    }
-    const fallback = calendarTasks ? await calendarTasks.listActiveGoals() : [];
-    return { ok: true, count: fallback.length, items: fallback };
-  }
-
-  async function updateGoal({ ownerId, goalId, patch = {} }) {
-    return goals.updateGoal({ goalId, ownerId, patch, nowIso: new Date(now()).toISOString() });
-  }
-
-  // --- M3-03: Task Prioritization, 5-Min Tiny Step Decomposition & Recovery ---
-  function decomposeTask({ title, priority = "normal", blockerReason = null }) {
-    const cleanTitle = String(title ?? "").trim();
-    if (!cleanTitle) {
-      return { ok: false, status: 400, code: "EMPTY_TASK_TITLE" };
-    }
-    const isLighter = Boolean(blockerReason && String(blockerReason).trim());
-    const firstTinyStep = isLighter
-      ? `[2분 초경량 재시작] "${cleanTitle}" 관련 화면/문서만 열고 첫 줄 제목 1개만 적어보기 (부담 0%)`
-      : `[5분 첫 행동] "${cleanTitle}"을(를) 위해 필요한 파일·메모 1개만 열고 첫 항목 1줄 시작하기`;
-    const steps = [
-      firstTinyStep,
-      `[10분 핵심 구간] "${cleanTitle}"의 가장 작은 핵심 단위 1개만 마무리하기`,
-      `[3분 정리] 진행한 지점을 한 줄 체크포인트로 남기고 보상 챙기기`
-    ];
-    const priorityScore = priority === "high" ? 90 : priority === "low" ? 30 : 60;
-    return {
-      ok: true,
-      status: 200,
-      title: cleanTitle,
-      priority,
-      priority_score: priorityScore,
-      first_tiny_step: firstTinyStep,
-      steps,
-      reward_hint: "5분 첫 행동만 끝내도 충분히 잘한 거예요! 끝나면 좋아하는 음료나 10분 휴식을 챙기세요."
-    };
-  }
-
-  async function prioritizeTasks({ ownerId }) {
-    const tasks = calendarTasks ? await calendarTasks.listOpenTasks() : [];
-    const activeGoals = (await listGoals({ ownerId, status: "active" })).items;
-    const rank = { high: 3, normal: 2, low: 1 };
-    const sorted = [...tasks].sort((a, b) => (rank[b.priority] || 2) - (rank[a.priority] || 2));
-    const topTask = sorted[0] || null;
-    const breakdown = topTask ? decomposeTask({ title: topTask.title, priority: topTask.priority }) : null;
-    return {
-      ok: true,
-      aiCalled: false,
-      count: sorted.length,
-      tasks: sorted,
-      top_task: topTask,
-      suggested_breakdown: breakdown,
-      linked_goals_count: activeGoals.length
-    };
-  }
-
-  async function saveRecoveryCheckpoint({
-    ownerId,
-    title,
-    lastCheckpoint,
-    priority = "normal",
-    rewardHint = ""
-  }) {
-    const cleanTitle = String(title ?? "").trim();
-    const cleanCheckpoint = String(lastCheckpoint ?? "").trim();
-    if (!cleanTitle || !cleanCheckpoint) {
-      return { ok: false, status: 400, code: "INCOMPLETE_RECOVERY_FIELDS", task: null };
-    }
-    const decomposed = decomposeTask({ title: cleanTitle, priority });
-    const saved = await recovery.saveRecoveryTask({
-      ownerId,
-      title: cleanTitle,
-      priorityScore: decomposed.priority_score,
-      lastCheckpoint: cleanCheckpoint,
-      firstTinyStep: decomposed.first_tiny_step,
-      steps: decomposed.steps,
-      rewardHint: rewardHint || decomposed.reward_hint,
-      nowIso: new Date(now()).toISOString()
-    });
-    return { ok: true, status: 201, code: "RECOVERY_SAVED", task: saved };
-  }
-
-  async function recordRecoveryOutcome({ ownerId, recoveryId, outcome, abortReason = "" }) {
-    const nowIso = new Date(now()).toISOString();
-    if (outcome === "completed") {
-      const updated = await recovery.updateRecoveryTask({
-        recoveryId,
-        ownerId,
-        patch: { status: "completed" },
-        nowIso
-      });
-      return {
-        ...updated,
-        encouragement: updated.ok ? "해냈어요! 작은 첫 행동을 끝낸 것만으로도 큰 진전입니다." : null
-      };
-    }
-    if (outcome === "incomplete" || outcome === "aborted") {
-      const existingList = await recovery.listRecoveryTasks({ ownerId });
-      const target = existingList.find((t) => t.id === recoveryId);
-      const lighter = target
-        ? decomposeTask({ title: target.title, blockerReason: abortReason || "에너지 부족" }).first_tiny_step
-        : "[2분 초경량 재시작] 부담 없이 문서만 열어두고 1줄만 확인하기";
-      const updated = await recovery.updateRecoveryTask({
-        recoveryId,
-        ownerId,
-        patch: {
-          status: "paused",
-          first_tiny_step: lighter,
-          abort_reason: abortReason || "지금은 잠시 쉬어감"
-        },
-        nowIso
-      });
-      return {
-        ...updated,
-        encouragement: updated.ok
-          ? "괜찮아요! 비난 없이 이유만 기록했고, 다음엔 더 가벼운 2분 첫 행동으로 준비해 두었습니다."
-          : null
-      };
-    }
-    return { ok: false, status: 400, code: "INVALID_RECOVERY_OUTCOME", task: null };
-  }
-
-  // --- M3-02: Date-Aware Daily Briefing (Schedule + Priority Tasks + Goals + Recovery) ---
-  async function buildDailyBriefing({ ownerId, dateKst = toKstDate(now()) } = {}) {
-    const todayKst = toKstDate(now());
-    let events = [];
-    let workspaceDegraded = false;
-    let workspaceError = null;
-    if (calendarTasks) {
-      try {
-        if (dateKst === todayKst) {
-          const allToday = await calendarTasks.listTodayEvents();
-          events = allToday.filter((e) => e.dateKst === "today" || e.dateKst === todayKst);
-        } else if (typeof calendarTasks.listEventsByDate === "function") {
-          events = await calendarTasks.listEventsByDate(dateKst);
-        }
-      } catch (err) {
-        workspaceDegraded = true;
-        workspaceError = err?.code || "GOOGLE_CALENDAR_UNAVAILABLE";
-      }
-    }
-    let prioritized = { items: [], top_task: null };
-    try {
-      prioritized = await prioritizeTasks({ ownerId });
-    } catch (err) {
-      workspaceDegraded = true;
-      workspaceError = workspaceError || err?.code || "GOOGLE_TASKS_UNAVAILABLE";
-    }
-    const activeGoals = (await listGoals({ ownerId, status: "active" })).items;
-    const recentMemos = ownerId ? await memoStore.searchMemos({ ownerId, query: "", limit: 3 }) : [];
-    const pendingApprovals = ownerId ? (await listApprovalCards({ ownerId, status: "pending" })).items : [];
-    const recoveryCard = await getRecoveryCard({ ownerId });
-    const focusEvent = events.find((e) => e.isFocus) || events[0] || null;
-    const topGoal = activeGoals[0] || null;
-
-    const headline = focusEvent
-      ? `${dateKst} 핵심 일정은 "${focusEvent.summary}" (${focusEvent.start}~${focusEvent.end})입니다.${topGoal ? ` 본질 목표: "${topGoal.title}"` : ""}`
-      : `${dateKst} 고정 일정이 여유롭습니다.${prioritized.top_task ? ` 가장 중요한 1가지: "${prioritized.top_task.title}"` : " 가장 가벼운 5분 첫 행동부터 시작해 보세요."}`;
-
-    return {
-      ok: true,
-      mode: "deterministic_zero_cost",
-      workspace_degraded: workspaceDegraded,
-      workspace_error: workspaceError,
-      aiCalled: false,
-      date_kst: dateKst,
-      headline,
-      focus_event: focusEvent,
-      events,
-      tasks: prioritized.tasks,
-      top_task: prioritized.top_task,
-      goals: activeGoals,
-      paused_recovery: recoveryCard.paused_task,
-      recent_memos: recentMemos,
-      pending_approvals_count: pendingApprovals.length
-    };
-  }
-
-  async function getRecoveryCard({ ownerId = null } = {}) {
-    if (ownerId) {
-      const pausedList = await recovery.listRecoveryTasks({ ownerId, status: "paused" });
-      if (pausedList.length > 0) {
-        const top = pausedList[0];
-        return {
-          ok: true,
-          aiCalled: false,
-          paused_task: top,
-          message: `지금 부담 없이 다시 시작할 1가지: ${top.first_tiny_step}`
-        };
-      }
-    }
-    const paused = calendarTasks ? await calendarTasks.getPausedTask() : null;
-    if (!paused) {
-      return {
-        ok: true,
-        aiCalled: false,
-        paused_task: null,
-        message: "중단된 업무가 없습니다. 오늘 브리핑에서 가벼운 항목 1개를 선택해 보세요."
-      };
-    }
-    return {
-      ok: true,
-      aiCalled: false,
-      paused_task: paused,
-      message: `지금 부담 없이 다시 시작할 1가지: ${paused.firstTinyStep}`
-    };
-  }
+  const { createGoal, listGoals, updateGoal, decomposeTask, prioritizeTasks } = makeGoals({ calendarTasks, goals, now });
+  const { saveRecoveryCheckpoint, recordRecoveryOutcome, getRecoveryCard } = makeRecovery({ calendarTasks, decomposeTask, now, recovery });
+  const { buildDailyBriefing } = makeBriefing({
+    calendarTasks, getRecoveryCard, listApprovalCards, listGoals, memoStore, now, prioritizeTasks
+  });
 
   /**
    * Safe Memory Core retrieval wrapper with access-level control & failure fallback (M2-05, M2-07).
