@@ -968,14 +968,15 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
       return;
     }
     const title = view.step?.t ?? view.task.t;
-    const action = chosen?.k === view.key ? chosen.t : firstStep(L.firsts, title);
+    const action = chosen?.k === view.key ? chosen.t : firstStep(L.firsts, title, Boolean(view.step));
     countIn(action || title, () => {
       stopCatVideo();
       L.timer.aft = null;
       L.timer.rem = null;
       beginRun(view.task.id, 5);
       L.timer.run.five = true;
-      if (action) L.timer.run.fa = { k: view.key, t: action };
+      // Doing the subtask itself needs no smaller action before it: 완료 checks it off.
+      if (action && action !== title) L.timer.run.fa = { k: view.key, t: action };
       L.fiveTitle = view.task.t;
       L.timer.run.dur = 300_000;
       L.timer.run.end = L.timer.run.at + 300_000;
@@ -2674,7 +2675,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     renderNoForm();
     $o("pick").hidden = false;
     $o("nof").hidden = true;
-    firstTarget = { id: x.id, key: currentView.key, title: currentView.step?.t ?? x.t };
+    firstTarget = { id: x.id, key: currentView.key, title: currentView.step?.t ?? x.t, of: currentView.step ? x.t : "" };
     $o("fsp").hidden = true;
     $o("noh").textContent = "하기 싫어";
     $o("okt").textContent = "괜찮아!";
@@ -2715,12 +2716,12 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
   }
 
   function suggestFirst() {
-    const { title } = firstTarget;
+    const { title, of } = firstTarget;
     $o("pick").hidden = true;
     $o("fsp").hidden = false;
     $o("noh").textContent = "작은 첫 행동";
-    $o("fsq").textContent = title;
-    $o("fsa").textContent = $o("fsi").value = firstStep(L.firsts, title) || "필요한 것만 꺼내 놓기";
+    $o("fsq").textContent = of || title;
+    $o("fsa").textContent = $o("fsi").value = firstStep(L.firsts, title, Boolean(of)) || "필요한 것만 꺼내 놓기";
     editFirst(false);
   }
 

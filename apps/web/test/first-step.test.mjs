@@ -32,3 +32,10 @@ test("pause and resume preserve both stages of a five-minute run", () => {
     assert.deepEqual(resumeRun(paused, 400), { ...run, at: 300, end: 300300 });
   }
 });
+
+test("a subtask is the first action itself, unless the owner chose another", () => {
+  assert.equal(firstStep([], "국민연금 앱만 열기", true), "국민연금 앱만 열기");
+  assert.equal(firstStep([], "문제집 꺼내기", true), "문제집 꺼내기");
+  assert.equal(firstStep([{ t: "표 찾기", a: "앱 켜기" }], "표 찾기", true), "앱 켜기");
+  assert.equal(firstStep([], "수령액 확인"), "검색창에 제목만 쳐 보기");
+});

@@ -549,10 +549,19 @@ const FIRST_STEPS = [
   [/메일|서류|신청/, "파일만 열어 보기"],
   [/정리|청소/, "눈에 보이는 것 하나만 치우기"],
   [/공부|강의|읽기/, "책을 펴고 첫 쪽만 보기"],
+  [/설거지/, "그릇 하나만 씻기"],
+  [/결제|납부|이체|송금/, "결제할 앱만 열기"],
+  [/예매|구매|주문/, "파는 곳만 열어 보기"],
+  [/발급|접수|등록|가입/, "신청하는 곳만 열어 보기"],
+  [/연습|합주/, "연습할 것만 꺼내 들기"],
+  [/고치기|개발|코딩/, "컴퓨터만 켜기"],
+  [/확인|조회|알아보기|찾아보기/, "검색창에 제목만 쳐 보기"],
 ];
 
-export function firstStep(firsts, title) {
+// A subtask is already a small action, so it is shown as it is written.
+export function firstStep(firsts, title, isSubtask = false) {
   return firsts.find(({ t }) => t === title)?.a ||
+    (isSubtask && title) ||
     FIRST_STEPS.find(([pattern]) => pattern.test(title))?.[1] || "";
 }
 
