@@ -1,6 +1,7 @@
 // Drawing the list: rows, groups and headings for each tab and order.
 import { todayKst } from "./now-model.js";
 import { targets } from "./overdue-model.js";
+import { N } from "./tasks-dial.js";
 import { esc } from "./tasks-html.js";
 import {
   chain, day, dead, group as grp, md, off, selected, sorts, split, taskLength
@@ -93,7 +94,7 @@ export function addView(hub) {
   function draw() {
     drawSoft();
     const G = [0, 1, 2, 3].map((g) => live().filter((x) => grp(x) == g));
-    hub.N.forEach((t, i) => {
+    N.forEach((t, i) => {
       const b = $("t" + i);
       const c = i < 4 ? G[i].length : live().length;
       b.textContent = i == S.tab ? `${t} ${c}` : t;
@@ -126,7 +127,7 @@ export function addView(hub) {
             : `<p class="no">할 일이 없어요.</p>`
           : G.map((a, g) =>
               a.length
-                ? `<button type="button" class="sg" data-sg="${g}" aria-expanded="${S.groups.includes(g)}"><span><b>${g == 3 ? "지난 할 일" : hub.N[g]} ${a.length}</b>${S.groups.includes(g) ? "" : `<small>${esc(a.slice(0, 2).map((x) => x.t).join(", "))}${a.length > 2 ? ` 외 ${a.length - 2}개` : ""}</small>`}</span></button>` +
+                ? `<button type="button" class="sg" data-sg="${g}" aria-expanded="${S.groups.includes(g)}"><span><b>${g == 3 ? "지난 할 일" : N[g]} ${a.length}</b>${S.groups.includes(g) ? "" : `<small>${esc(a.slice(0, 2).map((x) => x.t).join(", "))}${a.length > 2 ? ` 외 ${a.length - 2}개` : ""}</small>`}</span></button>` +
                   (S.groups.includes(g) ? body(g, a) : "")
                 : "",
             ).join("");

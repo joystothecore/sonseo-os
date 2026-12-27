@@ -9,6 +9,7 @@ const STATIC_TYPES = new Map([
   ["/tasks-model.js", "javascript"],
   ["/tasks-board.js", "javascript"],
   ["/tasks-demo.js", "javascript"],
+  ["/tasks-dial.js", "javascript"],
   ["/tasks-html.js", "javascript"],
   ["/tasks-save.js", "javascript"],
   ["/tasks-sync.js", "javascript"],
