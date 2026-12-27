@@ -1,5 +1,13 @@
 # 개발 상태
 
+## 개발자 모드 1단계: 서버 오류가 흔적을 남기게 하기
+
+`feat/error-trail`. Worker만 바뀌었다. 웹, 앱, D1은 그대로다. 규칙은 `docs/DECISIONS.md`, 전체 설계는 `docs/DEVELOPER_MODE_SPEC.md`에 있다.
+
+- 구글이 끊겨 빈 목록으로 답하거나 5xx로 답한 요청이 `audit_logs`에 한 줄씩 남는다. 화면이 받는 응답은 전과 같다.
+- 예상 못 한 오류는 종류(`INTERNAL_D1`, `INTERNAL_TIMEOUT`, `INTERNAL_TYPE`, `INTERNAL_OTHER`)로 나눠 적는다.
+- 알려진 제한: 기록을 보는 화면은 없다. D1이 멈추면 기록도 남지 않는다. 오래된 기록을 지우지 않는다.
+
 ## 자동 배포
 
 `main`에 합치면 GitHub Actions의 `Deploy`가 시험, Worker, 웹 순서로 배포한다(`.github/workflows/deploy.yml`). 시험이 실패하면 배포하지 않는다.

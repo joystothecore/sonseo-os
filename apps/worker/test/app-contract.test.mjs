@@ -90,7 +90,8 @@ test("async store errors stay inside the request audit boundary", async () => {
   assert.equal(body.code, "INTERNAL_FAIL_CLOSED");
   assert.equal(JSON.stringify(body).includes("synthetic detail"), false);
   assert.equal(audit.at(-1).requestId, body.request_id);
-  assert.equal(audit.at(-1).code, body.code);
+  assert.equal(audit.at(-1).code, "INTERNAL_OTHER");
+  assert.equal(audit.length, 1);
 });
 
 test("memo writes require authentication and use the verified owner exactly once", async () => {
