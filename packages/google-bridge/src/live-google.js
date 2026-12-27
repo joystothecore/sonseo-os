@@ -15,8 +15,12 @@ import {
   ALLOWED_RETRIEVAL_TIERS, ALLOWED_TARGET_SURFACES, CATEGORY_DEFAULT_SENSITIVITY, MEMORY_CORE_SHEETS,
   PROHIBITED_CATEGORIES, RETRIEVAL_LIMITS, SENSITIVITY_RANK, SHAREABLE_LIFE_CATEGORIES
 } from "./constants.js";
+import {
+  makeMemoryRows, resolveCandidateStatus, tokenize, validateSafeMetadata
+} from "./google/memory-rows.js";
 import { googleApiFetch } from "./google/request.js";
 import { cleanUntrusted, generateId, resolveDateKst } from "./google/shared.js";
+import { buildRowFromHeaders, makeSheets } from "./google/sheets.js";
 import { extractTaskTimeKst } from "./google/task-time.js";
 import { taskModel } from "./task-model.js";
 import {
@@ -28,61 +32,6 @@ import { makeCalendarWrites } from "./google/calendar-writes.js";
 export { createGoogleOAuthClient } from "./google/oauth.js";
 
 const GOOGLE_TASKS_API_BASE = "https://tasks.googleapis.com/tasks/v1";
-const GOOGLE_SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
-const SAFE_SHEET_ID_REGEX = /^[A-Za-z0-9_-]{10,120}$/;
-
-function tokenize(text) {
-  return String(text ?? "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}._-]+/gu, " ")
-    .split(/\s+/)
-    .filter((tok) => tok.length >= 2);
-}
-
-function parseBool(val) {
-  if (typeof val === "boolean") return val;
-  const s = String(val ?? "").trim().toLowerCase();
-  return s === "true" || s === "1" || s === "yes";
-}
-
-function columnLetter(colCount) {
-  let n = Math.max(1, Math.min(26, Math.floor(Number(colCount) || 13)));
-  return String.fromCharCode(64 + n);
-}
-
-function buildRowFromHeaders(headers, existingRow, patchFields, fallbackArray) {
-  if (!Array.isArray(headers) || headers.length === 0) {
-    return fallbackArray;
-  }
-  return headers.map((h) => {
-    if (Object.prototype.hasOwnProperty.call(patchFields, h)) {
-      return patchFields[h] === null || patchFields[h] === undefined ? "" : String(patchFields[h]);
-    }
-    if (existingRow && Object.prototype.hasOwnProperty.call(existingRow, h)) {
-      return existingRow[h] === null || existingRow[h] === undefined ? "" : String(existingRow[h]);
-    }
-    return "";
-  });
-}
-
-function rowsToObjects(values) {
-  if (!Array.isArray(values) || values.length < 2) return [];
-  const headers = values[0].map((h) => String(h ?? "").trim().toLowerCase());
-  const out = [];
-  for (let i = 1; i < values.length; i += 1) {
-    const row = values[i];
-    if (!Array.isArray(row) || row.every((cell) => String(cell ?? "").trim() === "")) continue;
-    const obj = Object.create(null);
-    for (let c = 0; c < headers.length; c += 1) {
-      if (headers[c]) {
-        obj[headers[c]] = row[c] !== undefined ? String(row[c]) : "";
-      }
-    }
-    obj.__rowNumber = i + 1;
-    out.push(obj);
-  }
-  return out;
-}
 
 // The task lists last seen with a sign-in, kept as long as the Worker keeps that sign-in.
 const taskListMemory = new WeakMap();
@@ -140,178 +89,13 @@ export function createLiveGoogleMemoryCore({
   now = () => Date.now(),
   cacheTtlMs = 30_000
 } = {}) {
-  const safeSheetId = String(spreadsheetId || "").trim();
-  const sheetCache = new Map();
   const auditLogs = [];
   const idemMap = new Map();
 
-  function assertSpreadsheetId() {
-    if (!SAFE_SHEET_ID_REGEX.test(safeSheetId)) {
-      const err = new Error("Invalid GOOGLE_MEMORY_SHEET_ID.");
-      err.code = "INVALID_MEMORY_SHEET_ID";
-      throw err;
-    }
-  }
-
-  function invalidateCache(tabName = null) {
-    if (tabName) {
-      sheetCache.delete(tabName);
-    } else {
-      sheetCache.clear();
-    }
-  }
-
-  async function readTabTable(tabName, { optional = false } = {}) {
-    assertSpreadsheetId();
-    const cached = sheetCache.get(tabName);
-    if (cached && now() - cached.at < cacheTtlMs) {
-      return { headers: cached.headers || [], rows: cached.rows };
-    }
-
-    const range = encodeURIComponent(`${tabName}!A1:Z500`);
-    const url = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(safeSheetId)}/values/${range}`;
-    const res = await googleApiFetch(oauthClient, fetchFn, url, {
-      method: "GET",
-      allowSingleAuthRetry: true
-    });
-
-    if (!res.ok) {
-      if (optional && (res.status === 400 || res.status === 404)) {
-        return { headers: [], rows: [] };
-      }
-      const err = new Error(`Google Sheets read failed (${tabName}: ${res.status}).`);
-      err.code = res.status === 403 ? "GOOGLE_SHEETS_FORBIDDEN" : "GOOGLE_SHEETS_READ_FAILED";
-      throw err;
-    }
-
-    const data = await res.json().catch(() => ({}));
-    const rawValues = Array.isArray(data?.values) ? data.values : [];
-    const headers = Array.isArray(rawValues[0])
-      ? rawValues[0].map((h) => String(h ?? "").trim().toLowerCase())
-      : [];
-    const rows = rowsToObjects(rawValues);
-    sheetCache.set(tabName, { at: now(), headers, rows });
-    return { headers, rows };
-  }
-
-  async function readTabRows(tabName, opts = {}) {
-    const table = await readTabTable(tabName, opts);
-    return table.rows;
-  }
-
-  async function appendTabRow(tabName, valuesArray) {
-    assertSpreadsheetId();
-    const range = encodeURIComponent(`${tabName}!A:Z`);
-    // P0: ALWAYS valueInputOption=RAW so Google Sheets NEVER evaluates formulas
-    const url = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(safeSheetId)}/values/${range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
-    const res = await googleApiFetch(oauthClient, fetchFn, url, {
-      method: "POST",
-      allowSingleAuthRetry: false,
-      body: { values: [valuesArray] }
-    });
-    if (!res.ok) {
-      const err = new Error(`Google Sheets append failed (${tabName}: ${res.status}).`);
-      err.code = res.status === 403 ? "GOOGLE_SHEETS_FORBIDDEN" : "GOOGLE_SHEETS_WRITE_FAILED";
-      throw err;
-    }
-    invalidateCache(tabName);
-    return res.json().catch(() => ({}));
-  }
-
-  async function updateTabRow(tabName, rowNumber, valuesArray) {
-    assertSpreadsheetId();
-    const safeRow = Math.floor(Number(rowNumber));
-    if (!Number.isSafeInteger(safeRow) || safeRow < 2) {
-      const err = new Error("Invalid sheet row number.");
-      err.code = "INVALID_SHEET_ROW_NUMBER";
-      throw err;
-    }
-    const endCol = columnLetter(Math.max(13, valuesArray.length));
-    const range = encodeURIComponent(`${tabName}!A${safeRow}:${endCol}${safeRow}`);
-    // P0: ALWAYS valueInputOption=RAW so Google Sheets NEVER evaluates formulas
-    const url = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(safeSheetId)}/values/${range}?valueInputOption=RAW`;
-    const res = await googleApiFetch(oauthClient, fetchFn, url, {
-      method: "PUT",
-      allowSingleAuthRetry: false,
-      body: { values: [valuesArray] }
-    });
-    if (!res.ok) {
-      const err = new Error(`Google Sheets row update failed (${tabName}!${safeRow}: ${res.status}).`);
-      err.code = res.status === 403 ? "GOOGLE_SHEETS_FORBIDDEN" : "GOOGLE_SHEETS_WRITE_FAILED";
-      throw err;
-    }
-    invalidateCache(tabName);
-    return res.json().catch(() => ({}));
-  }
-
-  function validateSafeMetadata(value) {
-    const s = String(value ?? "").trim().slice(0, 200);
-    if (hasFormulaInjection(s) || hasSecretContent(s)) {
-      return null;
-    }
-    return s;
-  }
-
-  async function loadNormalizedMemories() {
-    let sourceTab = "MEMORIES";
-    let table = await readTabTable("MEMORIES", { optional: true });
-    if (table.rows.length === 0) {
-      sourceTab = "M4_APPROVED_EXPORT";
-      table = await readTabTable("M4_APPROVED_EXPORT", { optional: true });
-    }
-    const rawRows = table.rows;
-    const seenIds = new Set();
-    const normalized = [];
-
-    for (const row of rawRows) {
-      const memoryId = String(row.memory_id || row.id || "").trim();
-      const category = String(row.category || "project_dev").trim().toLowerCase();
-      const subject = String(row.subject || "self").trim();
-      const attribute = String(
-        row.attribute || row.sub_category || (row.key ? String(row.key).split(".").slice(1).join(".") : "note")
-      ).trim();
-      const key = String(row.key || `${subject}.${attribute}`).trim();
-      const value = String(row.value ?? row.content ?? "").trim();
-      const status = String(row.confirmation_status || row.status || "").trim().toLowerCase();
-      const defaultSens = CATEGORY_DEFAULT_SENSITIVITY[category] || "personal";
-      const rawSens = String(row.sensitivity_level || row.sensitivity || defaultSens).trim().toLowerCase();
-      const isRevoked = parseBool(row.is_revoked);
-
-      if (!memoryId || seenIds.has(memoryId) || !value) continue;
-      if (PROHIBITED_CATEGORIES.has(category) || rawSens === "prohibited" || defaultSens === "prohibited") continue;
-      if (hasFormulaInjection(value) || hasSecretContent(value)) continue;
-      if (hasFormulaInjection(key) || hasSecretContent(key)) continue;
-
-      // H-2 P0: Prevent sensitivity downgrade below category baseline
-      const effectiveSensitivity =
-        ALLOWED_RETRIEVAL_TIERS.has(rawSens) &&
-        (SENSITIVITY_RANK[rawSens] ?? 0) >= (SENSITIVITY_RANK[defaultSens] ?? 0)
-          ? rawSens
-          : defaultSens;
-
-      seenIds.add(memoryId);
-      normalized.push({
-        memory_id: memoryId,
-        category,
-        subject,
-        attribute,
-        key,
-        value,
-        confirmation_status: status || "pending",
-        sensitivity_level: effectiveSensitivity,
-        is_revoked: isRevoked,
-        version: Math.max(1, Number(row.version) || 1),
-        entity_id: row.entity_id || null,
-        last_verified_at: row.last_verified_at || row.updated_at || row.recorded_at || null,
-        source_label: String(row.source_label || row.source_id || "Google Memory Core"),
-        __rowNumber: row.__rowNumber,
-        __tabName: sourceTab,
-        __headers: table.headers,
-        __rawRow: row
-      });
-    }
-    return normalized;
-  }
+  const { invalidateCache, readTabTable, readTabRows, appendTabRow, updateTabRow } = makeSheets({
+    cacheTtlMs, fetchFn, now, oauthClient, spreadsheetId
+  });
+  const { loadNormalizedMemories } = makeMemoryRows({ readTabTable });
 
   async function retrieveContext({
     query,
@@ -570,13 +354,6 @@ export function createLiveGoogleMemoryCore({
       count: Math.min(filtered.length, safeLimit),
       items: filtered.slice(0, safeLimit)
     };
-  }
-
-  function resolveCandidateStatus(r) {
-    const raw = String(r.review_status || r.status || "").trim().toLowerCase();
-    if (raw) return raw;
-    if (String(r.reviewed_at || "").trim()) return "reviewed";
-    return "pending";
   }
 
   async function listCandidates({ status = "pending" } = {}) {
