@@ -1,8 +1,10 @@
 import { addAfter } from "./now-after.js";
 import { addFinish } from "./now-finish.js";
+import { addHate } from "./now-hate.js";
 import { CARD_HTML, OVERLAY_HTML, optBtn } from "./now-html.js";
 import { addStore } from "./now-store.js";
 import { addSync } from "./now-sync.js";
+import { addTime } from "./now-time.js";
 import { addTimer } from "./now-timer.js";
 import { mountOverdue } from "./overdue-board.js";
 import { moment } from "./overdue-model.js";
@@ -10,7 +12,7 @@ import { mountPhoneAlarm, phoneView } from "./phone-alarm.js";
 import { mountPhoneUpdate } from "./phone-update.js";
 import { mountReplan } from "./replan-board.js";
 import { getDayStart, group, setFinishedSteps } from "./tasks-model.js";
-import { WANTS, wantOf, wantSvg, artLabel, artNames, artOf, plantImage } from "./pixel-ui.js";
+import { artLabel, artNames, artOf, plantImage } from "./pixel-ui.js";
 import * as PX from "./pixel-plants.js";
 import { isNight, mountSky } from "./sky.js";
 import { mountSuggest } from "./suggest-board.js";
@@ -18,7 +20,6 @@ import { mountToday } from "./today-board.js";
 import {
   DEFAULT_REWARD,
   MAX_WISHES,
-  PLANS,
   cleanWishes,
   dueText,
   esc,
@@ -31,18 +32,10 @@ import {
   pickCurrent,
   pickQueue,
   pickWish,
-  firstStep,
-  splitPrompt,
-  cleanFirst,
-  putFirst,
-  planLabel,
   plantText,
   safeHttpUrls,
   stripHttpUrls,
-  tidy,
-  pauseRun,
   resumeRun,
-  runElapsedMs,
   todayKst,
   runsToday,
   todayTopTasks,
@@ -110,14 +103,16 @@ export function mountNow({
 
   // What the parts share: the app's tools, the screen, and each part's own state and functions.
   const hub = {
-    tasks, onNavigateToday, onFiveEnd, onDayStart, nowFn, storage, uuid, connected, api, ovRoot,
-    $c, $o, say, buzz, readyAudio, ringBell, finText, render,
+    tasks, onNavigateToday, onNavigateRecovery, onFiveEnd, onDayStart, nowFn, storage, uuid,
+    connected, api, ovRoot, $c, $o, say, buzz, readyAudio, ringBell, finText, render,
   };
   addStore(hub);
   addSync(hub);
   addTimer(hub);
   addFinish(hub);
   addAfter(hub);
+  addHate(hub);
+  addTime(hub);
 
   let weather = "";
   let currentKey = "";
@@ -127,12 +122,10 @@ export function mountNow({
   // The phone notice carries the plant as a picture, so it is also painted off screen.
   const plantCanvas = Object.assign(document.createElement("canvas"), { width: 32, height: 42 });
   // What the today tab puts on the card in place of the usual task.
-  let instead = null;
+  hub.instead = null;
   let awayAt = 0;
   let toastTimer = null;
   let toastUndo = null;
-  let wantMin = 30;
-  let useMin = 30;
   hub.pass = [];
   let audioCtx = null;
   let shownDay = todayKst(nowFn());
@@ -417,20 +410,20 @@ export function mountNow({
       chosen: Boolean(front),
       ready: !unavailableTasks && (!connected() || tState.liveMode),
     });
-    instead =
+    hub.instead =
       unavailableTasks || greet || inUse || front
         ? null
         : daily.card({ task: x, title: step?.t ?? x?.t, left: todayLeft, done: todayDone });
     // Nothing left today: say whether something was done, and offer what is written down.
     const idle =
-      !unavailableTasks && !greet && !inUse && !front && !x && !todayLeft && mode !== "rest" && !instead?.big && !rp.finished && !rp.open;
+      !unavailableTasks && !greet && !inUse && !front && !x && !todayLeft && mode !== "rest" && !hub.instead?.big && !rp.finished && !rp.open;
     const counted = !connected() || (hub.serverAvailable && hub.countedDay === today);
     if (idle && counted) {
       const text = mode === "low" ? todayDone && "이만하면 충분해요" : todayDone ? "이제 마음 편히 쉬어도 돼요" : "화분은 그대로 있어요";
-      if (text) instead = { ...instead, plant: { ...instead?.plant, text } };
+      if (text) hub.instead = { ...hub.instead, plant: { ...hub.instead?.plant, text } };
     }
     suggest.sync(idle && !reviewing);
-    renderPlant(todayDone, todayLeft, instead?.plant);
+    renderPlant(todayDone, todayLeft, hub.instead?.plant);
     $c("other").textContent = "다른 일";
     $c("hate").textContent = "하기 싫어";
     const didMin = x && hub.L.timer.ms[x.id] ? Math.floor(hub.L.timer.ms[x.id] / 60_000) : -1;
@@ -491,20 +484,20 @@ export function mountNow({
       $c("hate").hidden = !x || Boolean(hub.L.timer.run);
     }
 
-    if (instead) {
-      if (instead.head) $c("nh").textContent = instead.head;
-      if (instead.big) {
-        $c("why").textContent = instead.why;
-        $c("big").textContent = instead.big;
-        $c("big").className = instead.big.length > 18 ? "long" : "";
-        $c("big").disabled = instead.fin[1] !== "five";
-        $c("big").setAttribute("aria-label", instead.big);
-        $c("sub").textContent = instead.line;
+    if (hub.instead) {
+      if (hub.instead.head) $c("nh").textContent = hub.instead.head;
+      if (hub.instead.big) {
+        $c("why").textContent = hub.instead.why;
+        $c("big").textContent = hub.instead.big;
+        $c("big").className = hub.instead.big.length > 18 ? "long" : "";
+        $c("big").disabled = hub.instead.fin[1] !== "five";
+        $c("big").setAttribute("aria-label", hub.instead.big);
+        $c("sub").textContent = hub.instead.line;
         $c("g1").innerHTML = "";
-        finText(instead.fin[0], Boolean(instead.water));
+        finText(hub.instead.fin[0], Boolean(hub.instead.water));
       }
       for (const id of ["other", "hate"]) {
-        const own = instead[id];
+        const own = hub.instead[id];
         if (own) $c(id).textContent = own[0];
         if (own || own === null) $c(id).hidden = !own;
       }
@@ -771,7 +764,7 @@ export function mountNow({
       return;
     }
     hub.L.timer.peek = false;
-    const own = instead?.fin?.[1];
+    const own = hub.instead?.fin?.[1];
     if (own === "cat") return hub.openLounge();
     if (own === "five") return hub.startFiveMin(hub.currentView.task.id);
     if (own && own !== "add") return own();
@@ -784,7 +777,7 @@ export function mountNow({
   };
 
   $c("other").onclick = () => {
-    if (instead?.other) return instead.other[1]();
+    if (hub.instead?.other) return hub.instead.other[1]();
     if (!hub.currentView?.task) return;
     hub.pass.push(hub.currentView.task.id);
     hub.L.timer.last = front = null;
@@ -800,313 +793,6 @@ export function mountNow({
 
   $c("big").onclick = () => {
     if (hub.currentView?.task) tasks.edit?.(hub.currentView.task.id);
-  };
-
-  // Plan picker dialog
-  $o("plb").onclick = () => {
-    const k = PLANS.findIndex((p) => p[0] === hub.L.plan.w && p[1] === hub.L.plan.r);
-    $o("tl").innerHTML =
-      PLANS.map(
-        ([w, r, note], i) =>
-          `<button type="button" class="pk" role="radio" data-pl="${i}" aria-checked="${i === k}"><i></i><span><b>${planLabel({ w, r })}</b>${note ? `<span>${note}</span>` : ""}</span></button>`,
-      ).join("") +
-      `<button type="button" class="pk" role="radio" data-pl="own" aria-checked="${k < 0}"><i></i><span><b>직접 정하기</b>${k < 0 ? `<span>${planLabel(hub.L.plan)}</span>` : ""}</span></button>`;
-    $o("own").hidden = true;
-    $o("tim").showModal();
-  };
-  $o("timx").onclick = () => $o("tim").close();
-  const applyPlan = (w, r) => {
-    hub.L.plan = { w, r };
-    hub.L.timer.rem = null;
-    const now = nowFn();
-    if (hub.L.timer.run) {
-      const R = hub.L.timer.run;
-      const next = { id: R.id, at: now, ...(w ? { end: now + w * 60_000, dur: w * 60_000 } : {}) };
-      hub.L.timer.ms[R.id] = (hub.L.timer.ms[R.id] || 0) + runElapsedMs(R, now);
-      hub.L.timer.run = R.hz ? pauseRun(next, now) : next;
-    }
-    $o("tim").close();
-    hub.queueStateChange(["plan", "timer"]);
-    render();
-  };
-  $o("tl").onclick = (e) => {
-    const b = e.target.closest("[data-pl]");
-    if (!b) return;
-    if (b.dataset.pl !== "own") {
-      const p = PLANS[Number(b.dataset.pl)];
-      return applyPlan(p[0], p[1]);
-    }
-    $o("tl").querySelectorAll(".pk").forEach((q) => q.setAttribute("aria-checked", String(q === b)));
-    $o("own").hidden = false;
-    $o("ow").value = String(hub.L.plan.w || 25);
-    $o("or").value = String(hub.L.plan.r || 5);
-    $o("ow").focus();
-  };
-  $o("own").onsubmit = (e) => {
-    e.preventDefault();
-    applyPlan(
-      Math.min(180, Math.max(1, Math.round(Number($o("ow").value) || 25))),
-      Math.min(60, Math.max(1, Math.round(Number($o("or").value) || 5))),
-    );
-  };
-
-  // Hate dialog
-  function renderNoForm() {
-    const t = tidy($o("wt").value);
-    const kind = wantOf(t);
-    $o("wca").innerHTML = WANTS.map(([w, , rows]) => `<button type="button" data-pick="${w}" aria-pressed="${w === kind}">${wantSvg(rows)}${w}</button>`).join("");
-    // What was typed before stays one press away.
-    $o("wch").innerHTML = hub.L.wants.filter((w) => !WANTS.some(([name]) => name === w)).map((w) => optBtn("pick", w, w, w === t)).join("");
-    $o("wmh").innerHTML = [15, 30, 60].map((m, i) => `<button type="button" data-len="${m}" aria-pressed="${m === wantMin}">${"<i></i>".repeat(i + 1)}${hm(m)}</button>`).join("");
-    $o("nog").textContent = t ? `${t} ${hm(wantMin)} 걸고 실행하기` : "실행하기";
-    $o("nog").disabled = !t;
-  }
-  function renderUseForm() {
-    const bank = hub.getBank();
-    const t = tidy($o("ut").value);
-    $o("uch").innerHTML = hub.L.wants.map((w) => optBtn("pick", w, w, w === t)).join("");
-    const choices = [...new Set([15, 30, 60, bank])].filter((m) => m > 0 && m <= bank).sort((a, b) => a - b);
-    if (choices.length && !choices.includes(useMin)) useMin = choices[0];
-    $o("umh").innerHTML = choices.map((m) => optBtn("len", m, hm(m), m === useMin)).join("");
-    $o("usg").textContent = t && bank > 0 ? `${t} ${hm(useMin)} 쓰기` : "쓰기";
-    $o("usg").disabled = !t || bank <= 0;
-  }
-
-  let firstTarget;
-  $c("hate").onclick = () => {
-    if (instead?.hate) return instead.hate[1]();
-    const x = hub.currentView?.task;
-    if (!x) return;
-    const left = hub.getPostponeLeft();
-    $o("skip").disabled = !left;
-    $o("skn").textContent = left
-      ? `내일로 옮겨요. 오늘 ${left}번 남음`
-      : connected() && !hub.serverAvailable
-        ? "횟수를 확인할 수 없어요"
-        : "오늘은 3번 다 썼어요";
-    const rw = hub.L.rewards[x.id];
-    $o("wt").value = rw?.t || "";
-    wantMin = rw?.m || 30;
-    renderNoForm();
-    $o("pick").hidden = false;
-    $o("nof").hidden = true;
-    targetFirst(hub.currentView);
-    showAsking(false);
-    $o("fsp").hidden = true;
-    $o("noh").textContent = "하기 싫어";
-    $o("okt").textContent = "괜찮아!";
-    $o("no").showModal();
-    $o("lazy").focus();
-  };
-  $o("nox").onclick = () => $o("no").close();
-  $o("want").onclick = () => {
-    $o("pick").hidden = true;
-    $o("nof").hidden = false;
-    $o("okt").textContent = "같이 걸자!";
-    $o("wt").focus();
-  };
-  $o("prev").onclick = () => {
-    $o("nof").hidden = true;
-    $o("pick").hidden = false;
-    $o("okt").textContent = "괜찮아!";
-    $o("want").focus();
-  };
-  $o("again").onclick = () => {
-    $o("no").close();
-    onNavigateRecovery();
-  };
-  $o("lazy").onclick = () => {
-    $o("no").close();
-    hub.startFiveMin(firstTarget.id);
-  };
-
-  function editFirst(editing) {
-    $o("fsv").hidden = editing;
-    $o("fse").hidden = !editing;
-    $o("fst").hidden = editing;
-    $o("fsg").disabled = editing && !$o("fsi").value.trim();
-    if (editing) {
-      $o("fsi").focus();
-      $o("fsi").select();
-    } else $o("fsa").focus();
-  }
-
-  function targetFirst(view) {
-    const { task, step, key } = view;
-    firstTarget = { id: task.id, key, title: step?.t ?? task.t, of: step ? task.t : "" };
-  }
-
-  // The owner asks an AI outside the app, which splits the task into subtasks. The app
-  // only copies the words and reads the tasks again when the owner comes back.
-  const ASK_WAIT = 30 * 60_000;
-  let asking = false;
-  let asked = null;
-  let fetching = false;
-  function showAsking(on) {
-    asking = on;
-    $o("fsp").classList.toggle("asking", on);
-    $o("fsr").hidden = !on;
-    $o("fsh").textContent = "";
-    $o("fsg").textContent = on ? "지피티 열기" : "이것만 하기";
-    $o("fsm").textContent = on ? "다시 복사" : "AI에게 부탁하기";
-    $o("fsm").hidden = !connected();
-    $o("fsc").textContent = on ? "다시 불러오기" : "내가 정하기";
-  }
-  async function askAi() {
-    const x = liveTasks(tasks.getState().items).find((t) => t.id === firstTarget.id);
-    if (!x) return $o("no").close();
-    const { of, title } = firstTarget;
-    asked = { id: x.id, at: nowFn(), had: x.sub.map((s) => s.id) };
-    const text = splitPrompt({
-      title: x.t,
-      step: of ? title : "",
-      others: x.sub.map((s) => s.t).filter((t) => !of || t !== title),
-      rank: x.rank,
-      date: x.d,
-    });
-    showAsking(true);
-    $o("fsq").textContent = x.t;
-    $o("fsr").textContent = text;
-    let copied = true;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      copied = false;
-    }
-    if (!asking) return;
-    $o("fsa").textContent = copied ? "프롬프트를 복사했어요" : "아래 글을 복사해 주세요";
-    $o("fsh").textContent = "지피티에 붙여 넣고 돌아오면 먼저 할 것이 여기에 떠요.";
-    $o("fsa").focus();
-  }
-  async function fetchSplit() {
-    if (!asked || fetching) return;
-    const { id } = asked;
-    const showing = () => $o("no").open && !$o("fsp").hidden && $o("fse").hidden && firstTarget.id === id;
-    if (nowFn() - asked.at > ASK_WAIT && !(showing() && asking)) return void (asked = null);
-    fetching = true;
-    if (showing() && asking) $o("fsh").textContent = "불러오는 중이에요.";
-    try {
-      await tasks.load();
-    } finally {
-      fetching = false;
-    }
-    if (asked?.id !== id) return;
-    const state = tasks.getState();
-    const x = liveTasks(state.items).find((t) => t.id === id);
-    const added = !state.blocked && x ? x.sub.filter((s) => !asked.had.includes(s.id)).length : 0;
-    // The AI may still be adding, so the next return reads again.
-    if (added) asked.had = x.sub.map((s) => s.id);
-    if (!showing()) return;
-    if (added && hub.currentView?.task?.id === id) {
-      targetFirst(hub.currentView);
-      suggestFirst();
-      $o("fsh").textContent = `하위 할 일 ${added}개가 추가됐어요. 이것부터 하면 돼요.`;
-    } else if (asking) {
-      $o("fsh").textContent = state.blocked
-        ? "할 일을 불러오지 못했어요. 잠시 뒤에 다시 불러와 주세요."
-        : x
-          ? "아직 추가된 게 없어요. 지피티가 다 했는지 보고 다시 불러와 주세요."
-          : "이 할 일을 찾지 못했어요. 끝냈거나 지워졌을 수 있어요.";
-    }
-  }
-
-  function suggestFirst() {
-    const { title, of } = firstTarget;
-    showAsking(false);
-    $o("pick").hidden = true;
-    $o("fsp").hidden = false;
-    $o("noh").textContent = "작은 첫 행동";
-    $o("fsq").textContent = of || title;
-    $o("fsa").textContent = $o("fsi").value = firstStep(hub.L.firsts, title, Boolean(of)) || "필요한 것만 꺼내 놓기";
-    editFirst(false);
-  }
-
-  $o("how1").onclick = suggestFirst;
-  $o("fsm").onclick = askAi;
-  $o("fsc").onclick = () => {
-    if (asking) return fetchSplit();
-    $o("fsh").textContent = "";
-    editFirst(true);
-  };
-  $o("fsi").oninput = () => { $o("fsg").disabled = !$o("fsi").value.trim(); };
-  $o("fsb").onclick = () => {
-    if (asking || !$o("fse").hidden) return suggestFirst();
-    $o("fsp").hidden = true;
-    $o("pick").hidden = false;
-    $o("noh").textContent = "하기 싫어";
-    $o("how1").focus();
-  };
-  $o("fsp").onsubmit = (e) => {
-    e.preventDefault();
-    if (asking) {
-      window.open("https://chatgpt.com/", "_blank", "noopener");
-      return;
-    }
-    const { id, key, title } = firstTarget;
-    const suggestion = $o("fsa").textContent;
-    const action = $o("fse").hidden ? suggestion : cleanFirst($o("fsi").value);
-    if (!action) return;
-    if (action !== suggestion && title.trim() && title.length <= 100) {
-      hub.L.firsts = putFirst(hub.L.firsts, title, action);
-      hub.queueStateChange(["firsts"]);
-    }
-    $o("no").close();
-    hub.startFiveMin(id, null, { k: key, t: action });
-  };
-  $o("skip").onclick = () => {
-    $o("no").close();
-    hub.postponeTask(hub.currentView?.task);
-  };
-  $o("wt").oninput = renderNoForm;
-  $o("no").onclick = (e) => {
-    const b = e.target.closest("[data-pick],[data-len]");
-    if (!b) return;
-    if (b.dataset.pick) $o("wt").value = b.dataset.pick;
-    else wantMin = Number(b.dataset.len);
-    renderNoForm();
-  };
-  $o("nof").onsubmit = (e) => {
-    e.preventDefault();
-    const x = hub.currentView?.task;
-    if (!x) return;
-    const t = tidy($o("wt").value);
-    if (t) {
-      hub.L.rewards[x.id] = { t: t.slice(0, 40), m: wantMin };
-      hub.L.wants = learnWant(hub.L.wants, t.slice(0, 40));
-      hub.queueStateChange(["rewards", "wants"]);
-    }
-    $o("no").close();
-    hub.beginRun(x.id);
-  };
-
-  // Use bank dialog
-  $c("bank").onclick = () => {
-    const bank = hub.getBank();
-    if (bank <= 0) return;
-    $o("ut").value = hub.L.wants[0] || "";
-    useMin = Math.min(30, bank);
-    renderUseForm();
-    $o("use").showModal();
-  };
-  $o("usx").onclick = () => $o("use").close();
-  $o("ut").oninput = renderUseForm;
-  $o("use").onclick = (e) => {
-    const b = e.target.closest("[data-pick],[data-len]");
-    if (!b) return;
-    if (b.dataset.pick) $o("ut").value = b.dataset.pick;
-    else useMin = Number(b.dataset.len);
-    renderUseForm();
-  };
-  $o("usf").onsubmit = async (e) => {
-    e.preventDefault();
-    const t = tidy($o("ut").value);
-    if (!t || useMin > hub.getBank()) return;
-    hub.L.wants = learnWant(hub.L.wants, t.slice(0, 40));
-    hub.openPlay(t.slice(0, 40), useMin);
-    await hub.recordSpend(t.slice(0, 40), useMin);
-    hub.queueStateChange(["wants", "timer"]);
-    $o("use").close();
-    render();
   };
 
   // Garden, forest and mountain: their file is read the first time they are opened.
@@ -1267,7 +953,7 @@ export function mountNow({
     hub.visit();
     hub.refreshFromServer();
     daily.load();
-    fetchSplit();
+    hub.fetchSplit();
   });
 
   // An app left open counts as opened again on the first touch of another day.
