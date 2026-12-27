@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
             else if (web.canGoBack()) web.goBack();
             else moveTaskToBack(true);
         });
+        Updater.changed = () -> runOnUiThread(this::tell);
         if (state == null || web.restoreState(state) == null) web.loadUrl("https://" + HOST + "/");
         // Reopened from the list of recent apps, the old intent comes along once more.
         if (state == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
@@ -157,6 +158,11 @@ public class MainActivity extends Activity {
         super.onResume();
         visible = true;
         Notices.manager(this).cancel(Phone.BELL);
+        // Back from the phone's settings, where installing had to be allowed.
+        if (Updater.step().equals("allow")) {
+            if (getPackageManager().canRequestPackageInstalls()) Updater.start(getApplicationContext());
+            else Updater.set("");
+        }
         tell();
     }
 
@@ -177,6 +183,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        Updater.changed = null;
         web.destroy();
         super.onDestroy();
     }
@@ -428,6 +435,7 @@ public class MainActivity extends Activity {
                         .put("asked", store.getBoolean("asked", false))
                         .put("song", store.getString("songName", ""))
                         .put("picked", !store.getString("song", "").isEmpty())
+                        .put("update", Updater.step())
                         .put("hearing", hearing).toString();
             } catch (JSONException e) {
                 throw new IllegalStateException(e);
@@ -448,6 +456,25 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean files() {
             return true;
+        }
+
+        /** The page compares this with the version that lies next to it. */
+        @JavascriptInterface
+        public int version() {
+            return (int) Updater.version(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void update() {
+            runOnUiThread(() -> {
+                if (getPackageManager().canRequestPackageInstalls()) {
+                    Updater.start(getApplicationContext());
+                    return;
+                }
+                Updater.set("allow");
+                open(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            });
         }
 
         /** The task of a tapped notice, once. */

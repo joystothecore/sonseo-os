@@ -35,6 +35,7 @@ final class Phone {
     /** Ids below any minute a task can be due in. */
     static final int TEST = 1;
     static final int BELL = 2;
+    static final int UPDATED = 3;
     /** An alarm missed while the phone was off still rings when it is this recent. */
     private static final long LATE_MS = 10 * MINUTE;
     private static final long SYNC_MS = 15 * MINUTE;

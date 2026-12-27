@@ -26,6 +26,11 @@ public class AlarmReceiver extends BroadcastReceiver {
             case OFF -> {
                 if (a != null) stop(c, a);
             }
+            case Updater.RESULT -> Updater.result(c, intent);
+            case Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                Updater.replaced(c);
+                Phone.ring(c);
+            }
             // The time has come, or the phone restarted and dropped every alarm.
             default -> Phone.ring(c);
         }

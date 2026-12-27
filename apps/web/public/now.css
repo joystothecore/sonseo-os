@@ -1715,6 +1715,7 @@ dialog::backdrop {
 }
 
 /* Phone alarm */
+#upl,
 #alr {
   max-width: 692px;
   margin: 0 auto 14px;
@@ -1729,9 +1730,15 @@ dialog::backdrop {
   font-size: 16px;
   font-weight: 600;
 }
+#upl {
+  min-height: 60px;
+}
+#upl[hidden],
+#upl button[hidden],
 #alr[hidden] {
   display: none;
 }
+#upl button,
 #alr button {
   min-height: 46px;
   font-size: 17px;
@@ -3668,6 +3675,7 @@ dialog {
     min-height: var(--now-height, 362px);
     margin-bottom: 3px;
   }
+  #upl,
   #alr,
   #rps {
     width: calc(100% - 6px);

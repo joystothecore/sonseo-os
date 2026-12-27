@@ -1,6 +1,7 @@
 import { mountOverdue } from "./overdue-board.js";
 import { moment } from "./overdue-model.js";
 import { mountPhoneAlarm, phoneView } from "./phone-alarm.js";
+import { mountPhoneUpdate } from "./phone-update.js";
 import { mountReplan } from "./replan-board.js";
 import { getDayStart, group, off, realDate, setDayStart, setFinishedSteps } from "./tasks-model.js";
 import { WANTS, wantOf, wantSvg, artLabel, artNames, artOf, lightRing, plantImage, ringSvg } from "./pixel-ui.js";
@@ -157,7 +158,7 @@ export function mountNow({
   <div id="til" hidden>
   <button type="button" data-go="0"><svg viewBox="0 0 20 20" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 3.75H2.5V6.25H5zM17.5 3.75H7.5V6.25H17.5zM5 8.75H2.5V11.25H5zM17.5 8.75H7.5V11.25H17.5zM5 13.75H2.5V16.25H5zM17.5 13.75H7.5V16.25H17.5z"/></svg><span id="ti0"></span></button>
   <button type="button" data-go="3"><svg viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM0 1h1v1h-1zM7 1h1v1h-1zM0 2h1v1h-1zM3 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM0 6h1v1h-1zM7 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1z"/></svg><span id="ti3"></span></button>
-</div></section><div id="alr" hidden><span>제시간에 알려 줄까요?</span><button type="button">알림 켜기</button></div><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>${TODAY_CARDS}`;
+</div></section><div id="upl" role="status" hidden><span></span><button type="button"></button></div><div id="alr" hidden><span>제시간에 알려 줄까요?</span><button type="button">알림 켜기</button></div><div id="rps" hidden><span id="rpt"></span><button type="button" id="rpb"></button></div>${TODAY_CARDS}`;
 
   ovRoot.innerHTML = `<link rel="stylesheet" href="/now.css">
 <section id="foc" aria-label="하는 중" hidden><div class="fi">
@@ -1823,6 +1824,7 @@ ${TODAY_DIALOGS}<div id="toast" role="status" hidden><span></span><button type="
     });
   }
   const alarm = mountPhoneAlarm({ overlay: $o, line: $c("alr"), say, buzz, render, act: answer });
+  mountPhoneUpdate({ line: $c("upl"), buzz });
   function showTasks(tab) {
     tasks.showList(tab);
     onNavigateTasks();

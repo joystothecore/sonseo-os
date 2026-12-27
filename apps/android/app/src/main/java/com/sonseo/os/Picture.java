@@ -13,6 +13,7 @@ import android.util.SizeF;
 
 import java.time.Instant;
 import java.time.ZonedDateTime;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -82,7 +83,9 @@ final class Picture {
         try {
             return Typeface.createFromAsset(c.getAssets(), name);
         } catch (RuntimeException e) {
-            return big;
+            // A version that came through the app itself has them from the one before.
+            File kept = new File(c.getFilesDir(), name);
+            return kept.exists() ? Typeface.createFromFile(kept) : big;
         }
     }
 
