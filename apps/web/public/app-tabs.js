@@ -1,6 +1,7 @@
 // Moving between the tabs: the menus, a swipe, and the name at the top.
 import { $, boards, showToast, state } from "./app-base.js";
-import { loadS2DeliveryStatus, readForTab } from "./app.js";
+import { loadS2DeliveryStatus } from "./app-notify.js";
+import { readForTab } from "./app.js";
 
 const TAB_ORDER = ["today", "tasks", "calendar", "memo", "status"];
 // Screens without their own place in the menu light up the tab they open from.
