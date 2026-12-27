@@ -18,9 +18,9 @@ function openPage(hostname, reply = async () => Response.json(answer)) {
 }
 
 function appFetch(window, now = 500) {
-  const js = read("app.js");
+  const js = read("app-base.js");
   const from = js.indexOf("let earlyTasks");
-  const code = js.slice(from, js.indexOf("const TAB_ORDER", from));
+  const code = js.slice(from, js.indexOf("export function formatMemoTimestampKst", from)).replace(/^export /gm, "");
   const asked = [];
   const fetch = async (path, opts) => {
     asked.push([path, opts.method ?? "GET"]);

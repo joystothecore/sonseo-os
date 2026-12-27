@@ -75,6 +75,6 @@ test("opening the tab waits for the reading already under way, but not for other
 
 test("the app reads the calendar once the first screen is there", () => {
   const js = read("app.js");
-  const sync = js.slice(js.indexOf("async function syncWithBackend"), js.indexOf("// A tap on the name"));
+  const sync = js.slice(js.indexOf("async function syncWithBackend"), js.indexOf("function wireEvents"));
   assert.match(sync, /first\.then\(\(\) => \{\s*uncover\(\);[\s\S]*?calendar\?\.load\(\)/);
 });

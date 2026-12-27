@@ -4,204 +4,24 @@ import { readWeather, weatherHtml } from "./weather.js";
 import { mountCalendar } from "./calendar-board.js";
 import { mountMemos } from "./memo-board.js";
 import { lineIcon } from "./pixel-ui.js";
+import {
+  $, apiFetch, boards, escapeHtml, formatMemoTimestampKst, getTodayKstString, MEMORY_CATEGORIES_META,
+  MEMORY_CATEGORY_LABEL_MAP, MEMORY_CATEGORY_MAP, readOr, showToast, state
+} from "./app-base.js";
+
 /**
  * SONSEO OS mobile and PC PWA client
  * Same-origin `/api/*` via Cloudflare Pages Functions Service Binding on *.pages.dev,
  * with clean synthetic offline fallback. Memory-only state (never uses browser storage).
  */
 
-const SCREEN_VERSION = "63";
-function screenReady() {
-  if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
-  try {
-    const key = "screen.reload." + SCREEN_VERSION;
-    if (!sessionStorage.getItem(key)) {
-      sessionStorage.setItem(key, "1");
-      location.reload();
-      return false;
-    }
-  } catch {}
-  document.body.textContent = "새 버전을 받는 중이에요. 앱을 닫았다 다시 열어 주세요";
-  return false;
-}
-
-if (screenReady()) startApp();
-function startApp() {
-const DEFAULT_API_BASE =
-  typeof window !== "undefined" && window.location.hostname.endsWith(".pages.dev")
-    ? ""
-    : "http://127.0.0.1:8787";
-
-const KST_OFFSET_MS = 9 * 3600 * 1000;
-
-function getTodayKstString() {
-  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
-}
-
-const MEMORY_CATEGORIES_META = [
-  { id: "project_dev", label: "프로젝트 · 개발", desc: "진행 중인 개발·기술 스택" },
-  { id: "profile_preference", label: "성향 · 취향", desc: "선호·생활 스타일·습관" },
-  { id: "work_study_goal", label: "업무 · 학습 · 목표", desc: "업무 계획·장기 목표" },
-  { id: "health_medication", label: "건강 · 정신건강 · 복용약", desc: "컨디션·복용약·수면·케어" },
-  { id: "family_relationship", label: "가족 · 인간관계", desc: "소중한 사람·관계 메모" },
-  { id: "finance", label: "재정 (일반)", desc: "예산·생활비·저축 목표" }
-];
-const MEMORY_CATEGORY_MAP = Object.fromEntries(MEMORY_CATEGORIES_META.map((c) => [c.id, c]));
-const MEMORY_CATEGORY_LABEL_MAP = Object.fromEntries(MEMORY_CATEGORIES_META.map((c) => [c.id, c.label]));
-
-const state = {
-  apiBase: DEFAULT_API_BASE,
-  devJwt: "", // Memory-only (never persisted)
-  energyMode: "normal", // "normal" | "low" | "rest"
-  liveConnected: false,
-  sessionId: null,
-  activeTab: "today",
-  selectedEvent: null,
-  memosByEvent: {},
-  savedMemos: [],
-  subTodosByEvent: {
-    evt_m5_test: [
-      { text: "M5-01 Shared Profile 생성 (비민감 전용 확인)", done: false },
-      { text: "M5-02 작업별 Context Package 포함/제외 확인 및 승인", done: false },
-      { text: "M5-03/04 ChatGPT·Gemini 공식 앱에 붙여넣기 후 이어가기", done: false },
-      { text: "M5-05 작업 결과 2~3줄 기억 후보(pending)로 환류", done: false }
-    ]
-  },
-  events: [
-    {
-      id: "evt_syn_001",
-      start: "09:30",
-      end: "11:00",
-      summary: "M1 백엔드 API 스키마 점검",
-      category: "work",
-      isFocus: false,
-      location: null
-    },
-    {
-      id: "evt_syn_002",
-      start: "13:00",
-      end: "14:30",
-      summary: "UI 테마 토큰 & 피그마 뼈대 커스텀",
-      category: "work",
-      isFocus: false,
-      location: "근처 카페 (합성)"
-    },
-    {
-      id: "evt_m5_test",
-      start: "15:00",
-      end: "16:00",
-      summary: "[M5 테스트] 공식 AI 앱 맥락 공유 시나리오 점검",
-      category: "focus",
-      isFocus: true,
-      location: null
-    },
-    {
-      id: "evt_syn_003",
-      start: "16:30",
-      end: "17:30",
-      summary: "동네 산책 & 커피 리프레시",
-      category: "health",
-      isFocus: false,
-      location: null
-    }
-  ],
-  approvals: [],
-  recovery: {
-    id: null,
-    title: "못 시작해도 괜찮아요. 딱 5분만 열어봐요.",
-    last_checkpoint: "완벽하게 끝낼 필요 없이, 화면만 켜고 첫 줄만 보는 게 오늘 목표예요.",
-    first_tiny_step: "이것만 5분 시작하면 → 따뜻한 음료 + 10분 휴식!",
-    reward_hint: "작은 보상과 연결하면 뇌의 시작 저항이 절반으로 줄어들어요."
-  },
-  memories: [],
-  memoryCategoryCounts: {},
-  memoryTotalCount: 0,
-  selectedMemoryCategory: "all",
-  memorySearchQuery: "",
-  activeMemoryModal: null, // { mode: "category", categoryId } | { mode: "search", query }
-  memoryModalFilter: "",
-  editingMemory: null,
-  candidateVisibleLimit: 20,
-  candidates: [],
-  chatHistory: [
-    {
-      role: "assistant",
-      content: "안녕하세요! 일정이나 할 일을 말해 주면 넣어 줄게요."
-    }
-  ],
-  timerHistory: [],
-  timerSummary: {
-    total_count: 0,
-    completed_count: 0,
-    incomplete_count: 0,
-    completion_rate_pct: 0,
-    top_abort_reasons: []
-  },
-  m5PkgHistory: [],
-  notifications: [],
-  aiServerAvailable: false,
-  geminiPaidAvailable: false,
-  aiDefaultProvider: "openai_api",
-  aiUseAllLifeMemories: true,
-  aiSending: false,
-  lastSyncError: null
-};
-
-function $(id) {
-  return document.getElementById(id);
-}
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function showToast(msg) {
-  const el = $("toast");
-  // An open window covers the page, so the message goes inside it.
-  const host = [...document.querySelectorAll("dialog.modal[open]")].at(-1) ?? document.body;
-  if (el.parentElement !== host) host.append(el);
-  el.textContent = msg;
-  el.classList.remove("hidden");
-  clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add("hidden"), 2600);
-}
-
 function applyEnergyMode(mode) {
   state.energyMode = mode;
   document.querySelectorAll(".energy-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.energy === mode);
   });
-  tasks.setEnergy(mode);
-  calendar?.render();
-}
-
-// Asked for by index.html before this file arrived. Good for one read while the app opens.
-let earlyTasks = window.earlyTasks;
-async function apiFetch(path, opts = {}) {
-  const { timeoutMs = 8000, ...fetchOpts } = opts;
-  if (earlyTasks && path === "/api/tasks" && !fetchOpts.method) {
-    const early = earlyTasks;
-    earlyTasks = null;
-    const res = performance.now() < 30_000 ? await early.catch(() => null) : null;
-    if (res?.ok) return res;
-  }
-  const headers = { "content-type": "application/json", ...(fetchOpts.headers || {}) };
-  if (state.devJwt) {
-    headers["cf-access-jwt-assertion"] = state.devJwt;
-  }
-  const res = await fetch(`${state.apiBase}${path}`, {
-    credentials: "same-origin",
-    ...fetchOpts,
-    headers,
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
+  boards.tasks.setEnergy(mode);
+  boards.calendar?.render();
 }
 
 const TAB_ORDER = ["today", "tasks", "calendar", "memo", "status"];
@@ -232,10 +52,10 @@ function switchTab(tabName, direction = null) {
     const own = b.parentElement.querySelector(`[data-tab="${tabName}"]`);
     b.classList.toggle("active", b.dataset.tab === (own ? tabName : TAB_PARENT[tabName]));
   });
-  if (tabName === "today") nowCard?.showToday();
-  if (tabName !== "tasks") tasks.setEnergy(state.energyMode);
-  if (tabName === "calendar") calendar?.show();
-  if (tabName === "memo") memoBoard?.show();
+  if (tabName === "today") boards.nowCard?.showToday();
+  if (tabName !== "tasks") boards.tasks.setEnergy(state.energyMode);
+  if (tabName === "calendar") boards.calendar?.show();
+  if (tabName === "memo") boards.memoBoard?.show();
   if (tabName === "notify") loadS2DeliveryStatus();
   readForTab(tabName);
   if (tabName === "chat") $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
@@ -411,16 +231,8 @@ function renderChat() {
   renderChatList($("dockChatPreview"));
 }
 
-function formatMemoTimestampKst(iso) {
-  const ms = Date.parse(iso || "");
-  if (!Number.isFinite(ms)) return "방금";
-  const kst = new Date(ms + KST_OFFSET_MS).toISOString();
-  return `${kst.slice(0, 10)} ${kst.slice(11, 16)}`;
-}
-
 // Keep one retry key per draft in this page only. A new edit starts a new request.
 const memoAttempts = new WeakMap();
-let hadLiveConnection = false;
 
 async function submitMemo(input, event = null) {
   const initial = input.value;
@@ -430,11 +242,11 @@ async function submitMemo(input, event = null) {
   const previous = memoAttempts.get(input);
   if (previous?.sending) return;
   if (!state.liveConnected) {
-    if (hadLiveConnection || previous) {
+    if (state.hadLiveConnection || previous) {
       showToast("연결이 끊겨 메모를 저장하지 못했습니다. 연결 후 다시 시도해 주세요.");
       return;
     }
-    memoBoard.add({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
+    boards.memoBoard.add({ id: `memo_demo_${Date.now()}`, kind: "memo", content, created_at: new Date().toISOString() });
     input.value = "";
     renderEventMemos();
     showToast("합성 데모: 메모가 저장되었습니다.");
@@ -466,7 +278,7 @@ async function submitMemo(input, event = null) {
   memoAttempts.delete(input);
   if (input.value === initial) input.value = "";
   showToast(event ? "현재 일정 메모를 저장했습니다. (메모 탭에서 모아볼 수 있어요)" : "메모가 저장되었습니다.");
-  if (!(await memoBoard.load())) showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
+  if (!(await boards.memoBoard.load())) showToast("메모는 저장됐지만 목록을 새로 불러오지 못했습니다.");
 }
 
 function renderChatAiControls() {
@@ -1222,18 +1034,10 @@ async function loadWeather(ask = false) {
     return;
   }
   weatherShown = true;
-  nowCard?.setWeather(w.now.art);
+  boards.nowCard?.setWeather(w.now.art);
   body.innerHTML = weatherHtml(w);
   return w.from;
 }
-$("weatherDetailBody").addEventListener("click", async (e) => {
-  const button = e.target.closest("[data-locate]");
-  if (!button) return;
-  button.disabled = true;
-  const from = await loadWeather(true);
-  if (from === "seoul")
-    $("weatherDetailBody").querySelector("[data-locate]").insertAdjacentHTML("afterend", `<p class="wx-note" role="status">위치를 읽지 못했어요. 폰 설정에서 이 앱의 위치를 허용해 주세요.</p>`);
-});
 
 // The made-up examples are for developing on this computer. Nobody else ever sees them.
 const DEMO_HOST = ["localhost", "127.0.0.1"].includes(location.hostname);
@@ -1250,7 +1054,7 @@ function bootFailed() {
   if (DEMO_HOST) {
     demoOn = true;
     renderChatAiControls();
-    nowCard?.refresh();
+    boards.nowCard?.refresh();
     return uncover();
   }
   $("boot").dataset.failed = "";
@@ -1258,9 +1062,6 @@ function bootFailed() {
     ? "인터넷이 끊겨 있어요. 연결되면 바로 열어 줄게요."
     : "서버에 연결하지 못했어요.";
 }
-
-// One answer that fails or comes late must not take the rest of the screen with it.
-const readOr = (path) => apiFetch(path).catch(() => ({ ok: false, status: 0, data: {} }));
 
 function setBadge(text, live) {
   for (const id of ["connectionBadge", "sidebarConnectionBadge"]) {
@@ -1362,7 +1163,7 @@ async function syncWithBackend() {
     }
 
     state.liveConnected = true;
-    hadLiveConnection = true;
+    state.hadLiveConnection = true;
     state.lastSyncError = null;
     setBadge("LIVE", true);
     updateTelegramNotifBadge({
@@ -1384,19 +1185,19 @@ async function syncWithBackend() {
     for (const tab of Object.keys(FOR_TAB)) unread.add(tab);
 
     // What the first screen shows goes first.
-    const first = Promise.allSettled([tasks.load(), nowCard?.refresh()]);
+    const first = Promise.allSettled([boards.tasks.load(), boards.nowCard?.refresh()]);
     first.then(() => {
       uncover();
       // Read ahead, so the calendar is there when its tab is opened.
-      if (state.activeTab !== "calendar") calendar?.load();
+      if (state.activeTab !== "calendar") boards.calendar?.load();
     });
     // The list says itself when it is still being read, so a slow Google does not hold the app.
     setTimeout(uncover, 2500);
-    if (state.activeTab === "calendar") calendar?.load();
+    if (state.activeTab === "calendar") boards.calendar?.load();
     await Promise.allSettled([
       first,
       readApprovals(),
-      memoBoard?.load(),
+      boards.memoBoard?.load(),
       restoreChat(),
       readForTab(state.activeTab),
       // On a wide screen the restart card is always in view.
@@ -1408,8 +1209,8 @@ async function syncWithBackend() {
   }
   // A connection lost later keeps the owner's own data on the screen. What is written then
   // is sent to the server and says so when it fails; it never goes to the examples.
-  if (!hadLiveConnection) tasks.connectionChecked();
-  setBadge(hadLiveConnection ? "연결 끊김" : DEMO_HOST ? "합성" : "연결 안 됨", false);
+  if (!state.hadLiveConnection) boards.tasks.connectionChecked();
+  setBadge(state.hadLiveConnection ? "연결 끊김" : DEMO_HOST ? "합성" : "연결 안 됨", false);
   state.aiServerAvailable = false;
   state.geminiPaidAvailable = false;
   renderChatAiControls();
@@ -1449,6 +1250,439 @@ function wireLogo(logo) {
   });
 }
 
+/* ==================== M3-08~10 Purpose Memory Views & Recovery Dialogue UI ==================== */
+const M3_STATE = {
+  purposeView: "direction",
+  stallType: "lost_purpose",
+  energyMode: "normal",
+  activeSessionId: null,
+  lastActionType: "none",
+  lastActionText: ""
+};
+
+const M3_STALL_LABELS = {
+  lost_purpose: "목적 상실",
+  confidence_drop: "실패·자신감 저하",
+  overwhelmed: "막막함",
+  execution_barrier: "실행 장벽",
+  low_energy: "에너지 부족",
+  other: "기타"
+};
+
+const M3_ACTION_LABELS = {
+  tiny_step: "아주 작은 첫 행동",
+  reduce_scope: "범위 축소",
+  rest: "오늘은 휴식 선택",
+  reschedule_candidate: "일정 조정 후보",
+  save_checkpoint: "중단 지점 저장",
+  none: "미선택"
+};
+
+function renderPurposeViewItem(item) {
+  const row = document.createElement("div");
+  row.className = "list-item";
+  const head = document.createElement("div");
+  head.className = "card-head";
+
+  const title = document.createElement("strong");
+  const badge = document.createElement("span");
+  badge.className = "pill";
+  const body = document.createElement("p");
+  body.className = "body-muted";
+  body.style.margin = "4px 0 0";
+
+  if (item.source_type === "goal") {
+    title.textContent = item.title || "목표";
+    badge.textContent = item.status === "completed" ? "완료 목표" : "진행 중인 목표";
+    body.textContent = `시작 이유: ${item.reason || "-"} · 완료 기준: ${item.done_criteria || "-"}`;
+  } else if (item.source_type === "memo") {
+    title.textContent = item.content || "";
+    badge.textContent = "메모";
+    body.textContent = Array.isArray(item.tags) && item.tags.length ? item.tags.map((t) => `#${t}`).join(" ") : item.created_at || "";
+  } else if (item.source_type === "recovery_session") {
+    title.textContent = `${M3_STALL_LABELS[item.stall_type] || item.stall_type} → ${M3_ACTION_LABELS[item.chosen_action_type] || item.chosen_action_type}`;
+    badge.textContent = item.used_timer ? "타이머 사용" : "타이머 생략";
+    body.textContent = [item.chosen_action_text, { helpful: "도움이 됨", not_helpful: "안 됨", later: "나중에" }[item.feedback], item.created_at ? item.created_at.slice(0, 10) : ""].filter(Boolean).join(" · ");
+  } else if (item.source_type === "recovery_task") {
+    title.textContent = item.title || "중단 지점";
+    badge.textContent = "중단 지점";
+    body.textContent = `위치: ${item.last_checkpoint || "-"} · 첫 행동: ${item.first_tiny_step || "-"}`;
+  } else if (item.source_type === "timer_session") {
+    title.textContent = item.title || "타이머";
+    badge.textContent = item.outcome === "completed" ? "완료" : "미완료";
+    body.textContent = `${Math.round((item.duration_sec || 0) / 60)}분${item.abort_reason ? ` · ${item.abort_reason}` : ""}`;
+  } else if (item.source_type === "energy_report") {
+    title.textContent = item.title || "컨디션 보고";
+    badge.textContent = "사용자 보고";
+    body.textContent = item.value || "";
+  } else if (item.source_type === "recovery_pattern") {
+    title.textContent = item.title || "도움이 된 대처";
+    badge.textContent = "도움이 된 대처";
+    body.textContent = item.value || "";
+  } else {
+    title.textContent = item.value || item.key || "";
+    badge.textContent = item.has_conflict ? "어긋나는 기억 있음" : item.sensitivity_level === "sensitive_personal" ? "민감한 기억" : "확정";
+    if (item.has_conflict) badge.classList.add("warn");
+    body.textContent = MEMORY_CATEGORY_LABEL_MAP[item.category] || "";
+  }
+
+  head.appendChild(title);
+  head.appendChild(badge);
+  row.appendChild(head);
+  if (body.textContent) row.appendChild(body);
+  return row;
+}
+
+async function loadMemoryPurposeView(viewKey = M3_STATE.purposeView) {
+  M3_STATE.purposeView = viewKey;
+  const res = await apiFetch(`/api/memory/views?view=${encodeURIComponent(viewKey)}`);
+  if (!res.ok || !res.data?.ok) return;
+  const data = res.data;
+
+  const views = data.views || [];
+  $("purposeSelect").innerHTML = views
+    .map((v) => `<option value="${escapeHtml(v.key)}"${v.key === data.view ? " selected" : ""}>${escapeHtml(v.title)} (${Number(data.view_counts?.[v.key] ?? 0)}건)</option>`)
+    .join("");
+  $("purposeCount").textContent = `${Number(data.view_counts?.direction ?? 0)}건`;
+  $("memoryPurposeDesc").textContent = views.find((v) => v.key === data.view)?.subtitle || "";
+  $("purposeConflicts").textContent = `서로 어긋나는 기억 ${data.open_conflicts_count || 0}건`;
+  $("purposeConflicts").classList.toggle("hidden", !data.open_conflicts_count);
+
+  const listEl = $("memoryPurposeItems");
+  if (listEl) {
+    listEl.innerHTML = "";
+    if (!data.items || data.items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "list-item";
+      empty.textContent = "아직 여기에 모인 기억이 없어요. 기억을 추가하거나 목표와 메모를 적으면 나타나요.";
+      listEl.appendChild(empty);
+    } else {
+      for (const item of data.items.slice(0, 30)) {
+        listEl.appendChild(renderPurposeViewItem(item));
+      }
+    }
+  }
+
+  const infBox = $("memoryPurposeInferredBox");
+  const infList = $("memoryPurposeInferredList");
+  const infSum = $("memoryPurposeInferredSummary");
+  if (infBox && infList && infSum) {
+    if ((data.inferred_count || 0) > 0) {
+      infBox.classList.remove("hidden");
+      infSum.textContent = `아직 확정하지 않은 추정 ${data.inferred_count}건`;
+      infList.innerHTML = "";
+      for (const inf of data.inferred_items || []) {
+        infList.appendChild(renderPurposeViewItem(inf));
+      }
+    } else {
+      infBox.classList.add("hidden");
+    }
+  }
+}
+
+async function loadRecoverySessions() {
+  const listEl = $("recoverySessionsList");
+  const countEl = $("recoverySessionsCount");
+  if (!listEl) return;
+  const res = await apiFetch("/api/recovery/sessions?limit=15");
+  if (!res.ok || !res.data?.ok) return;
+  const items = res.data.items || [];
+  if (countEl) countEl.textContent = `${items.length}건`;
+  listEl.innerHTML = "";
+  if (items.length === 0) {
+    listEl.innerHTML = `<p class="body-muted" style="margin:0;">아직 기억 기반 재시작 기록이 없어요. 위에서 현재 막힘을 선택해 시작해 보세요.</p>`;
+    return;
+  }
+  for (const s of items) {
+    listEl.appendChild(renderPurposeViewItem({ source_type: "recovery_session", ...s }));
+  }
+}
+
+async function runRecoveryDialogue(forceFallback = false) {
+  const useAi = forceFallback ? false : Boolean($("toggleRecoveryAi")?.checked);
+  const userInput = String($("recoveryDialogueInput")?.value || "").trim();
+  const btn = $("btnRunRecoveryDialogue");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/recovery/dialogue", {
+      method: "POST",
+      body: JSON.stringify({
+        stall_type: M3_STATE.stallType,
+        user_input: userInput,
+        energy_mode: M3_STATE.energyMode,
+        use_ai: useAi
+      })
+    });
+    if (!res.ok || !res.data?.ok) {
+      showToast(res.data?.code === "SECRET_CONTENT_BLOCKED" ? "비밀번호·계좌 등 보안 민감정보는 차단됩니다." : "회복 안내를 불러오지 못했습니다.");
+      return;
+    }
+    const data = res.data;
+    M3_STATE.activeSessionId = data.session?.id || null;
+    M3_STATE.lastActionType = "none";
+    M3_STATE.lastActionText = "";
+
+    $("recoveryDialogueCard")?.classList.remove("hidden");
+    $("recoveryChoiceCard")?.classList.remove("hidden");
+    const isSafetyOverride = data.response_mode === "safety_first";
+    document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((b) => {
+      const isRest = b.dataset.recAction === "rest";
+      b.classList.toggle("hidden", isSafetyOverride && !isRest);
+    });
+
+    const modePill = $("recoveryModePill");
+    const gBox = $("recoveryGuidanceBox");
+    if (modePill && gBox) {
+      gBox.classList.remove("fallback", "safety");
+      if (data.response_mode === "safety_first") {
+        modePill.textContent = "안전 우선 안내";
+        gBox.classList.add("safety");
+      } else if (data.response_mode === "cloud_ai") {
+        modePill.textContent = `클라우드 AI (${data.ai_provider || "cloud"})`;
+      } else {
+        modePill.textContent = "AI 없이 만든 안내";
+        gBox.classList.add("fallback");
+      }
+      gBox.textContent = data.guidance_text || "";
+    }
+
+    const recalledEl = $("recoveryRecalledList");
+    if (recalledEl) {
+      recalledEl.innerHTML = "";
+      const ctx = data.context || {};
+      const goals = ctx.recalled_goals || [];
+      const mems = ctx.recalled_memories || [];
+      const cps = ctx.paused_checkpoints || [];
+      if (goals.length === 0 && mems.length === 0 && cps.length === 0) {
+        recalledEl.innerHTML = `<div class="list-item"><strong>아직 연결된 승인 기억이 없어요</strong><p class="body-muted" style="margin:4px 0 0;">없는 기억을 지어내지 않고 지금 입력해 주신 상황 기준으로만 안내합니다.</p></div>`;
+      } else {
+        for (const g of goals) recalledEl.appendChild(renderPurposeViewItem({ source_type: "goal", ...g }));
+        for (const m of mems) recalledEl.appendChild(renderPurposeViewItem({ source_type: "memory", ...m }));
+        for (const cp of cps) recalledEl.appendChild(renderPurposeViewItem({ source_type: "recovery_task", ...cp }));
+      }
+    }
+
+    if ($("recoveryChosenStatus")) $("recoveryChosenStatus").textContent = "아직 다음 행동을 선택하지 않았어요.";
+    if ($("recoveryFeedbackStatus")) $("recoveryFeedbackStatus").textContent = "";
+    loadRecoverySessions();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitRecoveryChoice(actionType) {
+  if (!M3_STATE.activeSessionId) {
+    showToast("먼저 위에서 [기억 바탕 회복 안내 받기]를 눌러주세요.");
+    return;
+  }
+  const note = String($("recoveryActionNote")?.value || "").trim() || M3_ACTION_LABELS[actionType] || actionType;
+  const res = await apiFetch(`/api/recovery/sessions/${M3_STATE.activeSessionId}/choose`, {
+    method: "POST",
+    body: JSON.stringify({
+      action_type: actionType,
+      action_text: note,
+      used_timer: false
+    })
+  });
+  if (!res.ok || !res.data?.ok) {
+    showToast("선택을 저장하지 못했습니다.");
+    return;
+  }
+  M3_STATE.lastActionType = actionType;
+  M3_STATE.lastActionText = note;
+  if ($("recoveryChosenStatus")) {
+    $("recoveryChosenStatus").textContent =
+      actionType === "reschedule_candidate"
+        ? `골랐어요: ${M3_ACTION_LABELS[actionType]}. 승인 대기 카드에 넣었고, 일정은 저절로 바뀌지 않아요.`
+        : `골랐어요: ${M3_ACTION_LABELS[actionType]}`;
+  }
+  showToast("고른 것을 저장했어요");
+  loadRecoverySessions();
+  if (actionType === "reschedule_candidate") syncWithBackend();
+}
+
+async function submitRecoveryFeedback(feedback, saveAsCandidate = false) {
+  if (!M3_STATE.activeSessionId) {
+    showToast("먼저 재시작 안내를 받아주세요.");
+    return;
+  }
+  const note = String($("recoveryActionNote")?.value || M3_STATE.lastActionText || "").trim();
+  const res = await apiFetch(`/api/recovery/sessions/${M3_STATE.activeSessionId}/feedback`, {
+    method: "POST",
+    body: JSON.stringify({
+      feedback,
+      feedback_note: note,
+      save_as_memory_candidate: saveAsCandidate,
+      candidate_value: saveAsCandidate ? note || "재시작 시 도움이 된 대처법" : ""
+    })
+  });
+  if (!res.ok || !res.data?.ok) {
+    showToast("피드백 저장에 실패했습니다.");
+    return;
+  }
+  if ($("recoveryFeedbackStatus")) {
+    $("recoveryFeedbackStatus").textContent = saveAsCandidate
+      ? "기억 후보에 넣었어요. '내 기억'의 승인 대기 후보에서 승인하면 반영돼요."
+      : "기록했어요";
+  }
+  showToast(saveAsCandidate ? "기억 후보에 넣었어요" : "기록했어요");
+  loadRecoverySessions();
+  loadMemoryPurposeView(M3_STATE.purposeView);
+}
+
+function wireM3PurposeAndRecovery() {
+  document.querySelectorAll("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", lineIcon(el.dataset.icon, 2)));
+  document.querySelectorAll("#recoveryStallChips .stall-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#recoveryStallChips .stall-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      M3_STATE.stallType = btn.dataset.stall || "other";
+    });
+  });
+  document.querySelectorAll("#recoveryEnergyChips .stall-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#recoveryEnergyChips .stall-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      M3_STATE.energyMode = btn.dataset.recEnergy || "normal";
+    });
+  });
+  $("btnRunRecoveryDialogue")?.addEventListener("click", () => runRecoveryDialogue(false));
+  $("btnRunRecoveryFallback")?.addEventListener("click", () => runRecoveryDialogue(true));
+  document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      submitRecoveryChoice(btn.dataset.recAction || "none");
+    });
+  });
+  document.querySelectorAll("[data-rec-fb]").forEach((btn) => {
+    btn.addEventListener("click", () => submitRecoveryFeedback(btn.dataset.recFb, false));
+  });
+  $("btnSaveRecoveryCandidate")?.addEventListener("click", () => submitRecoveryFeedback("helpful", true));
+}
+
+/* ==================== Stage 2 Daily Life Cycle UI (S2-M1~M3 + Option A) ==================== */
+const S2_STATE = {
+  prefs: null,
+  prefsRead: false,
+  deliveryStatus: null
+};
+
+async function loadS2Prefs() {
+  const res = await apiFetch("/api/daily/today");
+  if (!res.ok || !res.data?.ok) return;
+  S2_STATE.prefs = res.data.prefs || null;
+  S2_STATE.prefsRead = true;
+
+  if (S2_STATE.prefs) {
+    if ($("s2PrefMorning")) $("s2PrefMorning").value = S2_STATE.prefs.morning_time_kst || "06:30";
+    if ($("s2PrefEvening")) $("s2PrefEvening").value = S2_STATE.prefs.evening_time_kst || "21:30";
+    if ($("s2PrefDndStart")) $("s2PrefDndStart").value = S2_STATE.prefs.dnd_start_kst || "22:30";
+    if ($("s2PrefDndEnd")) $("s2PrefDndEnd").value = S2_STATE.prefs.dnd_end_kst || "06:30";
+  }
+}
+
+async function runS2GoalCheck(saveAsIdea = false) {
+  const activity = String($("s2GoalCheckInput")?.value || "").trim();
+  if (!activity) return showToast("지금 하는 일이나 관심사를 적어 주세요");
+  const res = await apiFetch("/api/daily/goal-check", {
+    method: "POST",
+    body: JSON.stringify({ current_activity: activity, save_as_idea: saveAsIdea })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("목표 점검에 실패했습니다.");
+  if ($("s2GoalCheckResult")) {
+    $("s2GoalCheckResult").textContent = saveAsIdea
+      ? `보관했어요. ${res.data.check?.guidance || ""}`
+      : res.data.check?.guidance || "";
+  }
+}
+
+/* --- Feature C: 알림 설정의 '발송 상태' 확인란 --- */
+async function loadS2DeliveryStatus() {
+  const res = await apiFetch("/api/proactive/delivery-status");
+  if (!res.ok || !res.data?.ok) return;
+  S2_STATE.deliveryStatus = res.data.delivery_status;
+  renderS2DeliveryStatus();
+}
+
+function renderS2DeliveryStatus() {
+  const ds = S2_STATE.deliveryStatus;
+  if (!ds) return;
+
+  if ($("s2DelivNextTime")) {
+    const m = ds.next_scheduled?.morning_kst || "-";
+    const e = ds.next_scheduled?.evening_kst || "-";
+    $("s2DelivNextTime").textContent = `아침 ${m.slice(5, 16)}\n저녁 ${e.slice(5, 16)}`;
+  }
+
+  if ($("s2DelivLastSent")) {
+    if (!ds.has_records || !ds.last_delivery) {
+      $("s2DelivLastSent").textContent = "아직 없음";
+    } else {
+      const slotKo = ds.last_delivery.event_type === "scheduled_morning"
+        ? "아침 알림"
+        : ds.last_delivery.event_type === "scheduled_evening"
+          ? "저녁 알림"
+          : ds.last_delivery.event_type;
+      $("s2DelivLastSent").textContent = `${ds.last_delivery.label_ko} · ${ds.last_delivery.ts_kst} (${slotKo})`;
+    }
+  }
+
+  if ($("s2DelivLastSkipped")) {
+    if (!ds.last_skipped) {
+      $("s2DelivLastSkipped").textContent = "없음";
+    } else {
+      $("s2DelivLastSkipped").textContent = `${ds.last_skipped.label_ko} · ${ds.last_skipped.ts_kst}`;
+    }
+  }
+
+}
+
+async function actS2ScheduledSlot(slot, action) {
+  const res = await apiFetch("/api/proactive/schedule-slot/action", {
+    method: "POST",
+    body: JSON.stringify({ slot, action, snooze_minutes: 30 })
+  });
+  if (!res.ok || !res.data?.ok) {
+    return showToast("알림 상태 변경에 실패했습니다.");
+  }
+  showToast(`${slot === "morning" ? "아침" : "저녁"} 알림: ${res.data.label_ko}`);
+  await loadS2DeliveryStatus();
+}
+
+async function saveS2Prefs() {
+  // Until the saved times are here, the form holds defaults that would replace them.
+  if (state.liveConnected && !S2_STATE.prefsRead) return showToast("저장된 설정을 읽는 중이에요. 잠시 뒤 다시 눌러 주세요");
+  const res = await apiFetch("/api/proactive/prefs", {
+    method: "PATCH",
+    body: JSON.stringify({
+      morning_time_kst: $("s2PrefMorning")?.value || "06:30",
+      evening_time_kst: $("s2PrefEvening")?.value || "21:30",
+      dnd_start_kst: $("s2PrefDndStart")?.value || "22:30",
+      dnd_end_kst: $("s2PrefDndEnd")?.value || "06:30"
+    })
+  });
+  if (!res.ok || !res.data?.ok) return showToast("설정 저장에 실패했습니다.");
+  S2_STATE.prefs = res.data.prefs;
+  switchTab("status");
+  showToast("저장했어요");
+}
+
+function wireS2DailyLifecycle() {
+  $("notifyPrefs").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveS2Prefs();
+  });
+  $("btnS2GoalCheck")?.addEventListener("click", () => runS2GoalCheck(false));
+  $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
+
+  $("btnS2RefreshDelivery")?.addEventListener("click", loadS2DeliveryStatus);
+  $("btnS2SnoozeMorningSlot")?.addEventListener("click", () => actS2ScheduledSlot("morning", "snooze"));
+  $("btnS2DismissMorningSlot")?.addEventListener("click", () => actS2ScheduledSlot("morning", "dismiss"));
+  $("btnS2SnoozeEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "snooze"));
+  $("btnS2DismissEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "dismiss"));
+}
+
 function wireEvents() {
   document.querySelectorAll(".nav-btn, .side-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -1460,8 +1694,8 @@ function wireEvents() {
     btn.addEventListener("click", () => $(btn.dataset.openModal).showModal());
   });
   for (const logo of document.querySelectorAll("[data-home]")) wireLogo(logo);
-  $("btnGarden").addEventListener("click", () => nowCard?.openGarden());
-  $("btnWishes").addEventListener("click", () => nowCard?.openWishes());
+  $("btnGarden").addEventListener("click", () => boards.nowCard?.openGarden());
+  $("btnWishes").addEventListener("click", () => boards.nowCard?.openWishes());
   $("btnPurposeViews").addEventListener("click", () => {
     loadMemoryPurposeView();
     $("purposeModal").showModal();
@@ -1475,7 +1709,7 @@ function wireEvents() {
   document.querySelectorAll(".energy-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (btn.dataset.energy !== state.energyMode) switchTab("today");
-      nowCard.askEnergy(btn.dataset.energy);
+      boards.nowCard.askEnergy(btn.dataset.energy);
     });
   });
 
@@ -1537,9 +1771,8 @@ function wireEvents() {
     await submitChatMessage(msg);
   });
 
-
-  $("btnStartNowFive")?.addEventListener("click", () => nowCard?.startFiveMin());
-  $("dockBtnStartNowFive")?.addEventListener("click", () => nowCard?.startFiveMin());
+  $("btnStartNowFive")?.addEventListener("click", () => boards.nowCard?.startFiveMin());
+  $("dockBtnStartNowFive")?.addEventListener("click", () => boards.nowCard?.startFiveMin());
 
   async function completeRecovery() {
     if (state.liveConnected && state.recovery?.id) {
@@ -2147,547 +2380,136 @@ function wireEvents() {
   }
 }
 
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
-/* ==================== M3-08~10 Purpose Memory Views & Recovery Dialogue UI ==================== */
-const M3_STATE = {
-  purposeView: "direction",
-  stallType: "lost_purpose",
-  energyMode: "normal",
-  activeSessionId: null,
-  lastActionType: "none",
-  lastActionText: ""
-};
-
-const M3_STALL_LABELS = {
-  lost_purpose: "목적 상실",
-  confidence_drop: "실패·자신감 저하",
-  overwhelmed: "막막함",
-  execution_barrier: "실행 장벽",
-  low_energy: "에너지 부족",
-  other: "기타"
-};
-
-const M3_ACTION_LABELS = {
-  tiny_step: "아주 작은 첫 행동",
-  reduce_scope: "범위 축소",
-  rest: "오늘은 휴식 선택",
-  reschedule_candidate: "일정 조정 후보",
-  save_checkpoint: "중단 지점 저장",
-  none: "미선택"
-};
-
-function renderPurposeViewItem(item) {
-  const row = document.createElement("div");
-  row.className = "list-item";
-  const head = document.createElement("div");
-  head.className = "card-head";
-
-  const title = document.createElement("strong");
-  const badge = document.createElement("span");
-  badge.className = "pill";
-  const body = document.createElement("p");
-  body.className = "body-muted";
-  body.style.margin = "4px 0 0";
-
-  if (item.source_type === "goal") {
-    title.textContent = item.title || "목표";
-    badge.textContent = item.status === "completed" ? "완료 목표" : "진행 중인 목표";
-    body.textContent = `시작 이유: ${item.reason || "-"} · 완료 기준: ${item.done_criteria || "-"}`;
-  } else if (item.source_type === "memo") {
-    title.textContent = item.content || "";
-    badge.textContent = "메모";
-    body.textContent = Array.isArray(item.tags) && item.tags.length ? item.tags.map((t) => `#${t}`).join(" ") : item.created_at || "";
-  } else if (item.source_type === "recovery_session") {
-    title.textContent = `${M3_STALL_LABELS[item.stall_type] || item.stall_type} → ${M3_ACTION_LABELS[item.chosen_action_type] || item.chosen_action_type}`;
-    badge.textContent = item.used_timer ? "타이머 사용" : "타이머 생략";
-    body.textContent = [item.chosen_action_text, { helpful: "도움이 됨", not_helpful: "안 됨", later: "나중에" }[item.feedback], item.created_at ? item.created_at.slice(0, 10) : ""].filter(Boolean).join(" · ");
-  } else if (item.source_type === "recovery_task") {
-    title.textContent = item.title || "중단 지점";
-    badge.textContent = "중단 지점";
-    body.textContent = `위치: ${item.last_checkpoint || "-"} · 첫 행동: ${item.first_tiny_step || "-"}`;
-  } else if (item.source_type === "timer_session") {
-    title.textContent = item.title || "타이머";
-    badge.textContent = item.outcome === "completed" ? "완료" : "미완료";
-    body.textContent = `${Math.round((item.duration_sec || 0) / 60)}분${item.abort_reason ? ` · ${item.abort_reason}` : ""}`;
-  } else if (item.source_type === "energy_report") {
-    title.textContent = item.title || "컨디션 보고";
-    badge.textContent = "사용자 보고";
-    body.textContent = item.value || "";
-  } else if (item.source_type === "recovery_pattern") {
-    title.textContent = item.title || "도움이 된 대처";
-    badge.textContent = "도움이 된 대처";
-    body.textContent = item.value || "";
-  } else {
-    title.textContent = item.value || item.key || "";
-    badge.textContent = item.has_conflict ? "어긋나는 기억 있음" : item.sensitivity_level === "sensitive_personal" ? "민감한 기억" : "확정";
-    if (item.has_conflict) badge.classList.add("warn");
-    body.textContent = MEMORY_CATEGORY_LABEL_MAP[item.category] || "";
-  }
-
-  head.appendChild(title);
-  head.appendChild(badge);
-  row.appendChild(head);
-  if (body.textContent) row.appendChild(body);
-  return row;
-}
-
-async function loadMemoryPurposeView(viewKey = M3_STATE.purposeView) {
-  M3_STATE.purposeView = viewKey;
-  const res = await apiFetch(`/api/memory/views?view=${encodeURIComponent(viewKey)}`);
-  if (!res.ok || !res.data?.ok) return;
-  const data = res.data;
-
-  const views = data.views || [];
-  $("purposeSelect").innerHTML = views
-    .map((v) => `<option value="${escapeHtml(v.key)}"${v.key === data.view ? " selected" : ""}>${escapeHtml(v.title)} (${Number(data.view_counts?.[v.key] ?? 0)}건)</option>`)
-    .join("");
-  $("purposeCount").textContent = `${Number(data.view_counts?.direction ?? 0)}건`;
-  $("memoryPurposeDesc").textContent = views.find((v) => v.key === data.view)?.subtitle || "";
-  $("purposeConflicts").textContent = `서로 어긋나는 기억 ${data.open_conflicts_count || 0}건`;
-  $("purposeConflicts").classList.toggle("hidden", !data.open_conflicts_count);
-
-  const listEl = $("memoryPurposeItems");
-  if (listEl) {
-    listEl.innerHTML = "";
-    if (!data.items || data.items.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "list-item";
-      empty.textContent = "아직 여기에 모인 기억이 없어요. 기억을 추가하거나 목표와 메모를 적으면 나타나요.";
-      listEl.appendChild(empty);
-    } else {
-      for (const item of data.items.slice(0, 30)) {
-        listEl.appendChild(renderPurposeViewItem(item));
-      }
-    }
-  }
-
-  const infBox = $("memoryPurposeInferredBox");
-  const infList = $("memoryPurposeInferredList");
-  const infSum = $("memoryPurposeInferredSummary");
-  if (infBox && infList && infSum) {
-    if ((data.inferred_count || 0) > 0) {
-      infBox.classList.remove("hidden");
-      infSum.textContent = `아직 확정하지 않은 추정 ${data.inferred_count}건`;
-      infList.innerHTML = "";
-      for (const inf of data.inferred_items || []) {
-        infList.appendChild(renderPurposeViewItem(inf));
-      }
-    } else {
-      infBox.classList.add("hidden");
-    }
-  }
-}
-
-async function loadRecoverySessions() {
-  const listEl = $("recoverySessionsList");
-  const countEl = $("recoverySessionsCount");
-  if (!listEl) return;
-  const res = await apiFetch("/api/recovery/sessions?limit=15");
-  if (!res.ok || !res.data?.ok) return;
-  const items = res.data.items || [];
-  if (countEl) countEl.textContent = `${items.length}건`;
-  listEl.innerHTML = "";
-  if (items.length === 0) {
-    listEl.innerHTML = `<p class="body-muted" style="margin:0;">아직 기억 기반 재시작 기록이 없어요. 위에서 현재 막힘을 선택해 시작해 보세요.</p>`;
-    return;
-  }
-  for (const s of items) {
-    listEl.appendChild(renderPurposeViewItem({ source_type: "recovery_session", ...s }));
-  }
-}
-
-async function runRecoveryDialogue(forceFallback = false) {
-  const useAi = forceFallback ? false : Boolean($("toggleRecoveryAi")?.checked);
-  const userInput = String($("recoveryDialogueInput")?.value || "").trim();
-  const btn = $("btnRunRecoveryDialogue");
-  if (btn) btn.disabled = true;
+const SCREEN_VERSION = "63";
+function screenReady() {
+  if (document.documentElement.dataset.screen === SCREEN_VERSION) return true;
   try {
-    const res = await apiFetch("/api/recovery/dialogue", {
-      method: "POST",
-      body: JSON.stringify({
-        stall_type: M3_STATE.stallType,
-        user_input: userInput,
-        energy_mode: M3_STATE.energyMode,
-        use_ai: useAi
-      })
-    });
-    if (!res.ok || !res.data?.ok) {
-      showToast(res.data?.code === "SECRET_CONTENT_BLOCKED" ? "비밀번호·계좌 등 보안 민감정보는 차단됩니다." : "회복 안내를 불러오지 못했습니다.");
-      return;
+    const key = "screen.reload." + SCREEN_VERSION;
+    if (!sessionStorage.getItem(key)) {
+      sessionStorage.setItem(key, "1");
+      location.reload();
+      return false;
     }
-    const data = res.data;
-    M3_STATE.activeSessionId = data.session?.id || null;
-    M3_STATE.lastActionType = "none";
-    M3_STATE.lastActionText = "";
+  } catch {}
+  document.body.textContent = "새 버전을 받는 중이에요. 앱을 닫았다 다시 열어 주세요";
+  return false;
+}
 
-    $("recoveryDialogueCard")?.classList.remove("hidden");
-    $("recoveryChoiceCard")?.classList.remove("hidden");
-    const isSafetyOverride = data.response_mode === "safety_first";
-    document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((b) => {
-      const isRest = b.dataset.recAction === "rest";
-      b.classList.toggle("hidden", isSafetyOverride && !isRest);
-    });
+if (screenReady()) startApp();
+function startApp() {
+  $("weatherDetailBody").addEventListener("click", async (e) => {
+    const button = e.target.closest("[data-locate]");
+    if (!button) return;
+    button.disabled = true;
+    const from = await loadWeather(true);
+    if (from === "seoul")
+      $("weatherDetailBody").querySelector("[data-locate]").insertAdjacentHTML("afterend", `<p class="wx-note" role="status">위치를 읽지 못했어요. 폰 설정에서 이 앱의 위치를 허용해 주세요.</p>`);
+  });
 
-    const modePill = $("recoveryModePill");
-    const gBox = $("recoveryGuidanceBox");
-    if (modePill && gBox) {
-      gBox.classList.remove("fallback", "safety");
-      if (data.response_mode === "safety_first") {
-        modePill.textContent = "안전 우선 안내";
-        gBox.classList.add("safety");
-      } else if (data.response_mode === "cloud_ai") {
-        modePill.textContent = `클라우드 AI (${data.ai_provider || "cloud"})`;
-      } else {
-        modePill.textContent = "AI 없이 만든 안내";
-        gBox.classList.add("fallback");
-      }
-      gBox.textContent = data.guidance_text || "";
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  boards.tasks = mountTasks(
+    $("googleTasksCard"),
+    apiFetch,
+    () => state.liveConnected,
+    () => {},
+    info => boards.nowCard?.onTasksComplete(info)
+  );
+  boards.nowCard = mountNow({
+    cardHost: $("nowFocusCard"),
+    overlayHost: $("nowOverlays"),
+    tasks: boards.tasks,
+    api: apiFetch,
+    connected: () => state.liveConnected,
+    onNavigateChat: () => switchTab("chat", "right"),
+    onNavigateToday: () => switchTab("today"),
+    onNavigateTasks: () => switchTab("tasks"),
+    onNavigateRecovery: () => switchTab("recovery"),
+    onNavigateCalendar: () => {
+      boards.calendar.aim(boards.calendar.today());
+      switchTab("calendar");
+    },
+    onNavigateMemo: () => {
+      switchTab("memo");
+      boards.memoBoard.compose();
+    },
+    suggestAi: () => Boolean(state.suggestAi),
+    onOpenWeather: () => {
+      $("weatherModal").showModal();
+      loadWeather(true);
+    },
+    onOpenEvent: (evt) => openEventModal(evt),
+    onEnergy: applyEnergyMode,
+    eventNote: (evt) => {
+      const left = (state.subTodosByEvent[evt.id] || []).filter((t) => !t.done).length;
+      return `할 일 ${left}개, 메모 ${eventMemos(evt).length}개`;
+    },
+    demoEvents: () => (demoOn ? state.events : []),
+    onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
+    onDayStart: (minutes) => {
+      $("dayStartInput").value = $("dayStartValue").textContent = formatHHMMFromMinutes(minutes);
     }
-
-    const recalledEl = $("recoveryRecalledList");
-    if (recalledEl) {
-      recalledEl.innerHTML = "";
-      const ctx = data.context || {};
-      const goals = ctx.recalled_goals || [];
-      const mems = ctx.recalled_memories || [];
-      const cps = ctx.paused_checkpoints || [];
-      if (goals.length === 0 && mems.length === 0 && cps.length === 0) {
-        recalledEl.innerHTML = `<div class="list-item"><strong>아직 연결된 승인 기억이 없어요</strong><p class="body-muted" style="margin:4px 0 0;">없는 기억을 지어내지 않고 지금 입력해 주신 상황 기준으로만 안내합니다.</p></div>`;
-      } else {
-        for (const g of goals) recalledEl.appendChild(renderPurposeViewItem({ source_type: "goal", ...g }));
-        for (const m of mems) recalledEl.appendChild(renderPurposeViewItem({ source_type: "memory", ...m }));
-        for (const cp of cps) recalledEl.appendChild(renderPurposeViewItem({ source_type: "recovery_task", ...cp }));
-      }
+  });
+  boards.calendar = mountCalendar($("calendarCard"), {
+    api: apiFetch,
+    connected: () => state.liveConnected,
+    tasks: boards.tasks,
+    day: { stats: boards.nowCard.dayStats, task: boards.nowCard.currentTask, garden: boards.nowCard.openGarden },
+    energy: () => state.energyMode,
+    onOpenEvent: (evt) => openEventModal(evt),
+    demoEvents: () => (demoOn ? state.events : []),
+    onEventsChanged: () => boards.nowCard.refresh()
+  });
+  boards.memoBoard = mountMemos($("memoCard"), {
+    api: apiFetch,
+    base: () => state.apiBase,
+    auth: () => (state.devJwt ? { "cf-access-jwt-assertion": state.devJwt } : {}),
+    connected: () => state.liveConnected,
+    demo: () => demoOn && !state.liveConnected,
+    onChange: (memos) => { state.savedMemos = memos; },
+    onRegistered: async () => {
+      await boards.tasks.load();
+      boards.nowCard.refresh();
     }
-
-    if ($("recoveryChosenStatus")) $("recoveryChosenStatus").textContent = "아직 다음 행동을 선택하지 않았어요.";
-    if ($("recoveryFeedbackStatus")) $("recoveryFeedbackStatus").textContent = "";
-    loadRecoverySessions();
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function submitRecoveryChoice(actionType) {
-  if (!M3_STATE.activeSessionId) {
-    showToast("먼저 위에서 [기억 바탕 회복 안내 받기]를 눌러주세요.");
-    return;
-  }
-  const note = String($("recoveryActionNote")?.value || "").trim() || M3_ACTION_LABELS[actionType] || actionType;
-  const res = await apiFetch(`/api/recovery/sessions/${M3_STATE.activeSessionId}/choose`, {
-    method: "POST",
-    body: JSON.stringify({
-      action_type: actionType,
-      action_text: note,
-      used_timer: false
-    })
   });
-  if (!res.ok || !res.data?.ok) {
-    showToast("선택을 저장하지 못했습니다.");
-    return;
-  }
-  M3_STATE.lastActionType = actionType;
-  M3_STATE.lastActionText = note;
-  if ($("recoveryChosenStatus")) {
-    $("recoveryChosenStatus").textContent =
-      actionType === "reschedule_candidate"
-        ? `골랐어요: ${M3_ACTION_LABELS[actionType]}. 승인 대기 카드에 넣었고, 일정은 저절로 바뀌지 않아요.`
-        : `골랐어요: ${M3_ACTION_LABELS[actionType]}`;
-  }
-  showToast("고른 것을 저장했어요");
-  loadRecoverySessions();
-  if (actionType === "reschedule_candidate") syncWithBackend();
-}
-
-async function submitRecoveryFeedback(feedback, saveAsCandidate = false) {
-  if (!M3_STATE.activeSessionId) {
-    showToast("먼저 재시작 안내를 받아주세요.");
-    return;
-  }
-  const note = String($("recoveryActionNote")?.value || M3_STATE.lastActionText || "").trim();
-  const res = await apiFetch(`/api/recovery/sessions/${M3_STATE.activeSessionId}/feedback`, {
-    method: "POST",
-    body: JSON.stringify({
-      feedback,
-      feedback_note: note,
-      save_as_memory_candidate: saveAsCandidate,
-      candidate_value: saveAsCandidate ? note || "재시작 시 도움이 된 대처법" : ""
-    })
-  });
-  if (!res.ok || !res.data?.ok) {
-    showToast("피드백 저장에 실패했습니다.");
-    return;
-  }
-  if ($("recoveryFeedbackStatus")) {
-    $("recoveryFeedbackStatus").textContent = saveAsCandidate
-      ? "기억 후보에 넣었어요. '내 기억'의 승인 대기 후보에서 승인하면 반영돼요."
-      : "기록했어요";
-  }
-  showToast(saveAsCandidate ? "기억 후보에 넣었어요" : "기록했어요");
-  loadRecoverySessions();
-  loadMemoryPurposeView(M3_STATE.purposeView);
-}
-
-function wireM3PurposeAndRecovery() {
-  document.querySelectorAll("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", lineIcon(el.dataset.icon, 2)));
-  document.querySelectorAll("#recoveryStallChips .stall-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("#recoveryStallChips .stall-chip").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      M3_STATE.stallType = btn.dataset.stall || "other";
-    });
-  });
-  document.querySelectorAll("#recoveryEnergyChips .stall-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("#recoveryEnergyChips .stall-chip").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      M3_STATE.energyMode = btn.dataset.recEnergy || "normal";
-    });
-  });
-  $("btnRunRecoveryDialogue")?.addEventListener("click", () => runRecoveryDialogue(false));
-  $("btnRunRecoveryFallback")?.addEventListener("click", () => runRecoveryDialogue(true));
-  document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("#recoveryActionGrid .stall-chip").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      submitRecoveryChoice(btn.dataset.recAction || "none");
-    });
-  });
-  document.querySelectorAll("[data-rec-fb]").forEach((btn) => {
-    btn.addEventListener("click", () => submitRecoveryFeedback(btn.dataset.recFb, false));
-  });
-  $("btnSaveRecoveryCandidate")?.addEventListener("click", () => submitRecoveryFeedback("helpful", true));
-}
-
-/* ==================== Stage 2 Daily Life Cycle UI (S2-M1~M3 + Option A) ==================== */
-const S2_STATE = {
-  prefs: null,
-  prefsRead: false,
-  deliveryStatus: null
-};
-
-async function loadS2Prefs() {
-  const res = await apiFetch("/api/daily/today");
-  if (!res.ok || !res.data?.ok) return;
-  S2_STATE.prefs = res.data.prefs || null;
-  S2_STATE.prefsRead = true;
-
-  if (S2_STATE.prefs) {
-    if ($("s2PrefMorning")) $("s2PrefMorning").value = S2_STATE.prefs.morning_time_kst || "06:30";
-    if ($("s2PrefEvening")) $("s2PrefEvening").value = S2_STATE.prefs.evening_time_kst || "21:30";
-    if ($("s2PrefDndStart")) $("s2PrefDndStart").value = S2_STATE.prefs.dnd_start_kst || "22:30";
-    if ($("s2PrefDndEnd")) $("s2PrefDndEnd").value = S2_STATE.prefs.dnd_end_kst || "06:30";
-  }
-}
-
-async function runS2GoalCheck(saveAsIdea = false) {
-  const activity = String($("s2GoalCheckInput")?.value || "").trim();
-  if (!activity) return showToast("지금 하는 일이나 관심사를 적어 주세요");
-  const res = await apiFetch("/api/daily/goal-check", {
-    method: "POST",
-    body: JSON.stringify({ current_activity: activity, save_as_idea: saveAsIdea })
-  });
-  if (!res.ok || !res.data?.ok) return showToast("목표 점검에 실패했습니다.");
-  if ($("s2GoalCheckResult")) {
-    $("s2GoalCheckResult").textContent = saveAsIdea
-      ? `보관했어요. ${res.data.check?.guidance || ""}`
-      : res.data.check?.guidance || "";
-  }
-}
-
-/* --- Feature C: 알림 설정의 '발송 상태' 확인란 --- */
-async function loadS2DeliveryStatus() {
-  const res = await apiFetch("/api/proactive/delivery-status");
-  if (!res.ok || !res.data?.ok) return;
-  S2_STATE.deliveryStatus = res.data.delivery_status;
-  renderS2DeliveryStatus();
-}
-
-function renderS2DeliveryStatus() {
-  const ds = S2_STATE.deliveryStatus;
-  if (!ds) return;
-
-  if ($("s2DelivNextTime")) {
-    const m = ds.next_scheduled?.morning_kst || "-";
-    const e = ds.next_scheduled?.evening_kst || "-";
-    $("s2DelivNextTime").textContent = `아침 ${m.slice(5, 16)}\n저녁 ${e.slice(5, 16)}`;
-  }
-
-  if ($("s2DelivLastSent")) {
-    if (!ds.has_records || !ds.last_delivery) {
-      $("s2DelivLastSent").textContent = "아직 없음";
-    } else {
-      const slotKo = ds.last_delivery.event_type === "scheduled_morning"
-        ? "아침 알림"
-        : ds.last_delivery.event_type === "scheduled_evening"
-          ? "저녁 알림"
-          : ds.last_delivery.event_type;
-      $("s2DelivLastSent").textContent = `${ds.last_delivery.label_ko} · ${ds.last_delivery.ts_kst} (${slotKo})`;
-    }
-  }
-
-  if ($("s2DelivLastSkipped")) {
-    if (!ds.last_skipped) {
-      $("s2DelivLastSkipped").textContent = "없음";
-    } else {
-      $("s2DelivLastSkipped").textContent = `${ds.last_skipped.label_ko} · ${ds.last_skipped.ts_kst}`;
-    }
-  }
-
-}
-
-async function actS2ScheduledSlot(slot, action) {
-  const res = await apiFetch("/api/proactive/schedule-slot/action", {
-    method: "POST",
-    body: JSON.stringify({ slot, action, snooze_minutes: 30 })
-  });
-  if (!res.ok || !res.data?.ok) {
-    return showToast("알림 상태 변경에 실패했습니다.");
-  }
-  showToast(`${slot === "morning" ? "아침" : "저녁"} 알림: ${res.data.label_ko}`);
-  await loadS2DeliveryStatus();
-}
-
-async function saveS2Prefs() {
-  // Until the saved times are here, the form holds defaults that would replace them.
-  if (state.liveConnected && !S2_STATE.prefsRead) return showToast("저장된 설정을 읽는 중이에요. 잠시 뒤 다시 눌러 주세요");
-  const res = await apiFetch("/api/proactive/prefs", {
-    method: "PATCH",
-    body: JSON.stringify({
-      morning_time_kst: $("s2PrefMorning")?.value || "06:30",
-      evening_time_kst: $("s2PrefEvening")?.value || "21:30",
-      dnd_start_kst: $("s2PrefDndStart")?.value || "22:30",
-      dnd_end_kst: $("s2PrefDndEnd")?.value || "06:30"
-    })
-  });
-  if (!res.ok || !res.data?.ok) return showToast("설정 저장에 실패했습니다.");
-  S2_STATE.prefs = res.data.prefs;
-  switchTab("status");
-  showToast("저장했어요");
-}
-
-function wireS2DailyLifecycle() {
-  $("notifyPrefs").addEventListener("submit", (e) => {
+  $("dayStartForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    saveS2Prefs();
+    const button = e.submitter || e.target.querySelector("button");
+    const [h, m] = $("dayStartInput").value.split(":").map(Number);
+    button.disabled = true;
+    try {
+      const result = await boards.nowCard.saveDayStart(h * 60 + m);
+      if (result === "saved" || result === "waiting") $("dayStartModal").close();
+      showToast({
+        saved: "하루 시작 시간을 저장했어요",
+        waiting: "이 기기에 적용했어요. 연결되면 저장할게요",
+        failed: "저장하지 못했어요. 다시 눌러 주세요",
+        unavailable: "지금은 저장할 수 없어요. 연결을 확인한 뒤 다시 눌러 주세요"
+      }[result]);
+    } finally {
+      button.disabled = false;
+    }
   });
-  $("btnS2GoalCheck")?.addEventListener("click", () => runS2GoalCheck(false));
-  $("btnS2GoalSaveIdea")?.addEventListener("click", () => runS2GoalCheck(true));
-
-  $("btnS2RefreshDelivery")?.addEventListener("click", loadS2DeliveryStatus);
-  $("btnS2SnoozeMorningSlot")?.addEventListener("click", () => actS2ScheduledSlot("morning", "snooze"));
-  $("btnS2DismissMorningSlot")?.addEventListener("click", () => actS2ScheduledSlot("morning", "dismiss"));
-  $("btnS2SnoozeEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "snooze"));
-  $("btnS2DismissEveningSlot")?.addEventListener("click", () => actS2ScheduledSlot("evening", "dismiss"));
-}
-
-let nowCard = null;
-let calendar = null;
-let memoBoard = null;
-const tasks = mountTasks(
-  $("googleTasksCard"),
-  apiFetch,
-  () => state.liveConnected,
-  () => {},
-  info => nowCard?.onTasksComplete(info)
-);
-nowCard = mountNow({
-  cardHost: $("nowFocusCard"),
-  overlayHost: $("nowOverlays"),
-  tasks,
-  api: apiFetch,
-  connected: () => state.liveConnected,
-  onNavigateChat: () => switchTab("chat", "right"),
-  onNavigateToday: () => switchTab("today"),
-  onNavigateTasks: () => switchTab("tasks"),
-  onNavigateRecovery: () => switchTab("recovery"),
-  onNavigateCalendar: () => {
-    calendar.aim(calendar.today());
-    switchTab("calendar");
-  },
-  onNavigateMemo: () => {
-    switchTab("memo");
-    memoBoard.compose();
-  },
-  suggestAi: () => Boolean(state.suggestAi),
-  onOpenWeather: () => {
-    $("weatherModal").showModal();
-    loadWeather(true);
-  },
-  onOpenEvent: (evt) => openEventModal(evt),
-  onEnergy: applyEnergyMode,
-  eventNote: (evt) => {
-    const left = (state.subTodosByEvent[evt.id] || []).filter((t) => !t.done).length;
-    return `할 일 ${left}개, 메모 ${eventMemos(evt).length}개`;
-  },
-  demoEvents: () => (demoOn ? state.events : []),
-  onFiveEnd: ({ title, outcome, reason }) => recordTimerHistoryOutcome(outcome, reason, title),
-  onDayStart: (minutes) => {
-    $("dayStartInput").value = $("dayStartValue").textContent = formatHHMMFromMinutes(minutes);
-  }
-});
-calendar = mountCalendar($("calendarCard"), {
-  api: apiFetch,
-  connected: () => state.liveConnected,
-  tasks,
-  day: { stats: nowCard.dayStats, task: nowCard.currentTask, garden: nowCard.openGarden },
-  energy: () => state.energyMode,
-  onOpenEvent: (evt) => openEventModal(evt),
-  demoEvents: () => (demoOn ? state.events : []),
-  onEventsChanged: () => nowCard.refresh()
-});
-memoBoard = mountMemos($("memoCard"), {
-  api: apiFetch,
-  base: () => state.apiBase,
-  auth: () => (state.devJwt ? { "cf-access-jwt-assertion": state.devJwt } : {}),
-  connected: () => state.liveConnected,
-  demo: () => demoOn && !state.liveConnected,
-  onChange: (memos) => { state.savedMemos = memos; },
-  onRegistered: async () => {
-    await tasks.load();
-    nowCard.refresh();
-  }
-});
-$("dayStartForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const button = e.submitter || e.target.querySelector("button");
-  const [h, m] = $("dayStartInput").value.split(":").map(Number);
-  button.disabled = true;
-  try {
-    const result = await nowCard.saveDayStart(h * 60 + m);
-    if (result === "saved" || result === "waiting") $("dayStartModal").close();
-    showToast({
-      saved: "하루 시작 시간을 저장했어요",
-      waiting: "이 기기에 적용했어요. 연결되면 저장할게요",
-      failed: "저장하지 못했어요. 다시 눌러 주세요",
-      unavailable: "지금은 저장할 수 없어요. 연결을 확인한 뒤 다시 눌러 주세요"
-    }[result]);
-  } finally {
-    button.disabled = false;
-  }
-});
-wireEvents();
-wireM3PurposeAndRecovery();
-wireS2DailyLifecycle();
-renderApprovals();
-renderChat();
-renderRecovery();
-renderTimerHistory();
-renderM5PkgHistory();
-renderNotifications();
-updateTelegramNotifBadge();
-renderMemoryTab();
-renderStatus(null);
-loadWeather();
-// Opening the page again also renews a login that has run out.
-$("bootRetry").addEventListener("click", (e) => {
-  if (navigator.onLine === false) e.preventDefault();
-});
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && booting() && "failed" in $("boot").dataset) syncWithBackend();
-});
-syncWithBackend();
+  wireEvents();
+  wireM3PurposeAndRecovery();
+  wireS2DailyLifecycle();
+  renderApprovals();
+  renderChat();
+  renderRecovery();
+  renderTimerHistory();
+  renderM5PkgHistory();
+  renderNotifications();
+  updateTelegramNotifBadge();
+  renderMemoryTab();
+  renderStatus(null);
+  loadWeather();
+  // Opening the page again also renews a login that has run out.
+  $("bootRetry").addEventListener("click", (e) => {
+    if (navigator.onLine === false) e.preventDefault();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && booting() && "failed" in $("boot").dataset) syncWithBackend();
+  });
+  syncWithBackend();
 }

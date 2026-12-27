@@ -48,6 +48,7 @@ const STATIC_TYPES = new Map([
   ["/pixel-ui.js", "javascript"],
   ["/sky.js", "javascript"],
   ["/app.js", "javascript"],
+  ["/app-base.js", "javascript"],
   ["/manifest.webmanifest", "json"],
   ["/assets/fonts/title.woff2", "font/woff2"],
   ["/assets/fonts/button.woff2", "font/woff2"],

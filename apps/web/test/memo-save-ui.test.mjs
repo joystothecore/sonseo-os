@@ -13,7 +13,7 @@ function loadWebMemoHandlers() {
 
   const snippet = [
     src.slice(start1, end1),
-    "globalThis.__exports = { submitMemo, setHadLive: v => { hadLiveConnection = v; } };"
+    "globalThis.__exports = { submitMemo, setHadLive: v => { state.hadLiveConnection = v; } };"
   ].join("\n");
 
   let fetchImpl = async () => ({ ok: true, status: 200, data: { items: [] } });
@@ -28,14 +28,16 @@ function loadWebMemoHandlers() {
     $: (id) => elements[id] || null,
     showToast: (msg) => toasts.push(msg),
     renderEventMemos: () => {},
-    // The board reads the list; submitMemo only needs to know whether that worked.
-    memoBoard: {
-      async load() {
-        const res = await fetchImpl("/api/memos").catch(() => null);
-        if (!res?.ok || !Array.isArray(res.data?.items)) return false;
-        state.savedMemos = res.data.items;
-        return true;
-      }
+    boards: {
+      // The board reads the list; submitMemo only needs to know whether that worked.
+      memoBoard: {
+        async load() {
+          const res = await fetchImpl("/api/memos").catch(() => null);
+          if (!res?.ok || !Array.isArray(res.data?.items)) return false;
+          state.savedMemos = res.data.items;
+          return true;
+        }
+      },
     },
     apiFetch: (...args) => fetchImpl(...args),
     WeakMap,
