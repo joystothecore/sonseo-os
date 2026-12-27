@@ -1,13 +1,14 @@
 // The memo tab: writing, the board of sticky notes, one memo, and finding things to do in it.
 import { addDraft } from "./memo-draft.js";
+import { addFiles } from "./memo-files.js";
 import { MEMO_HTML } from "./memo-html.js";
-import { bare, insert, send, short, split, token, without } from "./memo-media.js";
-import { face, isPlan, seek, titleOf, unsettled, when } from "./memo-model.js";
+import { addInsert } from "./memo-insert.js";
+import { bare } from "./memo-media.js";
+import { isPlan, unsettled, when } from "./memo-model.js";
 import { addPage } from "./memo-page.js";
 import { addSearch } from "./memo-search.js";
 import { addSuggest } from "./memo-suggest.js";
 import { addSync } from "./memo-sync.js";
-import { TOOLS } from "./memo-tools.js";
 import { addTouch } from "./memo-touch.js";
 import { addView } from "./memo-view.js";
 import { addWrite, LONG } from "./memo-write.js";
@@ -20,7 +21,7 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   const page = $("one");
 
   // What the parts share: the app's tools, the screen, and each part's own state and functions.
-  const hub = { root, $, page, api, base, connected, demo, nowFn, onChange };
+  const hub = { root, $, page, api, base, auth, connected, demo, nowFn, onChange };
   addSync(hub);
   addView(hub);
   addTouch(hub);
@@ -29,219 +30,10 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   addSuggest(hub);
   addPage(hub);
   addDraft(hub);
+  addInsert(hub);
+  addFiles(hub);
 
   let found = [];
-  // One tool, for the field it was chosen in.
-  function use(t, { act, put }) {
-    if (put) return mark(t, put);
-    if (act === "memo") return pickLink(t);
-    if (act === "find") return findIn(t);
-    const full = t.id === "nb" ? hub.draft.body : hub.written();
-    // Below the line where the caret is, counted in the whole memo.
-    const above = t.id === "nb" && hub.draft.head !== null ? hub.draft.head.split("\n").length : 0;
-    const n = t.value.slice(0, t.selectionEnd).split("\n").length - 1;
-    below = { at: above + n, line: full.split("\n")[n] };
-    if (act !== "url") {
-      // The phone app learned to choose files in version 1.5.
-      return phone && !phone.files ? hub.say("폰 앱을 새 버전으로 설치하면 넣을 수 있어요") : $(act === "pic" ? "mpi" : "mpf").click();
-    }
-    $("mpe").textContent = "";
-    $("mpa").value = "";
-    $("mp").showModal();
-  }
-  $("tl").onmousedown = (e) => e.preventDefault();
-  $("tl").onclick = (e) => {
-    const tool = e.target.closest("[data-tool]")?.dataset.tool;
-    if (tool) use($("mb"), TOOLS[tool]);
-  };
-  function mark(t, tool) {
-    const { value: v, selectionStart: a, selectionEnd: b } = t;
-    if (tool === "**") t.setRangeText(`**${v.slice(a, b) || "굵게"}**`, a, b, "end");
-    else if (tool === "#") t.setRangeText(/\S$/.test(v.slice(0, a)) ? " #" : "#", a, b, "end");
-    else {
-      const s = v.lastIndexOf("\n", a - 1) + 1;
-      t.setRangeText(tool, s, s, "end");
-      t.setSelectionRange(b + tool.length, b + tool.length);
-    }
-    t.focus();
-    t.dispatchEvent(new Event("input"));
-  }
-  // Choosing a memo to point to, so nobody has to type a title exactly.
-  function drawLinks() {
-    const q = $("lq").value;
-    const others = hub.memos.filter((o) => o.id !== hub.open);
-    const list = q.trim() ? seek(others, q).map((h) => h.m) : [...others].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
-    $("ll").innerHTML = list.slice(0, 50).map((o) => `<button type="button" class="hr c${o.color ?? 0}" data-to="${esc(o.id)}"><b>${esc(titleOf(o))}</b></button>`).join("") || '<p class="hint">찾은 메모가 없어요</p>';
-  }
-  let into = null; // The field, and where in it: closing the window can move the caret.
-  function pickLink(t) {
-    into = { t, from: t.selectionStart, to: t.selectionEnd };
-    $("lq").value = "";
-    drawLinks();
-    $("lk").showModal();
-  }
-  $("lq").oninput = drawLinks;
-  $("ll").onclick = (e) => {
-    const o = hub.get(e.target.closest("[data-to]")?.dataset.to);
-    $("lk").close();
-    const { t, from, to } = into;
-    if (!o || !t.isConnected) return;
-    t.setRangeText(`[[${titleOf(o)}]]`, from, to, "end");
-    t.focus();
-    t.dispatchEvent(new Event("input"));
-  };
-  // On their way to Drive: { key, memo, name, done }. Without a memo it is for the new one being written.
-  const ups = [];
-  const coming = (u) => `<div class="mup"><b>${esc(u.name)}</b><small>구글 드라이브에 올리는 중</small><span><i style="width:${u.done}%" data-up="${u.key}"></i></span></div>`;
-  const drawComing = () => ($("cu").innerHTML = ups.filter((u) => !u.memo).map(coming).join(""));
-  let below = null;
-  const phone = window.SonseoPhone;
-  for (const id of ["mpi", "mpf"]) {
-    $(id).onchange = () => {
-      const list = [...$(id).files];
-      $(id).value = "";
-      upload(list);
-    };
-  }
-  // Adds one line to the new memo being written.
-  function add(line) {
-    const t = $("mb");
-    const [old, caret] = [t.value, t.selectionStart];
-    const next = insert(hub.written(), line, below);
-    below = next.spot;
-    const words = short(next.text);
-    hub.held = words.names;
-    t.value = words.shown;
-    // The caret stays with the words it was at.
-    const end = words.shown.split("\n").slice(0, next.spot.at + 1).join("\n").length;
-    const to = old.slice(0, caret) === t.value.slice(0, caret) && caret < end - 1 && old.split("\n")[next.spot.at] ? caret : end;
-    t.setSelectionRange(to, to);
-  }
-  $("mpu").onsubmit = async (e) => {
-    e.preventDefault();
-    const address = $("mpa").value.trim();
-    if (!/^https?:\/\/[^\s<>"']+\.[^\s<>"']+$/.test(address)) return void ($("mpe").textContent = "https://로 시작하는 주소를 붙여 주세요");
-    $("mp").close();
-    const id = hub.open;
-    if (!id) return add(address);
-    if (!(await hub.finish())) return;
-    hub.render();
-    if (hub.get(id)) place(hub.get(id), address);
-  };
-  // Adds one line to a memo, whatever the memo is doing by then.
-  function place(m, line) {
-    if (hub.open === m.id && hub.draft?.open) {
-      const t = $("nb");
-      const [a, b] = [t.selectionStart, t.selectionEnd];
-      hub.draft.body = hub.draft.body ? `${hub.draft.body}\n${line}` : line;
-      const words = short(hub.draft.body);
-      hub.draft.names = words.names;
-      t.value = words.shown;
-      t.setSelectionRange(a, b);
-      return Promise.resolve({ ok: true });
-    }
-    // Only the title is being written: it is saved together with this.
-    if (hub.open === m.id && hub.draft) {
-      hub.draft.body = hub.draft.body ? `${hub.draft.body}\n${line}` : line;
-      return hub.finish().then((ok) => (hub.render(), { ok }));
-    }
-    if (!hub.online()) return Promise.resolve({ ok: false });
-    const old = m.content;
-    const next = insert(old, line, below);
-    below = next.spot;
-    m.content = next.text;
-    const sent = hub.patch(m, () => ({ content: m.content }), () => {
-      if (m.content === next.text) m.content = old;
-    });
-    hub.render();
-    if (hub.open === m.id) page.querySelectorAll("#nr > *")[Math.max(0, next.spot.at - face(m).from)]?.scrollIntoView({ block: "nearest" });
-    return sent;
-  }
-  const WHY = {
-    DRIVE_NOT_CONNECTED: "구글 드라이브가 아직 연결되지 않았어요",
-    DRIVE_NOT_ALLOWED: "구글 드라이브 권한을 다시 허락해야 해요",
-    DRIVE_FULL: "구글 드라이브에 남은 자리가 없어요",
-    FILE_TOO_LARGE: "90MB보다 큰 파일은 올릴 수 없어요",
-  };
-  async function upload(list) {
-    const id = hub.open;
-    if (!list.length || (id && !(await hub.finish()))) return;
-    if (!connected()) return void (demo() ? hub.say("연결되면 넣을 수 있어요") : hub.online());
-    const redraw = () => (id ? hub.render() : drawComing());
-    const mine = list.map((file) => ({ key: String(Math.random()).slice(2), memo: id, name: file.name, done: 0, file }));
-    ups.push(...mine);
-    redraw();
-    if (id) page.querySelector(".mup")?.scrollIntoView({ block: "nearest" });
-    let all = true;
-    // One after another, so they stay in the order they were chosen.
-    for (const u of mine) {
-      const { file } = u;
-      const r = file.size > 90 * 1024 * 1024
-        ? { code: "FILE_TOO_LARGE" }
-        : await send(`${base()}/api/memos/files?${new URLSearchParams({ name: file.name, type: file.type, size: file.size })}`, file, auth(), (part) => {
-            u.done = Math.round(part * 100);
-            const bar = root.querySelector(`[data-up="${u.key}"]`);
-            if (bar) bar.style.width = u.done + "%";
-          });
-      ups.splice(ups.indexOf(u), 1);
-      const m = hub.get(id);
-      if (r.ok && !id) {
-        add(token(file, r.id));
-        redraw();
-      } else if (r.ok && m) {
-        const saved = await place(m, token(file, r.id));
-        if (saved.ok) hub.say("구글 드라이브에 올렸어요");
-      } else {
-        all = false;
-        redraw();
-        if (!r.ok) hub.say(WHY[r.code] || `${file.name}, 올리지 못했어요. 연결을 확인하고 다시 넣어 주세요`);
-      }
-      // The same reason would stop the rest.
-      if (WHY[r.code] && r.code !== "FILE_TOO_LARGE") {
-        for (const x of mine) if (ups.includes(x)) ups.splice(ups.indexOf(x), 1);
-        redraw();
-        break;
-      }
-    }
-    if (id || !hub.after || (all && ups.some((u) => !u.memo))) return;
-    hub.after = false;
-    $("save").textContent = "저장하기";
-    // Something that did not arrive is for the owner to decide about first.
-    if (all) $("save").click();
-  }
-  let seen = null;
-  function viewFile(id) {
-    const m = hub.get(hub.open);
-    seen = m.content.split("\n").flatMap((l) => split(l).items).find((i) => i.id === id);
-    if (!seen) return;
-    $("mvh").textContent = seen.name;
-    $("mv").classList.toggle("wide", seen.kind === "pic");
-    // The small picture is there at once; the whole one takes its place.
-    $("mvi").innerHTML = seen.kind === "pic" ? `<img src="${esc(hub.fileUrl(seen))}" style="background-image:url('${esc(hub.fileUrl(seen, "small"))}')" alt="${esc(seen.name)}">` : "";
-    const large = $("mvi").firstChild;
-    // A kind of picture the browser cannot draw.
-    if (large) large.onerror = () => ((large.onerror = null), (large.src = hub.fileUrl(seen, "small")));
-    $("mvs").href = hub.fileUrl(seen, "save");
-    $("mvs").download = seen.name;
-    $("mvd").href = `https://drive.google.com/file/d/${seen.id}/view`;
-    $("mv").showModal();
-  }
-  $("mv").onclose = () => ($("mvi").textContent = "");
-  $("mvx").onclick = () => {
-    $("mv").close();
-    const m = hub.get(hub.open);
-    if (!m || !hub.online()) return;
-    const old = m.content;
-    const next = without(old, seen.id);
-    if (!next.trim() && !m.title) return hub.say("이 메모에는 이것만 있어요. 지우려면 버리기를 눌러 주세요");
-    const put = (text, before) => {
-      m.content = text;
-      hub.patch(m, () => ({ content: m.content }), () => m.content === text && (m.content = before));
-      hub.render();
-    };
-    put(next, old);
-    hub.say("메모에서 뺐어요", () => hub.get(m.id) && m.content === next && put(old, next));
-  };
 
   const left = () => unsettled(found, nowFn());
   async function loadFound() {
@@ -404,7 +196,7 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   root.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
   $("mnote").lastChild.onclick = hub.load;
 
-  Object.assign(hub, { coming, left, ups, use, viewFile });
+  Object.assign(hub, { findIn, left });
 
   hub.render();
   return {
