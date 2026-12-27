@@ -7,7 +7,8 @@ import {
   openSubtasks, ownDay, patch, pickedLength, plannedDate, selected, slots, sorts, split,
   taskLength, tree
 } from "./tasks-model.js";
-import { attempt, message, push, queue, reopen, save, valid } from "./tasks-save.js";
+import { attempt, message, push, reopen, save, valid } from "./tasks-save.js";
+import { addSync } from "./tasks-sync.js";
 import { lightTasks } from "./today-model.js";
 
 export { esc } from "./tasks-html.js";
@@ -19,129 +20,15 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   root.innerHTML = TASKS_HTML;
   const S = demoTasks();
 
+  // What the parts share: the app's tools, the screen, the tasks, and each part's own state and functions.
+  const hub = { $, api, connected, publish, S };
+  addSync(hub);
+
   let ed;
   let original;
-  let last;
+  hub.last = null;
   let ownLength = false;
-  let blocked = false;
-  let liveMode = false;
-  let initialLoaded = false;
-  let readId = 0;
-  const listeners = new Set();
-  const notify = () => {
-    const snap = getState();
-    for (const fn of listeners) {
-      try {
-        fn(snap);
-      } catch {}
-    }
-  };
-  let onMutation = () => {};
   let onReview = () => {};
-  let checkedConnection = false;
-  let supportsDuration = true;
-  function getState() {
-    return {
-      items: S.items,
-      replanReady: liveMode ? connected() && initialLoaded && !blocked : checkedConnection && !connected(),
-      supportsDuration,
-      chk: S.chk,
-      blocked,
-      liveMode,
-      initialLoaded: liveMode ? initialLoaded : true,
-    };
-  }
-  const q = queue(),
-    aliases = new Map();
-  function resolve(id) {
-    while (aliases.has(id)) id = aliases.get(id);
-    return id;
-  }
-  const all = () => S.items.flatMap((x) => [x, ...x.sub]);
-  const find = (id) => all().find((x) => x.id === resolve(id));
-  const storageKey = () => "tasks.checked." + (liveMode ? "live" : "demo");
-  function read(key, fallback) {
-    try {
-      return JSON.parse(localStorage.getItem(key)) ?? fallback;
-    } catch {
-      return fallback;
-    }
-  }
-  function remember(key, value) {
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch {}
-  }
-  S.mode = read("tasks.sort", 1);
-  S.chk = read(storageKey(), S.chk).filter((id) => find(id));
-  function refresh() {
-    remember(storageKey(), S.chk);
-    draw();
-    publish(
-      S.items
-        .filter((x) => !x.arc)
-        .flatMap((x) => [x, ...x.sub])
-        .filter((x) => x.id)
-        .map((x) => ({ id: x.id, title: x.t, dueDate: x.d, dueTime: x.time })),
-    );
-    notify();
-  }
-  function block() {
-    blocked = true;
-    $("notice").textContent =
-      "할 일 연결을 점검해 주세요. 저장은 잠시 중지됩니다.";
-    notify();
-  }
-  async function load() {
-    if (q.busy()) return;
-    if (!connected()) {
-      if (liveMode) block();
-      return;
-    }
-    const stamp = q.stamp(),
-      seq = ++readId;
-    if (!liveMode) {
-      $("dlg").close();
-      $("toast").hidden = true;
-      $("toast").lastChild.onclick = null;
-      aliases.clear();
-      last = null;
-      liveMode = true;
-      initialLoaded = false;
-      S.items = [];
-      S.chk = read(storageKey(), []);
-      blocked = true;
-      refresh();
-    }
-    let res;
-    try {
-      res = await api("/api/tasks", { timeoutMs: 20000 });
-    } catch {}
-    if (!q.current(stamp) || seq !== readId) return;
-    if (!res?.ok || !valid(res.data)) {
-      if (
-        res?.ok &&
-        res.data.ok &&
-        !res.data.degraded &&
-        Array.isArray(res.data.tasks)
-      ) {
-        S.items = tree(res.data.tasks);
-        initialLoaded = true;
-        refresh();
-      }
-      return block();
-    }
-    blocked = false;
-    supportsDuration = [...res.data.tasks, ...res.data.archived].every(x => Object.hasOwn(x, "durationMin"));
-    initialLoaded = true;
-    $("notice").textContent = "";
-    S.items = [
-      ...tree(res.data.tasks),
-      ...tree(res.data.archived).map((x) => ({ ...x, arc: true })),
-    ];
-    S.chk = S.chk.filter((id) => find(id) && !find(id).arc);
-    refresh();
-  }
   // Low energy shows only short tasks and rest shows none, until the owner asks to see
   // everything. Leaving the tab brings the short view back.
   let energy = "normal";
@@ -166,89 +53,17 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   }
   $("sfl").onclick = (e) => {
     const b = e.target.closest("[data-id]");
-    if (b) open(find(b.dataset.id));
+    if (b) open(hub.find(b.dataset.id));
   };
   $("sfb").onclick = () => {
     showAll = true;
     draw();
   };
-  function writable() {
-    if (blocked || liveMode !== connected()) {
-      say("연결 상태를 확인해 주세요.");
-      return false;
-    }
-    return true;
-  }
-  async function send(id, verb, fields = {}, key) {
-    id = resolve(id);
-    if (!liveMode)
-      return {
-        ok: true,
-        task: { id: id || crypto.randomUUID() },
-        completed_ids: [...(find(id)?.sub || []).map((s) => s.id), id],
-      };
-    try {
-      if (!connected()) return { ok: false };
-      const r = await api(
-        "/api/tasks" + (id ? "/" + encodeURIComponent(id) + "/" + verb : ""),
-        {
-          method: "POST",
-          timeoutMs: 30000,
-          headers: key ? { "Idempotency-Key": key } : {},
-          body: JSON.stringify({ approval_confirmed: true, ...fields }),
-        },
-      );
-      if (fields.expected && [401,403].includes(r.status)) return {ok:false,code:"DISCONNECTED"};
-      const data = r.data;
-      if (typeof data.ok !== "boolean" || (!r.ok && data.ok)) throw Error();
-      const next = data.task?.id || data.task_id;
-      if (id && next && id !== next) {
-        const x = find(id);
-        if (x) x.id = next;
-        aliases.set(id, next);
-        S.chk = S.chk.map((k) => (k === id ? next : k));
-        refresh();
-      }
-      if (data.cause === "PROVIDER_WRITE_UNCERTAIN_NO_RETRY")
-        return { ...data, code: data.cause };
-      if (data.warning) say(message(data.warning));
-      return data;
-    } catch {
-      return { ok: false, code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
-    }
-  }
-  function enqueue(fn) {
-    return q
-      .run(fn)
-      .catch((e) => say(message(e?.code)))
-      .finally(() => {
-        if (!q.busy() && (connected() || liveMode)) load();
-      });
-  }
-  window.addEventListener("beforeunload", (e) => {
-    if (q.busy()) {
-      e.preventDefault();
-      e.returnValue = true;
-    }
-  });
-  function say(text, action, label = "되돌리기", hold = false) {
-    const el = $("toast");
-    el.firstChild.textContent = text;
-    el.lastChild.hidden = !action;
-    el.lastChild.textContent = label;
-    el.lastChild.onclick = () => {
-      el.hidden = true;
-      action?.();
-    };
-    el.hidden = false;
-    clearTimeout(say.timer);
-    if (!hold) say.timer = setTimeout(() => (el.hidden = true), 5000);
-  }
   function complete(ids) {
-    if (!ids.length) return say("먼저 할 일을 체크해 주세요");
-    if (!writable()) return;
+    if (!ids.length) return hub.say("먼저 할 일을 체크해 주세요");
+    if (!hub.writable()) return;
     const state = {};
-    onMutation(ids);
+    hub.onMutation(ids);
     const checked = [...S.chk];
     const removed = [];
     for (const list of [S.items, ...S.items.map((x) => x.sub)]) {
@@ -262,40 +77,40 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     }
     function restore(undo) {
       for (const { parent, i, x } of removed) {
-        const list = parent ? find(parent)?.sub : S.items;
+        const list = parent ? hub.find(parent)?.sub : S.items;
         if (!list) continue;
-        x.id = resolve(x.id);
+        x.id = hub.resolve(x.id);
         if (undo)
           for (const item of [x, ...x.sub])
             if (checked.includes(item.id) && !S.chk.includes(item.id))
               S.chk.push(item.id);
         if (!undo && state.done.includes(x.id)) continue;
         if (!undo) x.sub = x.sub.filter((s) => !state.done.includes(s.id));
-        if (!find(x.id)) list.splice(i, 0, x);
+        if (!hub.find(x.id)) list.splice(i, 0, x);
         if (!undo && !S.chk.includes(x.id)) S.chk.push(x.id);
       }
-      refresh();
+      hub.refresh();
     }
     const removedTopLevel = removed.filter((r) => !r.parent).map((r) => r.x);
     let rewardUndo = null;
     function undo() {
-      if (!writable()) return false;
+      if (!hub.writable()) return false;
       state.undo = true;
       rewardUndo?.();
       restore(true);
       if (state.finished)
-        enqueue(async () => {
+        hub.enqueue(async () => {
           state.failed = [];
-          await reopen(state, send);
-          if (state.failed.length) say(message(state.failed[0].code));
+          await reopen(state, hub.send);
+          if (state.failed.length) hub.say(message(state.failed[0].code));
         });
     }
-    refresh();
-    say("체크한 할 일을 정리했어요", undo, undefined, true);
-    enqueue(async () => {
-      await push(ids.map(resolve), state, async (id, verb) => {
-        const result = await send(id, verb);
-        if (!liveMode && verb === "complete") {
+    hub.refresh();
+    hub.say("체크한 할 일을 정리했어요", undo, undefined, true);
+    hub.enqueue(async () => {
+      await push(ids.map(hub.resolve), state, async (id, verb) => {
+        const result = await hub.send(id, verb);
+        if (!hub.liveMode && verb === "complete") {
           const row = removed.find((r) => r.x.id === id);
           result.completed_ids = [...(row?.x.sub || []).map((s) => s.id), id];
         }
@@ -310,15 +125,15 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       let shown = false;
       if (!state.undo && state.done.length && typeof onComplete === "function") {
         const completedTop = removedTopLevel.filter((x) =>
-          state.done.includes(resolve(x.id)),
+          state.done.includes(hub.resolve(x.id)),
         );
         const res = onComplete({
           done: state.done,
           failed: state.failed,
           removedTopLevel: completedTop,
           stepParents: removed
-            .filter((r) => r.parent && state.done.includes(resolve(r.x.id)))
-            .map((r) => resolve(r.parent)),
+            .filter((r) => r.parent && state.done.includes(hub.resolve(r.x.id)))
+            .map((r) => hub.resolve(r.parent)),
           undo,
         });
         if (res?.text && !error) text = res.text;
@@ -328,35 +143,35 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       // The reward screen has its own way back.
       if (shown) $("toast").hidden = true;
       else if (error || !state.undo)
-        say(text, !state.undo && state.done.length ? undo : null);
+        hub.say(text, !state.undo && state.done.length ? undo : null);
     });
   }
   function archive(x, to, offer = true) {
-    if (!writable()) return;
+    if (!hub.writable()) return;
     const checks = [x, ...x.sub]
       .map((s) => s.id)
       .filter((k) => S.chk.includes(k));
-    onMutation([x.id]);
+    hub.onMutation([x.id]);
     x.arc = to;
     S.chk = S.chk.filter((k) => !checks.includes(k));
-    refresh();
-    const undo = () => archive(find(x.id) || x, !to, false);
+    hub.refresh();
+    const undo = () => archive(hub.find(x.id) || x, !to, false);
     if (offer)
-      say(
+      hub.say(
         to ? "보관함으로 옮겼어요" : "지난 할 일로 꺼냈어요",
         undo,
         undefined,
         true,
       );
-    enqueue(async () => {
-      const r = await send(x.id, to ? "archive" : "unarchive");
+    hub.enqueue(async () => {
+      const r = await hub.send(x.id, to ? "archive" : "unarchive");
       if (!r.ok) {
         x.arc = !to;
         S.chk.push(...checks);
-        refresh();
-        say(message(r.code));
+        hub.refresh();
+        hub.say(message(r.code));
       } else if (offer && x.arc === to)
-        say(to ? "보관함으로 옮겼어요" : "지난 할 일로 꺼냈어요", undo);
+        hub.say(to ? "보관함으로 옮겼어요" : "지난 할 일로 꺼냈어요", undo);
     });
   }
   const STAR =
@@ -504,7 +319,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   const set = (m) => {
     if (m != S.mode) buzz();
     S.mode = m;
-    remember("tasks.sort", m);
+    hub.remember("tasks.sort", m);
     draw();
   };
   $("lbs").innerHTML = N.map(
@@ -634,7 +449,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     $("tch").innerHTML =
       slots(
         events,
-        all().filter((x) => x.id !== ed.id),
+        hub.all().filter((x) => x.id !== ed.id),
         $("date").value || iso(),
       )
         .map((t) => c("time", t, t, $("time").value == t))
@@ -677,7 +492,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     scheduleDay = date;
     events = null;
     chips();
-    if (!liveMode) {
+    if (!hub.liveMode) {
       events = [];
       chips();
       return;
@@ -693,9 +508,9 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     } catch {}
   }
   function toggle(id) {
-    onMutation([]);
+    hub.onMutation([]);
     S.chk = S.chk.includes(id) ? S.chk.filter((k) => k !== id) : [...S.chk, id];
-    refresh();
+    hub.refresh();
   }
   function children() {
     const box = $("children");
@@ -759,9 +574,9 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     box.append(more);
   }
   function open(x, draft) {
-    if (!writable()) return;
+    if (!hub.writable()) return;
     if (x && x.id.startsWith("local-") && !draft)
-      return say("추가 중이에요. 잠시만 기다려 주세요.");
+      return hub.say("추가 중이에요. 잠시만 기다려 주세요.");
     original = x;
     ownLength = false;
     $("ml")?.remove();
@@ -790,7 +605,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   }
   $("form").onsubmit = (e) => {
     e.preventDefault();
-    if (!writable()) return;
+    if (!hub.writable()) return;
     const old = original,
       x = ed;
     for (const [id, k] of Object.entries({
@@ -817,8 +632,8 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     x.d = plannedDate(old, x.d, x.time);
     if (x.time && !x.d) x.d = patch(old, x).due_date || "";
     if (!old) {
-      last = attempt(last, patch(null, x));
-      x.key = last.key;
+      hub.last = attempt(hub.last, patch(null, x));
+      x.key = hub.last.key;
       x.id = "local-" + x.key;
       x.createdAt = new Date().toISOString();
     }
@@ -836,23 +651,23 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       return;
     }
     $("dlg").close();
-    if (old) x.id = resolve(x.id);
+    if (old) x.id = hub.resolve(x.id);
     // The edit is queued behind a running replan and sends only its own changes,
     // so the planned time must still be saved first.
-    onMutation(old ? [] : [x.id]);
+    hub.onMutation(old ? [] : [x.id]);
     if (old) list[list.findIndex((z) => z.id === old.id)] = x;
     else list.unshift(x);
-    refresh();
+    hub.refresh();
     let newId = null;
     const added = () => {
-      aliases.set(x.id, newId);
+      hub.aliases.set(x.id, newId);
       S.chk = S.chk.map((k) => (k === x.id ? newId : k));
       x.id = newId;
-      if (last?.key === x.key) last = null;
+      if (hub.last?.key === x.key) hub.last = null;
     };
-    enqueue(async () => {
+    hub.enqueue(async () => {
       try {
-        await save(old, x, send, (id) => (newId = id));
+        await save(old, x, hub.send, (id) => (newId = id));
         if (!old) added();
         for (const s of x.sub)
           if (s.checked && !S.chk.includes(s.id)) S.chk.push(s.id);
@@ -864,19 +679,19 @@ export function mountTasks(host, api, connected, publish, onComplete) {
           added();
           const saved = { ...x, sub: x.sub.filter((s) => s.id) };
           if (i >= 0) list[i] = saved;
-          say("하위 할 일을 다 넣지 못했어요", () => open(find(saved.id) || saved, x), "다시 열기", true);
-          return refresh();
+          hub.say("하위 할 일을 다 넣지 못했어요", () => open(hub.find(saved.id) || saved, x), "다시 열기", true);
+          return hub.refresh();
         }
         if (i >= 0) list.splice(i, 1, ...(old ? [old] : []));
         if (!old) S.chk = S.chk.filter((k) => k !== x.id);
-        say(
+        hub.say(
           message(error.code),
-          () => open(old ? find(old.id) || old : null, x),
+          () => open(old ? hub.find(old.id) || old : null, x),
           "다시 열기",
           true,
         );
       }
-      refresh();
+      hub.refresh();
     });
   };
   $("add").onclick = () => open();
@@ -896,7 +711,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
         chips();
         suggest();
       };
-  $("home").onclick = () => (S.tab ? toTab(0) : load());
+  $("home").onclick = () => (S.tab ? toTab(0) : hub.load());
   $("push").onclick = () => {
     buzz();
     complete(picked());
@@ -921,8 +736,8 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       S.groups = S.groups.includes(g) ? S.groups.filter((x) => x !== g) : [...S.groups, g];
       draw();
       root.querySelector(`[data-sg="${g}"]`).focus({ preventScroll: true });
-    } else if (d.arc) archive(find(d.arc), !find(d.arc).arc);
-    else if (d.ed) open(find(d.ed));
+    } else if (d.arc) archive(hub.find(d.arc), !hub.find(d.arc).arc);
+    else if (d.ed) open(hub.find(d.ed));
     else if (d.op) {
       S.open.push(d.op);
       draw();
@@ -954,7 +769,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   function midnight() {
     if (today !== iso()) {
       today = iso();
-      refresh();
+      hub.refresh();
       if ($("dlg").open) {
         chips();
         suggest();
@@ -964,13 +779,14 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   setInterval(midnight, 1000);
   document.addEventListener("visibilitychange", midnight);
 
+  Object.assign(hub, { draw });
   turn(0);
-  refresh();
+  hub.refresh();
   // Without a date unless one is given.
   function addNoDate(title, date = "", len = null) {
     const clean = String(title || "").trim();
     if (!clean) return Promise.resolve({ ok: false, code: "INVALID_TITLE" });
-    if (!writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
+    if (!hub.writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
     const x = {
       t: clean,
       d: date,
@@ -986,40 +802,40 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     x.key = draft.key;
     x.id = "local-" + x.key;
     x.createdAt = new Date().toISOString();
-    onMutation([x.id]);
+    hub.onMutation([x.id]);
     S.items.unshift(x);
-    refresh();
+    hub.refresh();
     return new Promise((resolveDone) => {
-      enqueue(async () => {
+      hub.enqueue(async () => {
         try {
-          const id = await save(null, x, send);
-          aliases.set(x.id, id);
+          const id = await save(null, x, hub.send);
+          hub.aliases.set(x.id, id);
           x.id = id;
-          refresh();
+          hub.refresh();
           resolveDone({ ok: true, id });
         } catch (error) {
           const i = S.items.indexOf(x);
           if (i >= 0) S.items.splice(i, 1);
-          refresh();
+          hub.refresh();
           resolveDone({ ok: false, code: error?.code || "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" });
         }
       });
     });
   }
   function setDueDate(id, dueDate) {
-    if (!writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
-    const target = find(id);
+    if (!hub.writable()) return Promise.resolve({ ok: false, code: "BLOCKED" });
+    const target = hub.find(id);
     if (!target) return Promise.resolve({ ok: false, code: "NOT_FOUND" });
-    onMutation([target.id]);
+    hub.onMutation([target.id]);
     const prevDate = target.d || "";
     target.d = dueDate || "";
-    refresh();
+    hub.refresh();
     return new Promise((resolveDone) => {
-      enqueue(async () => {
-        const r = await send(target.id, "update", { due_date: dueDate || null });
+      hub.enqueue(async () => {
+        const r = await hub.send(target.id, "update", { due_date: dueDate || null });
         if (!r.ok) {
           target.d = prevDate;
-          refresh();
+          hub.refresh();
           resolveDone({ ok: false, code: r.code });
         } else {
           resolveDone({ ok: true, prevDate });
@@ -1030,9 +846,9 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   function completeWithResult(ids) {
     const none = (failed) => Object.assign(Promise.resolve({ done: [], failed, uncertain: false }), { undo() {} });
     if (!ids.length) return none([]);
-    if (!writable()) return none([{ code: "BLOCKED" }]);
+    if (!hub.writable()) return none([{ code: "BLOCKED" }]);
     const state = {};
-    onMutation(ids);
+    hub.onMutation(ids);
     const checked = [...S.chk];
     const removed = [];
     for (const list of [S.items, ...S.items.map((x) => x.sub)]) {
@@ -1046,37 +862,37 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     }
     function restore(undo) {
       for (const { parent, i, x } of removed) {
-        const list = parent ? find(parent)?.sub : S.items;
+        const list = parent ? hub.find(parent)?.sub : S.items;
         if (!list) continue;
-        x.id = resolve(x.id);
+        x.id = hub.resolve(x.id);
         if (undo)
           for (const item of [x, ...x.sub])
             if (checked.includes(item.id) && !S.chk.includes(item.id))
               S.chk.push(item.id);
         if (!undo && state.done.includes(x.id)) continue;
         if (!undo) x.sub = x.sub.filter((s) => !state.done.includes(s.id));
-        if (!find(x.id)) list.splice(i, 0, x);
+        if (!hub.find(x.id)) list.splice(i, 0, x);
         if (!undo && checked.includes(x.id) && !S.chk.includes(x.id)) S.chk.push(x.id);
       }
-      refresh();
+      hub.refresh();
     }
     function undo() {
-      if (!writable()) return;
+      if (!hub.writable()) return;
       state.undo = true;
       restore(true);
       if (state.finished)
-        enqueue(async () => {
+        hub.enqueue(async () => {
           state.failed = [];
-          await reopen(state, send);
-          if (state.failed.length) say(message(state.failed[0].code));
+          await reopen(state, hub.send);
+          if (state.failed.length) hub.say(message(state.failed[0].code));
         });
     }
-    refresh();
+    hub.refresh();
     const result = new Promise((resolveDone) => {
-      enqueue(async () => {
-        await push(ids.map(resolve), state, async (id, verb) => {
-          const result = await send(id, verb);
-          if (!liveMode && verb === "complete") {
+      hub.enqueue(async () => {
+        await push(ids.map(hub.resolve), state, async (id, verb) => {
+          const result = await hub.send(id, verb);
+          if (!hub.liveMode && verb === "complete") {
             const row = removed.find((r) => r.x.id === id);
             result.completed_ids = [...(row?.x.sub || []).map((s) => s.id), id];
           }
@@ -1100,42 +916,42 @@ export function mountTasks(host, api, connected, publish, onComplete) {
     return Object.assign(result, { undo });
   }
   return {
-    load,
+    load: hub.load,
     setEnergy(mode) {
       if (energy === mode && !showAll) return;
       energy = mode;
       showAll = false;
       drawSoft();
     },
-    connectionChecked() { checkedConnection = true; notify(); },
+    connectionChecked() { hub.checkedConnection = true; hub.notify(); },
     replan: {
-      find, resolve, refresh, enqueue,
-      listen(fn) { onMutation = fn; },
-      touch: (ids) => onMutation(ids),
+      find: hub.find, resolve: hub.resolve, refresh: hub.refresh, enqueue: hub.enqueue,
+      listen(fn) { hub.onMutation = fn; },
+      touch: (ids) => hub.onMutation(ids),
       // Takes a task off the screen while it is being deleted. The result puts it back.
       detach(id) {
-        const x = find(id),
+        const x = hub.find(id),
           i = S.items.indexOf(x);
         if (i < 0) return () => {};
         S.items.splice(i, 1);
         return () => {
-          if (!find(x.id)) S.items.splice(i, 0, x);
+          if (!hub.find(x.id)) S.items.splice(i, 0, x);
         };
       },
       async read() {
-        if (!liveMode) return S.items;
+        if (!hub.liveMode) return S.items;
         const r = await api("/api/tasks", {timeoutMs:20000});
         if (!r.ok || !valid(r.data) || r.data.tasks.some(x => !Object.hasOwn(x, "durationMin"))) throw Error("tasks");
         return tree(r.data.tasks);
       },
       update(id, fields, verb = "update") {
-        if (!liveMode && !connected()) return {ok:true,code:"TASK_UPDATED",task:{id,durationMin:find(id)?.len??null}};
-        if (!connected() || !liveMode || navigator.onLine === false) return {code:"DISCONNECTED"};
-        return send(id,verb,fields);
+        if (!hub.liveMode && !connected()) return {ok:true,code:"TASK_UPDATED",task:{id,durationMin:hub.find(id)?.len??null}};
+        if (!connected() || !hub.liveMode || navigator.onLine === false) return {code:"DISCONNECTED"};
+        return hub.send(id,verb,fields);
       },
     },
     complete,
-    edit: (id, draft) => open(find(id), draft),
+    edit: (id, draft) => open(hub.find(id), draft),
     onReview(fn) { onReview = fn; },
     showList(tab) {
       S.box = false;
@@ -1144,10 +960,10 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       draw();
       turn(-ring.indexOf(tab) * 72);
     },
-    getState,
+    getState: hub.getState,
     subscribe(fn) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
+      hub.listeners.add(fn);
+      return () => hub.listeners.delete(fn);
     },
     addNoDate,
     setDueDate,
