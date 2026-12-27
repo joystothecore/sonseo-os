@@ -36,7 +36,7 @@ Pages 중계(`functions/api/[[path]].js`)는 `/api/*`를 이미 넘기므로 고
 - `jsonResponse`가 만든 응답의 `code`, `error_code`, `degraded`를 `WeakMap`에 적어 둔다. 응답 본문과 헤더는 바뀌지 않는다.
 - `createWorkerApp`의 `fetch`가 응답을 내보내기 전에 이 값을 보고, **5xx이거나 `degraded`이고 그 요청이 아직 기록되지 않았으면** `safeAudit`을 한 번 부른다. `layer`는 `WORKER_RESULT`, `decision`은 `FALLBACK`이다.
 - `action`은 `GET /api/tasks/:id/update`처럼 id를 지운 주소로 적는다. 지금은 실제 경로가 그대로 들어간다. [사실]
-- 마지막 `catch`는 오류를 받아 종류만 나눈다: `INTERNAL_D1`, `INTERNAL_TIMEOUT`, `INTERNAL_TYPE`, `INTERNAL_OTHER`. 이 값은 `audit_logs`와 콘솔에만 적고 밖으로는 지금처럼 `INTERNAL_FAIL_CLOSED`를 준다. 오류 메시지 원문은 자료가 섞일 수 있어 D1에 적지 않는다.
+- 마지막 `catch`는 오류를 받아 종류만 나눈다: `INTERNAL_D1`, `INTERNAL_TIMEOUT`, `INTERNAL_TYPE`, `INTERNAL_OTHER`. 이 값은 `audit_logs`와 콘솔에만 적고 밖으로는 지금처럼 `INTERNAL_FAIL_CLOSED`를 준다. 콘솔에는 오류가 난 함수와 줄도 적는다. 오류 메시지 원문은 자료가 섞일 수 있어 어디에도 적지 않는다.
 
 **[추론]** D1이 고장 나면 이 기록도 남지 않는다. 그때는 기기 기록과 Cloudflare 콘솔이 남는다.
 

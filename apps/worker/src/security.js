@@ -12,6 +12,7 @@
  */
 
 import { PERMANENTLY_BLOCKED_PROVIDERS } from "@sonseo/ai-adapters";
+import { noteBody } from "./services/outcome.js";
 
 const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
 const PLACEHOLDER_PREFIX = "REPLACE_WITH_";
@@ -521,5 +522,5 @@ export function jsonResponse(body, { status = 200, requestId = null, corsHeaders
   if (requestId) {
     headers["x-request-id"] = requestId;
   }
-  return new Response(JSON.stringify(body), { status, headers });
+  return noteBody(new Response(JSON.stringify(body), { status, headers }), body);
 }

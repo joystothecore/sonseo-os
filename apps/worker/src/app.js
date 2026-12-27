@@ -59,6 +59,7 @@ import {
 } from "./handlers/notifications.js";
 import { createRuntimeService } from "./runtime.js";
 import { createAuditService } from "./services/audit.js";
+import { faultOf, kindOf, placeOf, routeOf } from "./services/outcome.js";
 import { createUsageEventsService } from "./services/usage-events.js";
 import { createAiPolicyService } from "./services/ai-policy.js";
 import { createAiCloudService } from "./services/ai-cloud.js";
@@ -74,7 +75,7 @@ function generateRequestId() {
 
 export function createWorkerApp(deps = {}) {
   const { nowFn, fetchFn, telegramSender, fallbackStore, getMemoryCore, resolveRuntime } = createRuntimeService({ deps });
-  const { safeAudit } = createAuditService({ nowFn });
+  const { safeAudit, wasTold } = createAuditService({ nowFn });
   const { persistLatestUsageEvent } = createUsageEventsService({ nowFn });
   const { evaluateSharedM5Policy } = createAiPolicyService({ nowFn, deps });
   const { executeSharedM5CloudCall } = createAiCloudService({ evaluateSharedM5Policy, persistLatestUsageEvent });
@@ -92,12 +93,26 @@ export function createWorkerApp(deps = {}) {
 
   async function fetch(request, env = {}) {
     const corsHeaders = buildCorsHeaders(request, env);
-    const res = await handleFetch(request, env, corsHeaders);
+    const trace = { requestId: generateRequestId(), store: fallbackStore, route: "OTHER /" };
+    const res = await handleFetch(request, env, corsHeaders, trace);
+    // Handlers answer calmly when Google or the database fails. This is where that leaves a trace.
+    const told = wasTold(trace.requestId);
+    const code = faultOf(res);
+    if (code && !told) {
+      await safeAudit(trace.store, {
+        layer: "WORKER_RESULT",
+        requestId: trace.requestId,
+        action: trace.route,
+        decision: "FALLBACK",
+        code
+      });
+      wasTold(trace.requestId);
+    }
     return attachCors(res, corsHeaders);
   }
 
-  async function handleFetch(request, env = {}, corsHeaders = {}) {
-    const requestId = generateRequestId();
+  async function handleFetch(request, env, corsHeaders, trace) {
+    const { requestId } = trace;
     let store = fallbackStore;
     let method = "UNKNOWN";
     let pathname = "/";
@@ -106,6 +121,7 @@ export function createWorkerApp(deps = {}) {
       const url = new URL(request.url);
       pathname = url.pathname.replace(/\/+$/, "") || "/";
       method = String(request.method || "GET").toUpperCase();
+      trace.route = routeOf(method, pathname);
 
       // Strict-origin CORS preflight
       if (method === "OPTIONS") {
@@ -114,6 +130,7 @@ export function createWorkerApp(deps = {}) {
 
       const runtime = resolveRuntime(env);
       store = runtime.store;
+      trace.store = store;
       const {
         memoryCore,
         usageLimiter,
@@ -164,7 +181,7 @@ export function createWorkerApp(deps = {}) {
         await safeAudit(store, {
           layer: "WORKER_SECURITY",
           requestId,
-          action: `${method} ${pathname}`,
+          action: trace.route,
           decision: "DENY",
           code: auth.code
         });
@@ -568,14 +585,16 @@ export function createWorkerApp(deps = {}) {
       }
 
       return jsonResponse({ ok: false, code: "NOT_FOUND", request_id: requestId }, { status: 404, requestId });
-    } catch {
+    } catch (err) {
       // Never leak stack traces, env values, or raw SQL errors to clients.
+      const kind = kindOf(err);
+      console.error("INTERNAL_FAIL_CLOSED", requestId, trace.route, kind, placeOf(err));
       await safeAudit(store, {
         layer: "WORKER_FAIL_CLOSED",
         requestId,
-        action: `${method} ${pathname}`,
+        action: trace.route,
         decision: "DENY",
-        code: "INTERNAL_FAIL_CLOSED"
+        code: kind
       });
       return jsonResponse(
         {
