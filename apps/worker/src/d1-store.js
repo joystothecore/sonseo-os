@@ -8,6 +8,9 @@
 
 import { sha256Hex } from "@sonseo/google-bridge";
 import { included, orderKey } from "./owner-export.js";
+import { d1Goals, memoryGoals } from "./store/goals.js";
+import { d1Logs, memoryLogs } from "./store/logs.js";
+import { generateId, safeParseJson, nextTimestamp, versionConflict } from "./store/shared.js";
 
 function memoryRows(collection, ownerId) {
   const rows = [...(collection?.values() ?? [])].filter(row => row.owner_id === ownerId);
@@ -68,15 +71,6 @@ function memoChange(row, { content = row.content, title = row.title ?? null, lin
   return { content, title, links_json: links ? JSON.stringify(links) : row.links_json ?? null };
 }
 
-// Keep the comparison token distinct even under a fixed or low-resolution clock.
-function nextTimestamp(previous, nowIso) {
-  return new Date(Math.max(Date.parse(nowIso), Date.parse(previous) + 1)).toISOString();
-}
-
-function versionConflict() {
-  return { ok: false, status: 409, code: "VERSION_CONFLICT" };
-}
-
 function mapNowEventRow(row) {
   return {
     id: row.id,
@@ -118,21 +112,6 @@ function aggregateNowDays(rows) {
     if (row.left_count !== null && row.left_count !== undefined) entry.left = Number(row.left_count);
   }
   return [...byDay.values()];
-}
-
-function generateId(prefix) {
-  if (typeof globalThis.crypto?.randomUUID === "function") {
-    return `${prefix}_${globalThis.crypto.randomUUID().slice(0, 12)}`;
-  }
-  return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
-}
-
-function safeParseJson(raw, fallback) {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
 }
 
 function summarizeTimerSessions(items = []) {
@@ -177,9 +156,30 @@ export function createInMemoryOperationalStore() {
   const nowEventOrder = [];
   const auditLogs = [];
   const usageEvents = [];
+  const state = {
+    sessions,
+    messages,
+    memos,
+    memoRequests,
+    approvals,
+    approvalByIdem,
+    notifications,
+    notificationByIdem,
+    telegramUpdates,
+    goals,
+    recoveryTasks,
+    nowStates,
+    nowEvents,
+    nowEventOrder,
+    auditLogs,
+    usageEvents
+  };
 
   return {
     backend: "in_memory",
+    ...memoryGoals(state),
+    ...memoryLogs(state),
+
     async ensureSession({ sessionId, ownerId, channel = "web", title = "", nowIso }) {
       const id = sessionId || generateId("sess");
       const existing = sessions.get(id);
@@ -617,71 +617,8 @@ export function createInMemoryOperationalStore() {
       return { ok: true, status: 200, code: "NOTIFICATION_ACKNOWLEDGED", notification: structuredClone(item) };
     },
 
-    async recordTelegramUpdateOnce({ updateId }) {
-      const key = String(updateId);
-      if (telegramUpdates.has(key)) return { duplicate: true };
-      telegramUpdates.add(key);
-      return { duplicate: false };
-    },
-
     async recordUsageEvent(event) {
       usageEvents.push({ ...event });
-    },
-
-    async recordAudit({ layer, requestId, action, decision, code, queryHash = null, nowIso }) {
-      auditLogs.push({
-        id: generateId("aud"),
-        layer,
-        request_id: requestId,
-        action,
-        decision,
-        code,
-        query_hash: queryHash,
-        created_at: nowIso
-      });
-    },
-
-    async createGoal({ ownerId, title, horizon = "long", reason, importance = "high", doneCriteria, nowIso }) {
-      const goal = {
-        id: generateId("goal"),
-        owner_id: ownerId,
-        title: String(title).slice(0, 160),
-        horizon: horizon === "short" ? "short" : "long",
-        reason: String(reason).slice(0, 400),
-        importance: ["low", "medium", "high"].includes(importance) ? importance : "high",
-        done_criteria: String(doneCriteria).slice(0, 400),
-        status: "active",
-        progress_note: "",
-        created_at: nowIso,
-        updated_at: nowIso
-      };
-      goals.set(goal.id, goal);
-      return structuredClone(goal);
-    },
-
-    async listGoals({ ownerId, status = null }) {
-      const list = [];
-      for (const g of goals.values()) {
-        if (g.owner_id !== ownerId) continue;
-        if (status && g.status !== status) continue;
-        list.push(structuredClone(g));
-      }
-      return list.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-    },
-
-    async updateGoal({ goalId, ownerId, patch = {}, nowIso }) {
-      const existing = goals.get(goalId);
-      if (!existing) return { ok: false, status: 404, code: "GOAL_NOT_FOUND", goal: null };
-      if (existing.owner_id !== ownerId) return { ok: false, status: 403, code: "GOAL_FORBIDDEN", goal: null };
-      if (patch.title !== undefined && String(patch.title).trim()) existing.title = String(patch.title).trim().slice(0, 160);
-      if (patch.reason !== undefined && String(patch.reason).trim()) existing.reason = String(patch.reason).trim().slice(0, 400);
-      if (patch.done_criteria !== undefined && String(patch.done_criteria).trim()) existing.done_criteria = String(patch.done_criteria).trim().slice(0, 400);
-      if (patch.importance && ["low", "medium", "high"].includes(patch.importance)) existing.importance = patch.importance;
-      if (patch.horizon && ["short", "long"].includes(patch.horizon)) existing.horizon = patch.horizon;
-      if (patch.status && ["active", "paused", "completed", "archived"].includes(patch.status)) existing.status = patch.status;
-      if (patch.progress_note !== undefined) existing.progress_note = String(patch.progress_note).slice(0, 500);
-      existing.updated_at = nowIso;
-      return { ok: true, status: 200, code: "GOAL_UPDATED", goal: structuredClone(existing) };
     },
 
     async saveRecoveryTask({ ownerId, title, priorityScore = 50, lastCheckpoint, firstTinyStep, steps = [], rewardHint = "", nowIso }) {
@@ -1224,7 +1161,6 @@ export function createInMemoryOperationalStore() {
       return structuredClone(row);
     },
 
-    // --- Stage 2 S2-M4 & S2-M5 (In-Memory) ---
     async listProactiveEvents({ ownerId, kstDate = null }) {
       const list = [];
       for (const e of (this._proactiveEvents || new Map()).values()) {
@@ -1395,10 +1331,6 @@ export function createInMemoryOperationalStore() {
         by_provider: byProvider,
         recent_logs: logs.slice(-Math.min(50, Math.max(1, limit))).reverse().map((l) => structuredClone(l))
       };
-    },
-
-    getAuditLogs() {
-      return auditLogs.map((a) => ({ ...a }));
     },
 
     async getNowState({ ownerId }) {
@@ -1577,6 +1509,9 @@ export function createD1OperationalStore(db) {
 
   return {
     backend: "cloudflare_d1",
+    ...d1Goals(db),
+    ...d1Logs(db),
+
     async ensureSession({ sessionId, ownerId, channel = "web", title = "", nowIso }) {
       const id = sessionId || generateId("sess");
       const existing = await db
@@ -2148,15 +2083,6 @@ export function createD1OperationalStore(db) {
       };
     },
 
-    async recordTelegramUpdateOnce({ updateId, chatId, nowIso }) {
-      const res = await db
-        .prepare("INSERT OR IGNORE INTO telegram_updates (update_id, chat_id, received_at) VALUES (?, ?, ?)")
-        .bind(String(updateId), String(chatId), nowIso)
-        .run();
-      if (Number(res?.meta?.changes ?? 0) === 0) return { duplicate: true };
-      return { duplicate: false };
-    },
-
     async recordUsageEvent(event) {
       await db
         .prepare(
@@ -2177,86 +2103,6 @@ export function createD1OperationalStore(db) {
           event.at
         )
         .run();
-    },
-
-    async createGoal({ ownerId, title, horizon = "long", reason, importance = "high", doneCriteria, nowIso }) {
-      const id = generateId("goal");
-      const cleanTitle = String(title).slice(0, 160);
-      const cleanHorizon = horizon === "short" ? "short" : "long";
-      const cleanReason = String(reason).slice(0, 400);
-      const cleanImp = ["low", "medium", "high"].includes(importance) ? importance : "high";
-      const cleanDone = String(doneCriteria).slice(0, 400);
-      await db
-        .prepare(
-          "INSERT INTO goals (id, owner_id, title, horizon, reason, importance, done_criteria, status, progress_note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', '', ?, ?)"
-        )
-        .bind(id, ownerId, cleanTitle, cleanHorizon, cleanReason, cleanImp, cleanDone, nowIso, nowIso)
-        .run();
-      return {
-        id,
-        owner_id: ownerId,
-        title: cleanTitle,
-        horizon: cleanHorizon,
-        reason: cleanReason,
-        importance: cleanImp,
-        done_criteria: cleanDone,
-        status: "active",
-        progress_note: "",
-        created_at: nowIso,
-        updated_at: nowIso
-      };
-    },
-
-    async listGoals({ ownerId, status = null }) {
-      const res = status
-        ? await db
-            .prepare(
-              "SELECT id, owner_id, title, horizon, reason, importance, done_criteria, status, progress_note, created_at, updated_at FROM goals WHERE owner_id = ? AND status = ? ORDER BY updated_at DESC LIMIT 50"
-            )
-            .bind(ownerId, String(status))
-            .all()
-        : await db
-            .prepare(
-              "SELECT id, owner_id, title, horizon, reason, importance, done_criteria, status, progress_note, created_at, updated_at FROM goals WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 50"
-            )
-            .bind(ownerId)
-            .all();
-      return res?.results || [];
-    },
-
-    async updateGoal({ goalId, ownerId, patch = {}, nowIso }) {
-      const existing = await db
-        .prepare(
-          "SELECT id, owner_id, title, horizon, reason, importance, done_criteria, status, progress_note, created_at, updated_at FROM goals WHERE id = ?"
-        )
-        .bind(goalId)
-        .first();
-      if (!existing) return { ok: false, status: 404, code: "GOAL_NOT_FOUND", goal: null };
-      if (existing.owner_id !== ownerId) return { ok: false, status: 403, code: "GOAL_FORBIDDEN", goal: null };
-
-      const next = {
-        title: patch.title !== undefined && String(patch.title).trim() ? String(patch.title).trim().slice(0, 160) : existing.title,
-        horizon: patch.horizon && ["short", "long"].includes(patch.horizon) ? patch.horizon : existing.horizon,
-        reason: patch.reason !== undefined && String(patch.reason).trim() ? String(patch.reason).trim().slice(0, 400) : existing.reason,
-        importance: patch.importance && ["low", "medium", "high"].includes(patch.importance) ? patch.importance : existing.importance,
-        done_criteria:
-          patch.done_criteria !== undefined && String(patch.done_criteria).trim()
-            ? String(patch.done_criteria).trim().slice(0, 400)
-            : existing.done_criteria,
-        status: patch.status && ["active", "paused", "completed", "archived"].includes(patch.status) ? patch.status : existing.status,
-        progress_note: patch.progress_note !== undefined ? String(patch.progress_note).slice(0, 500) : existing.progress_note
-      };
-
-      const upd = await db
-        .prepare(
-          "UPDATE goals SET title = ?, horizon = ?, reason = ?, importance = ?, done_criteria = ?, status = ?, progress_note = ?, updated_at = ? WHERE id = ? AND owner_id = ?"
-        )
-        .bind(next.title, next.horizon, next.reason, next.importance, next.done_criteria, next.status, next.progress_note, nowIso, goalId, ownerId)
-        .run();
-      if (Number(upd?.meta?.changes ?? 0) === 0) {
-        return { ok: false, status: 404, code: "GOAL_NOT_FOUND", goal: null };
-      }
-      return { ok: true, status: 200, code: "GOAL_UPDATED", goal: { ...existing, ...next, updated_at: nowIso } };
     },
 
     async saveRecoveryTask({ ownerId, title, priorityScore = 50, lastCheckpoint, firstTinyStep, steps = [], rewardHint = "", nowIso }) {
@@ -3137,8 +2983,6 @@ export function createD1OperationalStore(db) {
       return row;
     },
 
-
-
     async updateDailyCoreTask({ taskId, ownerId, patch = {}, nowIso, expectedUpdatedAt }) {
       const row = await db.prepare("SELECT * FROM daily_core_tasks WHERE id = ?").bind(taskId).first();
       if (!row) return { ok: false, status: 404, code: "CORE_TASK_NOT_FOUND", task: null };
@@ -3399,9 +3243,6 @@ export function createD1OperationalStore(db) {
       return row;
     },
 
-
-
-    // --- Stage 2 S2-M4 & S2-M5 (D1) ---
     async listProactiveEvents({ ownerId, kstDate = null }) {
       const res = kstDate
         ? await db
@@ -3463,8 +3304,6 @@ export function createD1OperationalStore(db) {
         .run();
       return row;
     },
-
-
 
     async upsertProactiveEventByDedup({ ownerId, event, nowIso }) {
       const id = generateId("pev");
@@ -3597,8 +3436,6 @@ export function createD1OperationalStore(db) {
       return row;
     },
 
-
-
     async listProactiveCandidates({ ownerId, reviewStatus = null }) {
       const res = reviewStatus
         ? await db
@@ -3709,8 +3546,6 @@ export function createD1OperationalStore(db) {
       return row;
     },
 
-
-
     async getAiRouterMonthlySummary({ ownerId, kstMonth, limit = 20 }) {
       const clamped = Math.min(50, Math.max(1, Number(limit) || 20));
       const allRes = await db
@@ -3735,15 +3570,6 @@ export function createD1OperationalStore(db) {
         by_provider: byProvider,
         recent_logs: recentRes?.results || []
       };
-    },
-
-    async recordAudit({ layer, requestId, action, decision, code, queryHash = null, nowIso }) {
-      await db
-        .prepare(
-          "INSERT INTO audit_logs (id, layer, request_id, action, decision, code, query_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        .bind(generateId("aud"), layer, requestId, action, decision, code, queryHash, nowIso)
-        .run();
     },
 
     async getNowState({ ownerId }) {
