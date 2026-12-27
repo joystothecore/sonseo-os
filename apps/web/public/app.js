@@ -3,10 +3,9 @@ import { mountNow } from "./now-board.js";
 import { readWeather, weatherHtml } from "./weather.js";
 import { mountCalendar } from "./calendar-board.js";
 import { mountMemos } from "./memo-board.js";
-import { lineIcon } from "./pixel-ui.js";
 import {
-  $, apiFetch, boards, escapeHtml, formatMemoTimestampKst, getTodayKstString, MEMORY_CATEGORIES_META,
-  MEMORY_CATEGORY_LABEL_MAP, MEMORY_CATEGORY_MAP, readOr, showToast, state
+  $, apiFetch, boards, escapeHtml, formatMemoTimestampKst, getTodayKstString, MEMORY_CATEGORY_LABEL_MAP,
+  readOr, showToast, state
 } from "./app-base.js";
 import { switchTab, wireTabs } from "./app-tabs.js";
 import { eventMemos, openEventModal, wireEventWindow } from "./app-event.js";
@@ -18,6 +17,8 @@ import {
   renderTimerHistory, wireM3PurposeAndRecovery, wireRecovery
 } from "./app-recovery.js";
 import { loadMemoryPurposeView, wirePurpose } from "./app-purpose.js";
+import { readMemories, renderMemoryTab, wireMemory } from "./app-memory.js";
+import { wireMemoryEdit } from "./app-memory-edit.js";
 
 /**
  * SONSEO OS mobile and PC PWA client
@@ -45,297 +46,6 @@ function getSelectedM5Categories() {
   return Array.from(document.querySelectorAll("#m5CategoryChecks input[data-m5-cat]:checked"))
     .map((el) => el.dataset.m5Cat)
     .filter(Boolean);
-}
-
-function buildCategorySelectOptionsHtml(selectedCategory) {
-  const cur = MEMORY_CATEGORY_LABEL_MAP[selectedCategory] ? selectedCategory : "profile_preference";
-  return MEMORY_CATEGORIES_META.map(
-    (cat) => `<option value="${escapeHtml(cat.id)}"${cat.id === cur ? " selected" : ""}>${escapeHtml(cat.label)}</option>`
-  ).join("");
-}
-
-function openMemoryAddModal(defaultCategory = "profile_preference") {
-  const safeCat = MEMORY_CATEGORY_LABEL_MAP[defaultCategory] ? defaultCategory : "profile_preference";
-  if ($("memoryAddCategory")) $("memoryAddCategory").value = safeCat;
-  if ($("memoryAddValue")) $("memoryAddValue").value = "";
-  if ($("memoryAddAutoApprove")) $("memoryAddAutoApprove").checked = true;
-  $("memoryAddModal")?.showModal();
-  $("memoryAddValue")?.focus();
-}
-
-function openMemoryEditModal(mem) {
-  state.editingMemory = mem;
-  const catLabel = MEMORY_CATEGORY_LABEL_MAP[mem.category] || mem.category || "성향 · 취향";
-  if ($("memoryEditMeta")) {
-    $("memoryEditMeta").textContent = catLabel;
-  }
-  if ($("memoryEditCategory")) {
-    $("memoryEditCategory").value = MEMORY_CATEGORY_LABEL_MAP[mem.category] ? mem.category : "profile_preference";
-  }
-  if ($("memoryEditValue")) {
-    $("memoryEditValue").value = mem.value || "";
-  }
-  $("memoryEditModal")?.showModal();
-}
-
-async function revokeMemoryItem(mem) {
-  if (!window.confirm(`이 기억을 철회할까요?\n\n"${mem.value}"\n\n철회하면 AI와 검색에서 즉시 제외됩니다.`)) {
-    return;
-  }
-  if (!state.liveConnected) {
-    state.memories = state.memories.filter((item) => item.memory_id !== mem.memory_id);
-    renderMemoryTab();
-    if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
-    showToast("합성 데모: 기억 철회 완료");
-    return;
-  }
-  const res = await apiFetch(`/api/memory/${encodeURIComponent(mem.memory_id)}/revoke`, {
-    method: "POST",
-    body: JSON.stringify({ approval_confirmed: true, reason: "owner_ui_revoke" })
-  });
-  if (res.ok) {
-    showToast("기억이 철회되어 AI 참고 목록에서 즉시 제외되었습니다.");
-    await loadMemoryList();
-  } else {
-    showToast(`기억 철회 실패 (${res.data?.code || res.status})`);
-  }
-}
-
-async function loadMemoryList() {
-  if (!state.liveConnected) {
-    renderMemoryTab();
-    if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
-    return;
-  }
-  const params = new URLSearchParams();
-  params.set("limit", "300");
-  const res = await readOr(`/api/memory/list?${params.toString()}`);
-  if (res.ok && !res.data?.degraded) {
-    state.memories = Array.isArray(res.data.items) ? res.data.items : [];
-    state.memoryCategoryCounts = res.data.categories || {};
-    state.memoryTotalCount = Number(res.data.total_count ?? state.memories.length);
-    state.memorySearched = true;
-    renderMemoryTab();
-    if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
-  } else {
-    showToast("기억을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요");
-    return false;
-  }
-}
-
-function createMemoryCardElement(m) {
-  const card = document.createElement("div");
-  card.className = "card";
-  const catLabel = MEMORY_CATEGORY_LABEL_MAP[m.category] || m.category || "기타";
-  card.innerHTML = `
-    <div class="mem-card-top">
-      <div class="micro-label">${escapeHtml(catLabel)}${m.stale ? " · 재확인 필요" : ""}</div>
-      <div class="mem-card-actions">
-        <button class="btn outline sm" data-mem-act="edit" type="button">수정</button>
-        <button class="btn outline sm" data-mem-act="revoke" type="button">철회</button>
-      </div>
-    </div>
-    <strong>${escapeHtml(m.value)}</strong>
-  `;
-  card.querySelector('[data-mem-act="edit"]').addEventListener("click", () => openMemoryEditModal(m));
-  card.querySelector('[data-mem-act="revoke"]').addEventListener("click", () => revokeMemoryItem(m));
-  return card;
-}
-
-function openMemoryCategoryModal(categoryId) {
-  state.activeMemoryModal = { mode: "category", categoryId };
-  state.memoryModalFilter = "";
-  if ($("memoryCatModalFilter")) $("memoryCatModalFilter").value = "";
-  renderMemoryCategoryModal();
-  const dlg = $("memoryCategoryModal");
-  if (dlg && !dlg.open) dlg.showModal();
-}
-
-function openMemorySearchModal(query) {
-  state.activeMemoryModal = { mode: "search", query: String(query || "").trim() };
-  state.memoryModalFilter = "";
-  if ($("memoryCatModalFilter")) $("memoryCatModalFilter").value = "";
-  renderMemoryCategoryModal();
-  const dlg = $("memoryCategoryModal");
-  if (dlg && !dlg.open) dlg.showModal();
-}
-
-function renderMemoryCategoryModal() {
-  const modalCtx = state.activeMemoryModal;
-  const listEl = $("memoryCatModalList");
-  if (!modalCtx || !listEl) return;
-
-  const knownSet = new Set(MEMORY_CATEGORIES_META.map((c) => c.id));
-  const inlineFilter = String(state.memoryModalFilter || "").trim().toLowerCase();
-
-  let baseItems = [];
-  if (modalCtx.mode === "category") {
-    if (modalCtx.categoryId === "other") {
-      $("memoryCatModalIcon").innerHTML = lineIcon("other");
-      $("memoryCategoryModalTitle").textContent = "기타 기억";
-      $("memoryCatModalSub").textContent = "분류되지 않은 확정 기억";
-      baseItems = state.memories.filter((m) => !knownSet.has(m.category));
-    } else {
-      const meta = MEMORY_CATEGORY_MAP[modalCtx.categoryId] || { label: modalCtx.categoryId, desc: "" };
-      $("memoryCatModalIcon").innerHTML = lineIcon(modalCtx.categoryId);
-      $("memoryCategoryModalTitle").textContent = meta.label;
-      $("memoryCatModalSub").textContent = meta.desc || "확정된 기억을 직접 열람하고 수정·철회할 수 있습니다.";
-      baseItems = state.memories.filter((m) => m.category === modalCtx.categoryId);
-    }
-  } else {
-    const q = modalCtx.query || "";
-    $("memoryCatModalIcon").innerHTML = lineIcon("search");
-    $("memoryCategoryModalTitle").textContent = q ? `"${q}" 검색 결과` : "전체 확정 기억";
-    $("memoryCatModalSub").textContent = q ? "모든 카테고리에서 일치하는 확정 기억" : "카테고리별로 정리된 전체 확정 기억";
-    const qLower = q.toLowerCase();
-    baseItems = qLower
-      ? state.memories.filter((m) => `${m.category || ""} ${m.key || ""} ${m.value || ""}`.toLowerCase().includes(qLower))
-      : [...state.memories];
-  }
-
-  const filtered = inlineFilter
-    ? baseItems.filter((m) => `${m.category || ""} ${m.key || ""} ${m.value || ""}`.toLowerCase().includes(inlineFilter))
-    : baseItems;
-
-  if ($("memoryCatModalCount")) {
-    $("memoryCatModalCount").textContent = `${filtered.length}건`;
-  }
-
-  listEl.innerHTML = "";
-  if (filtered.length === 0) {
-    listEl.innerHTML = `<div class="item-row">${inlineFilter ? `"${escapeHtml(state.memoryModalFilter)}"와 일치하는 기억이 없습니다.` : "이 카테고리에 확정된 기억이 아직 없습니다. 승인 대기 후보에서 승인해 보세요."}</div>`;
-    return;
-  }
-
-  if (modalCtx.mode === "search") {
-    for (const cat of MEMORY_CATEGORIES_META) {
-      const groupItems = filtered.filter((m) => m.category === cat.id);
-      if (groupItems.length === 0) continue;
-      const head = document.createElement("div");
-      head.className = "mem-group-head";
-      head.innerHTML = `<span>${escapeHtml(cat.label)}</span><span>${groupItems.length}건</span>`;
-      listEl.appendChild(head);
-      for (const m of groupItems) {
-        listEl.appendChild(createMemoryCardElement(m));
-      }
-    }
-    const otherItems = filtered.filter((m) => !knownSet.has(m.category));
-    if (otherItems.length > 0) {
-      const head = document.createElement("div");
-      head.className = "mem-group-head";
-      head.innerHTML = `<span>기타</span><span>${otherItems.length}건</span>`;
-      listEl.appendChild(head);
-      for (const m of otherItems) {
-        listEl.appendChild(createMemoryCardElement(m));
-      }
-    }
-  } else {
-    for (const m of filtered) {
-      listEl.appendChild(createMemoryCardElement(m));
-    }
-  }
-}
-
-function renderMemoryTab() {
-  const read = !state.liveConnected || state.memorySearched;
-  const amount = (n) => (read ? `${n}건` : "…");
-  if ($("memoryTotalCount")) {
-    $("memoryTotalCount").textContent = amount(state.memoryTotalCount || state.memories.length);
-  }
-
-  const gridBox = $("memoryCategoryGrid");
-  if (gridBox) {
-    gridBox.innerHTML = "";
-    const knownSet = new Set(MEMORY_CATEGORIES_META.map((c) => c.id));
-    const tiles = [...MEMORY_CATEGORIES_META];
-    const otherItems = state.memories.filter((m) => !knownSet.has(m.category));
-    if (otherItems.length > 0) {
-      tiles.push({ id: "other", label: "기타" });
-    }
-
-    for (const cat of tiles) {
-      const catItems =
-        cat.id === "other" ? otherItems : state.memories.filter((m) => m.category === cat.id);
-      const cnt = cat.id === "other" ? otherItems.length : Math.max(Number(state.memoryCategoryCounts?.[cat.id] || 0), catItems.length);
-
-      const tile = document.createElement("button");
-      tile.type = "button";
-      tile.className = "row";
-      tile.innerHTML = `${lineIcon(cat.id)}<span>${escapeHtml(cat.label)}</span><small>${escapeHtml(amount(cnt))}</small>`;
-      tile.addEventListener("click", () => openMemoryCategoryModal(cat.id));
-      gridBox.appendChild(tile);
-    }
-  }
-
-  $("candidateCount").textContent = amount(state.candidates.length);
-  const candBox = $("candidateList");
-  candBox.innerHTML = "";
-  if (state.candidates.length === 0) {
-    candBox.innerHTML = `<div class="item-row">검토를 기다리는 기억 후보가 없어요.</div>`;
-  } else {
-    const visible = state.candidates.slice(0, state.candidateVisibleLimit);
-    for (const c of visible) {
-      const origCategory = MEMORY_CATEGORY_LABEL_MAP[c.category] ? c.category : "profile_preference";
-      const origValue = String(c.value ?? "");
-      const card = document.createElement("div");
-      card.className = "candidate-card";
-      card.innerHTML = `
-        <div class="mem-card-top">
-          <div class="micro-label accent-rose-text">승인 대기 후보</div>
-          <span class="cand-edited-badge hidden">수정됨</span>
-        </div>
-        <div class="cand-edit-row">
-          <select class="cand-cat-select" aria-label="후보 카테고리">${buildCategorySelectOptionsHtml(origCategory)}</select>
-          <textarea class="cand-edit-input" rows="2" maxlength="1000" aria-label="후보 내용 수정"></textarea>
-        </div>
-        <div class="btn-row">
-          <button class="btn primary" data-dec="approve" type="button">승인 확정</button>
-          <button class="btn outline" data-dec="reject" type="button">거절</button>
-        </div>
-      `;
-      const catSel = card.querySelector(".cand-cat-select");
-      const valInput = card.querySelector(".cand-edit-input");
-      const editedBadge = card.querySelector(".cand-edited-badge");
-      const approveBtn = card.querySelector('[data-dec="approve"]');
-      valInput.value = origValue;
-
-      const syncEditedState = () => {
-        const isEdited = valInput.value.trim() !== origValue.trim() || catSel.value !== origCategory;
-        editedBadge.classList.toggle("hidden", !isEdited);
-        approveBtn.textContent = isEdited ? "수정 반영 승인" : "승인 확정";
-      };
-      catSel.addEventListener("change", syncEditedState);
-      valInput.addEventListener("input", syncEditedState);
-
-      approveBtn.addEventListener("click", () => {
-        const nextVal = valInput.value.trim();
-        if (!nextVal) {
-          showToast("기억 내용을 비워둘 수 없습니다.");
-          return;
-        }
-        const nextCat = catSel.value;
-        reviewCandidate(c.candidate_id, "approve", {
-          editedValue: nextVal !== origValue.trim() ? nextVal : null,
-          editedCategory: nextCat !== origCategory ? nextCat : null
-        });
-      });
-      card.querySelector('[data-dec="reject"]').addEventListener("click", () => reviewCandidate(c.candidate_id, "reject"));
-      candBox.appendChild(card);
-    }
-
-    if (state.candidates.length > state.candidateVisibleLimit) {
-      const remain = state.candidates.length - state.candidateVisibleLimit;
-      const moreBtn = document.createElement("button");
-      moreBtn.type = "button";
-      moreBtn.className = "btn outline";
-      moreBtn.textContent = `대기 후보 더 보기 (+${Math.min(20, remain)}건 / 남은 ${remain}건)`;
-      moreBtn.addEventListener("click", () => {
-        state.candidateVisibleLimit += 20;
-        renderMemoryTab();
-      });
-      candBox.appendChild(moreBtn);
-    }
-  }
 }
 
 function updateTelegramNotifBadge({ configured = false, sendEnabled = false, killSwitch = false } = {}) {
@@ -486,54 +196,6 @@ function renderM5PkgHistory() {
   }
 }
 
-async function reviewCandidate(candidateId, decision, { editedValue = null, editedCategory = null } = {}) {
-  if (!state.liveConnected) {
-    const target = state.candidates.find((c) => c.candidate_id === candidateId);
-    state.candidates = state.candidates.filter((c) => c.candidate_id !== candidateId);
-    if (decision === "approve" && target) {
-      state.memories.unshift({
-        memory_id: `mem_demo_${Date.now()}`,
-        category: editedCategory || target.category || "profile_preference",
-        key: target.key || "",
-        value: editedValue || target.value,
-        version: 1
-      });
-    }
-    renderMemoryTab();
-    showToast(decision === "approve" ? "합성 데모: 기억 승인 완료" : "합성 데모: 후보 거절 완료");
-    return;
-  }
-  const payload = { decision };
-  if (decision === "approve") {
-    if (editedValue !== null) payload.edited_value = editedValue;
-    if (editedCategory !== null) payload.edited_category = editedCategory;
-  }
-  const res = await apiFetch(`/api/memory/candidates/${encodeURIComponent(candidateId)}/review`, {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
-  if (res.ok) {
-    const edited = Boolean(editedValue || editedCategory);
-    showToast(
-      decision === "approve"
-        ? edited
-          ? "수정한 내용으로 기억에 승인 반영되었습니다."
-          : "기억으로 승인 반영되었습니다."
-        : "후보가 거절되었습니다."
-    );
-    await syncWithBackend();
-  } else if (
-    res.data?.code === "SECRET_CONTENT_BLOCKED" ||
-    res.data?.code === "PROHIBITED_SECRET_CONTENT" ||
-    res.data?.code === "CREDENTIALS_HARD_BLOCKED" ||
-    res.data?.code === "PROHIBITED_CATEGORY"
-  ) {
-    showToast("비밀번호·계좌번호·카드번호·API키 등 보안정보는 저장할 수 없습니다.");
-  } else {
-    showToast(`검토 실패: ${res.data?.code || res.status}`);
-  }
-}
-
 let lastHealth = null;
 function renderStatus(healthData = lastHealth) {
   lastHealth = healthData;
@@ -626,12 +288,6 @@ async function readNotifications() {
   const nList = await readOr("/api/notifications?status=active");
   if (nList.ok) state.notifications = nList.data.notifications || nList.data.items || [];
   renderNotifications();
-}
-async function readMemories() {
-  const [cands, listed] = await Promise.all([readOr("/api/memory/candidates"), loadMemoryList()]);
-  if (cands.ok) state.candidates = cands.data.candidates || [];
-  renderMemoryTab();
-  if (listed === false) throw new Error("memory_list");
 }
 
 // Read when a screen is opened, and again after something was changed. Opening the app
@@ -864,201 +520,10 @@ function wireEvents() {
   $("btnStartNowFive")?.addEventListener("click", () => boards.nowCard?.startFiveMin());
   $("dockBtnStartNowFive")?.addEventListener("click", () => boards.nowCard?.startFiveMin());
 
-  $("memorySearchForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const q = $("memorySearchInput").value.trim();
-    state.memorySearchQuery = q;
-    if (!state.liveConnected) {
-      if (state.memories.length === 0) {
-        state.memories = [
-          {
-            memory_id: "mem_demo_1",
-            category: "project_dev",
-            value: `[합성 데모] "${q || "전체"}" 승인 기억 예시`,
-            version: 1
-          }
-        ];
-      }
-      renderMemoryTab();
-      openMemorySearchModal(q);
-      return;
-    }
-    if (state.memories.length === 0) {
-      await loadMemoryList();
-    }
-    openMemorySearchModal(q);
-  });
-
-  $("memoryCatModalFilter")?.addEventListener("input", (e) => {
-    state.memoryModalFilter = e.target.value || "";
-    renderMemoryCategoryModal();
-  });
-
-  $("btnOpenMemoryAdd")?.addEventListener("click", () => {
-    openMemoryAddModal("profile_preference");
-  });
-
-  $("btnCatModalAddMemory")?.addEventListener("click", () => {
-    const activeCat =
-      state.activeMemoryModal?.mode === "category" && MEMORY_CATEGORY_LABEL_MAP[state.activeMemoryModal.categoryId]
-        ? state.activeMemoryModal.categoryId
-        : "profile_preference";
-    openMemoryAddModal(activeCat);
-  });
-
-  $("memoryAddForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const category = $("memoryAddCategory")?.value || "profile_preference";
-    const value = $("memoryAddValue")?.value.trim() || "";
-    const autoApprove = Boolean($("memoryAddAutoApprove")?.checked);
-    if (!value) {
-      showToast("기억 내용을 입력해 주세요.");
-      return;
-    }
-
-    const submitBtn = $("btnSubmitMemoryAdd");
-    if (submitBtn) submitBtn.disabled = true;
-
-    try {
-      if (!state.liveConnected) {
-        if (autoApprove) {
-          state.memories.unshift({
-            memory_id: `mem_demo_${Date.now()}`,
-            category,
-            key: `self.manual_${Date.now().toString(36)}`,
-            value,
-            version: 1
-          });
-        } else {
-          state.candidates.unshift({
-            candidate_id: `cand_demo_${Date.now()}`,
-            category,
-            key: `self.manual_${Date.now().toString(36)}`,
-            value,
-            status: "pending"
-          });
-        }
-        $("memoryAddModal")?.close();
-        renderMemoryTab();
-        if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
-        showToast(autoApprove ? "합성 데모: 기억이 바로 저장되었습니다." : "합성 데모: 승인 대기 후보로 등록되었습니다.");
-        return;
-      }
-
-      const uniqueAttr = `manual_${Date.now().toString(36)}`;
-      const createRes = await apiFetch("/api/memory/candidates", {
-        method: "POST",
-        body: JSON.stringify({
-          category,
-          subject: "self",
-          attribute: uniqueAttr,
-          value,
-          source_label: "Owner Direct Web Entry"
-        })
-      });
-
-      if (!createRes.ok) {
-        const code = createRes.data?.code || createRes.status;
-        if (
-          code === "SECRET_CONTENT_BLOCKED" ||
-          code === "PROHIBITED_SECRET_CONTENT" ||
-          code === "CREDENTIALS_HARD_BLOCKED" ||
-          code === "PROHIBITED_CATEGORY"
-        ) {
-          showToast("비밀번호·계좌번호·카드번호·API키 등 보안정보는 저장할 수 없습니다.");
-        } else if (code === "FORMULA_INJECTION_BLOCKED") {
-          showToast("수식 문자(=, +, -, @)로 시작하는 내용은 저장할 수 없습니다.");
-        } else {
-          showToast(`기억 등록 실패 (${code})`);
-        }
-        return;
-      }
-
-      const candId = createRes.data?.candidate?.candidate_id;
-      if (autoApprove && candId) {
-        const approveRes = await apiFetch(`/api/memory/candidates/${encodeURIComponent(candId)}/review`, {
-          method: "POST",
-          body: JSON.stringify({ decision: "approve", reason: "owner_direct_add" })
-        });
-        $("memoryAddModal")?.close();
-        await syncWithBackend();
-        if (approveRes.ok) {
-          const catLabel = MEMORY_CATEGORY_LABEL_MAP[category] || category;
-          showToast(`[${catLabel}] 카테고리에 기억이 저장되었습니다.`);
-        } else if (approveRes.data?.code === "CONFLICT_RESOLUTION_REQUIRED") {
-          showToast("비슷한 기존 기억과 충돌이 있어 승인 대기 후보에 저장되었습니다.");
-        } else {
-          showToast("후보로 등록되었으나 즉시 확정 중 오류가 발생했습니다. 아래 승인 대기 후보에서 확인해 주세요.");
-        }
-      } else {
-        $("memoryAddModal")?.close();
-        await syncWithBackend();
-        showToast("승인 대기 후보로 등록되었습니다.");
-      }
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
-    }
-  });
-
   document.querySelectorAll("dialog.modal").forEach((dlg) => {
     dlg.addEventListener("click", (e) => {
       if (e.target === dlg) dlg.close();
     });
-  });
-
-  $("memoryEditForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const mem = state.editingMemory;
-    if (!mem) return;
-    const newValue = $("memoryEditValue").value.trim();
-    const newCategory = $("memoryEditCategory").value;
-    if (!newValue) {
-      showToast("기억 내용을 입력해 주세요.");
-      return;
-    }
-    if (!state.liveConnected) {
-      mem.value = newValue;
-      mem.category = newCategory;
-      mem.version = (Number(mem.version) || 1) + 1;
-      $("memoryEditModal").close();
-      renderMemoryTab();
-      if ($("memoryCategoryModal")?.open) renderMemoryCategoryModal();
-      showToast("합성 데모: 기억 수정 완료");
-      return;
-    }
-    const editPayload = {
-      new_value: newValue,
-      expected_version: mem.version ?? null,
-      reason: "owner_ui_edit",
-      approval_confirmed: true
-    };
-    if (newCategory && newCategory !== mem.category) {
-      editPayload.new_category = newCategory;
-    }
-    const res = await apiFetch(`/api/memory/${encodeURIComponent(mem.memory_id)}/correct`, {
-      method: "POST",
-      body: JSON.stringify(editPayload)
-    });
-    if (res.ok) {
-      $("memoryEditModal").close();
-      state.editingMemory = null;
-      showToast("기억이 수정 저장되었습니다.");
-      await loadMemoryList();
-    } else if (
-      res.data?.code === "SECRET_CONTENT_BLOCKED" ||
-      res.data?.code === "PROHIBITED_SECRET_CONTENT" ||
-      res.data?.code === "CREDENTIALS_HARD_BLOCKED" ||
-      res.data?.code === "PROHIBITED_CATEGORY"
-    ) {
-      showToast("비밀번호·계좌번호·카드번호·API키 등 보안정보는 저장할 수 없습니다.");
-    } else if (res.data?.code === "FORMULA_INJECTION_BLOCKED") {
-      showToast("수식 문자(=, +, -, @)로 시작하는 내용은 저장할 수 없습니다.");
-    } else if (res.data?.code === "VERSION_CONFLICT") {
-      showToast("다른 곳에서 먼저 수정된 기억입니다. 새로고침 후 다시 저장해 주세요.");
-      await loadMemoryList();
-    } else {
-      showToast(`기억 수정 실패 (${res.data?.code || res.status})`);
-    }
   });
 
   $("backendConfigForm").addEventListener("submit", async (e) => {
@@ -1478,6 +943,8 @@ function startApp() {
   wireChat();
   wireRecovery();
   wirePurpose();
+  wireMemory();
+  wireMemoryEdit();
   wireM3PurposeAndRecovery();
   wireS2DailyLifecycle();
   renderApprovals();

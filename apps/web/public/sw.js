@@ -51,6 +51,8 @@ const STATIC_TYPES = new Map([
   ["/app-base.js", "javascript"],
   ["/app-chat.js", "javascript"],
   ["/app-event.js", "javascript"],
+  ["/app-memory-edit.js", "javascript"],
+  ["/app-memory.js", "javascript"],
   ["/app-purpose.js", "javascript"],
   ["/app-recovery.js", "javascript"],
   ["/app-tabs.js", "javascript"],
