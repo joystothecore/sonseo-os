@@ -5,15 +5,15 @@ import path from "node:path";
 import vm from "node:vm";
 
 function loadWebMemoHandlers() {
-  const appPath = path.resolve("apps/web/public/app.js");
+  const appPath = path.resolve("apps/web/public/app-event.js");
   const src = fs.readFileSync(appPath, "utf8");
   const start1 = src.indexOf("const memoAttempts = new WeakMap();");
-  const end1 = src.indexOf("function renderChatAiControls(");
-  assert.ok(start1 > 0 && end1 > start1, "memo handler slice must exist in apps/web/public/app.js");
+  const end1 = src.indexOf("export function wireEventWindow(");
+  assert.ok(start1 > 0 && end1 > start1, "memo handler slice must exist in apps/web/public/app-event.js");
 
   const snippet = [
-    src.slice(start1, end1),
-    "globalThis.__exports = { submitMemo, setHadLive: v => { hadLiveConnection = v; } };"
+    src.slice(start1, end1).replace(/^export /gm, ""),
+    "globalThis.__exports = { submitMemo, setHadLive: v => { state.hadLiveConnection = v; } };"
   ].join("\n");
 
   let fetchImpl = async () => ({ ok: true, status: 200, data: { items: [] } });
@@ -28,14 +28,16 @@ function loadWebMemoHandlers() {
     $: (id) => elements[id] || null,
     showToast: (msg) => toasts.push(msg),
     renderEventMemos: () => {},
-    // The board reads the list; submitMemo only needs to know whether that worked.
-    memoBoard: {
-      async load() {
-        const res = await fetchImpl("/api/memos").catch(() => null);
-        if (!res?.ok || !Array.isArray(res.data?.items)) return false;
-        state.savedMemos = res.data.items;
-        return true;
-      }
+    boards: {
+      // The board reads the list; submitMemo only needs to know whether that worked.
+      memoBoard: {
+        async load() {
+          const res = await fetchImpl("/api/memos").catch(() => null);
+          if (!res?.ok || !Array.isArray(res.data?.items)) return false;
+          state.savedMemos = res.data.items;
+          return true;
+        }
+      },
     },
     apiFetch: (...args) => fetchImpl(...args),
     WeakMap,

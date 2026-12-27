@@ -4,7 +4,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 
 const source = name => readFileSync(new URL("../public/" + name, import.meta.url), "utf8");
 const html = source("index.html");
-const app = source("app.js");
+// The app's own files, read as one.
+const app = readdirSync(new URL("../public/", import.meta.url)).filter(f => /^app(-[a-z-]+)?\.js$/.test(f)).map(source).join("\n");
 const mobile = ["today", "tasks", "calendar", "memo", "status"];
 const tabs = cls => [...html.matchAll(new RegExp('class="' + cls + '(?: active)?" data-tab="([^"]+)"', "g"))].map(m => m[1]);
 

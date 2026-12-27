@@ -43,6 +43,8 @@ test("M4-07 PWA: serves index.html, manifest, styles, app.js with security heade
   }
 
   // Verify PWA client never accesses localStorage API
-  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
-  assert.equal(/\blocalStorage\s*\./.test(appJs), false, "Must never store JWT or personal data in localStorage");
+  for (const file of fs.readdirSync(PUBLIC_DIR).filter((f) => /^app(-[a-z-]+)?\.js$/.test(f))) {
+    const appJs = fs.readFileSync(path.join(PUBLIC_DIR, file), "utf8");
+    assert.equal(/\blocalStorage\s*\./.test(appJs), false, `Must never store JWT or personal data in localStorage: ${file}`);
+  }
 });
