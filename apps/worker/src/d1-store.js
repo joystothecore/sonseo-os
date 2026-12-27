@@ -6,10 +6,11 @@
  * All D1 queries are 100% parameterized.
  */
 
-import { sha256Hex } from "@sonseo/google-bridge";
 import { included, orderKey } from "./owner-export.js";
 import { d1Goals, memoryGoals } from "./store/goals.js";
 import { d1Logs, memoryLogs } from "./store/logs.js";
+import { d1Memos, memoryMemos } from "./store/memos.js";
+import { d1Sessions, memorySessions } from "./store/sessions.js";
 import { generateId, safeParseJson, nextTimestamp, versionConflict } from "./store/shared.js";
 
 function memoryRows(collection, ownerId) {
@@ -18,57 +19,6 @@ function memoryRows(collection, ownerId) {
     if (value && typeof value === "object") return [key + "_json", JSON.stringify(value)];
     return [key, typeof value === "boolean" ? Number(value) : value];
   })));
-}
-
-function memoFromRow(row) {
-  return {
-    id: row.id,
-    owner_id: row.owner_id,
-    kind: row.kind,
-    content: row.content,
-    tags: safeParseJson(row.tags_json || "[]", []),
-    source_channel: row.source_channel,
-    created_at: row.created_at,
-    updated_at: row.updated_at ?? row.created_at,
-    title: row.title ?? null,
-    board_x: row.board_x ?? null,
-    board_y: row.board_y ?? null,
-    color: row.color ?? null,
-    links: safeParseJson(row.links_json || "[]", [])
-  };
-}
-
-// The title joins only when there is one, so keys used before titles existed still match.
-async function memoFingerprint({ kind, content, tags, sourceChannel, title }) {
-  return sha256Hex(JSON.stringify([kind, content, tags, sourceChannel, ...(title ? [title] : [])]));
-}
-
-function memoReplay(memo, originalHash, hash) {
-  if (originalHash !== hash) return { ok: false, status: 409, code: "MEMO_KEY_CONFLICT" };
-  return { ok: true, status: 200, code: "MEMO_REPLAYED", memo };
-}
-
-function memoEditError(row, ownerId, expectedUpdatedAt) {
-  if (!row || row.deleted_at) return { ok: false, status: 404, code: "MEMO_NOT_FOUND" };
-  if (row.owner_id !== ownerId) return { ok: false, status: 403, code: "MEMO_FORBIDDEN" };
-  if ((row.updated_at ?? row.created_at) !== expectedUpdatedAt) return versionConflict();
-}
-
-function makeMemo({ ownerId, kind = "memo", content, tags = [], sourceChannel = "web", nowIso,
-  title = null, x = null, y = null, color = null }) {
-  return {
-    id: generateId("memo"), owner_id: ownerId, kind, content: String(content),
-    tags: Array.isArray(tags) ? tags.map(String) : [], source_channel: sourceChannel,
-    created_at: nowIso, updated_at: nowIso,
-    title: title || null, board_x: x, board_y: y, color, links: []
-  };
-}
-
-const MEMO_LIMIT = 1000;
-const linkText = (title) => `[[${title}]]`;
-// Only the fields that were sent change.
-function memoChange(row, { content = row.content, title = row.title ?? null, links }) {
-  return { content, title, links_json: links ? JSON.stringify(links) : row.links_json ?? null };
 }
 
 function mapNowEventRow(row) {
@@ -179,81 +129,8 @@ export function createInMemoryOperationalStore() {
     backend: "in_memory",
     ...memoryGoals(state),
     ...memoryLogs(state),
-
-    async ensureSession({ sessionId, ownerId, channel = "web", title = "", nowIso }) {
-      const id = sessionId || generateId("sess");
-      const existing = sessions.get(id);
-      if (existing) {
-        if (existing.owner_id !== ownerId) {
-          const err = new Error("Session owner mismatch");
-          err.code = "SESSION_FORBIDDEN";
-          throw err;
-        }
-        existing.updated_at = nowIso;
-        return structuredClone(existing);
-      }
-      const created = {
-        id,
-        owner_id: ownerId,
-        channel,
-        title: String(title).slice(0, 120),
-        created_at: nowIso,
-        updated_at: nowIso
-      };
-      sessions.set(id, created);
-      return structuredClone(created);
-    },
-
-    async appendMessage({ sessionId, role, content, intent = "general", aiProvider = "deterministic", degraded = false, nowIso }) {
-      const msg = {
-        id: generateId("msg"),
-        session_id: sessionId,
-        role,
-        content: String(content),
-        intent,
-        ai_provider: aiProvider,
-        degraded: degraded ? 1 : 0,
-        created_at: nowIso
-      };
-      messages.push(msg);
-      return structuredClone(msg);
-    },
-
-    async getRecentMessages({ sessionId, ownerId, limit = 8 }) {
-      const session = sessions.get(sessionId);
-      if (!session || session.owner_id !== ownerId) return [];
-      const clamped = Math.min(Math.max(1, Number(limit) || 8), 30);
-      return messages
-        .filter((m) => m.session_id === sessionId)
-        .slice(-clamped)
-        .map((m) => structuredClone(m));
-    },
-
-    async getSessionWithMessages({ sessionId, ownerId }) {
-      const session = sessions.get(sessionId);
-      if (!session) return null;
-      if (session.owner_id !== ownerId) {
-        return { forbidden: true };
-      }
-      const sessionMessages = messages
-        .filter((m) => m.session_id === sessionId)
-        .map((m) => structuredClone(m));
-      return { session: structuredClone(session), messages: sessionMessages };
-    },
-
-    async getLatestSessionWithMessages({ ownerId, channel = "web", limit = 30 }) {
-      const mine = [...sessions.values()]
-        .filter((s) => s.owner_id === ownerId && (!channel || s.channel === channel))
-        .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
-      if (mine.length === 0) return null;
-      const latest = mine[0];
-      const clamped = Math.min(Math.max(1, Number(limit) || 30), 100);
-      const msgs = messages
-        .filter((m) => m.session_id === latest.id)
-        .slice(-clamped)
-        .map((m) => structuredClone(m));
-      return { session: structuredClone(latest), messages: msgs };
-    },
+    ...memorySessions(state),
+    ...memoryMemos(state),
 
     async exportOwnerBackup({ ownerId }) {
       const metadata = new Map();
@@ -311,78 +188,6 @@ export function createInMemoryOperationalStore() {
           .sort((a, b) => a.id.localeCompare(b.id))
           .map(mapNowEventRow)
       };
-    },
-
-    async saveMemo(input) {
-      const memo = makeMemo(input);
-      memos.unshift(memo);
-      return structuredClone(memo);
-    },
-
-    async saveMemoOnce(input, key) {
-      const ownerKey = JSON.stringify([input.ownerId, key]);
-      const hash = await memoFingerprint(input);
-      const prior = memoRequests.get(ownerKey);
-      if (prior) {
-        const memo = memos.find(item => item.id === prior.id && item.owner_id === input.ownerId);
-        return memoReplay(structuredClone(memo), prior.hash, hash);
-      }
-      // No await between the key check and both writes.
-      const memo = makeMemo(input);
-      memos.unshift(memo);
-      memoRequests.set(ownerKey, { id: memo.id, hash });
-      return { ok: true, status: 201, code: "MEMO_SAVED", memo: structuredClone(memo) };
-    },
-
-    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, relinkTo, nowIso, ...fields }) {
-      const memo = memos.find(item => item.id === memoId);
-      const error = memoEditError(memo, ownerId, expectedUpdatedAt);
-      if (error) return error;
-      const next = memoChange(memo, fields);
-      memo.content = next.content;
-      memo.title = next.title;
-      if (fields.links) memo.links = [...fields.links];
-      memo.updated_at = nextTimestamp(expectedUpdatedAt, nowIso);
-      const name = memo.title || relinkTo;
-      if (relinkFrom && name) {
-        for (const other of memos) {
-          if (other.owner_id !== ownerId || other.id === memoId || other.deleted_at) continue;
-          if (!other.content.includes(linkText(relinkFrom))) continue;
-          other.content = other.content.replaceAll(linkText(relinkFrom), () => linkText(name));
-          other.updated_at = nextTimestamp(other.updated_at, nowIso);
-        }
-      }
-      return { ok: true, memo: memoFromRow({ ...memo, links_json: JSON.stringify(memo.links ?? []), tags_json: JSON.stringify(memo.tags) }) };
-    },
-
-    async placeMemos({ ownerId, items, onlyEmpty }) {
-      for (const { id, x, y, color } of items) {
-        const memo = memos.find((m) => m.id === id && m.owner_id === ownerId && !m.deleted_at);
-        if (!memo || (onlyEmpty && memo.board_x != null)) continue;
-        Object.assign(memo, { board_x: x, board_y: y, color: memo.color ?? color ?? null });
-      }
-    },
-
-    async paintMemo({ ownerId, memoId, color }) {
-      const memo = memos.find((m) => m.id === memoId && m.owner_id === ownerId && !m.deleted_at);
-      if (memo) memo.color = color;
-      return !!memo;
-    },
-
-    async setMemoDeleted({ ownerId, memoId, deletedAt }) {
-      const memo = memos.find((m) => m.id === memoId && m.owner_id === ownerId);
-      if (!memo) return false;
-      memo.deleted_at = deletedAt;
-      return true;
-    },
-
-    async searchMemos({ ownerId, query = "", limit = 20 }) {
-      const q = String(query ?? "").trim().toLowerCase();
-      return memos
-        .filter((m) => m.owner_id === ownerId && !m.deleted_at)
-        .filter((m) => !q || [m.title ?? "", m.content, ...m.tags].some((t) => t.toLowerCase().includes(q)))
-        .slice(0, limit)
-        .map(({ deleted_at, ...m }) => structuredClone(m));
     },
 
     async createApproval({ ownerId, actionType, payload, idempotencyKey, expiresAtIso, nowIso }) {
@@ -1485,13 +1290,6 @@ export function createInMemoryOperationalStore() {
 }
 
 export function createD1OperationalStore(db) {
-  const insertMemo = (memo, key, hash) => db.prepare(
-    `INSERT INTO memos (id, owner_id, kind, content, tags_json, source_channel, created_at,
-      updated_at, idempotency_key, request_hash, title, board_x, board_y, color)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(owner_id, idempotency_key) DO NOTHING`
-  ).bind(memo.id, memo.owner_id, memo.kind, memo.content, JSON.stringify(memo.tags), memo.source_channel,
-    memo.created_at, memo.updated_at, key, hash, memo.title, memo.board_x, memo.board_y, memo.color);
   function mapApprovalRow(row) {
     if (!row) return null;
     return {
@@ -1511,110 +1309,8 @@ export function createD1OperationalStore(db) {
     backend: "cloudflare_d1",
     ...d1Goals(db),
     ...d1Logs(db),
-
-    async ensureSession({ sessionId, ownerId, channel = "web", title = "", nowIso }) {
-      const id = sessionId || generateId("sess");
-      const existing = await db
-        .prepare("SELECT id, owner_id, channel, title, created_at, updated_at FROM sessions WHERE id = ?")
-        .bind(id)
-        .first();
-
-      if (existing) {
-        if (existing.owner_id !== ownerId) {
-          const err = new Error("Session owner mismatch");
-          err.code = "SESSION_FORBIDDEN";
-          throw err;
-        }
-        await db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").bind(nowIso, id).run();
-        return { ...existing, updated_at: nowIso };
-      }
-
-      const cleanTitle = String(title).slice(0, 120);
-      await db
-        .prepare(
-          "INSERT INTO sessions (id, owner_id, channel, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
-        )
-        .bind(id, ownerId, channel, cleanTitle, nowIso, nowIso)
-        .run();
-
-      return {
-        id,
-        owner_id: ownerId,
-        channel,
-        title: cleanTitle,
-        created_at: nowIso,
-        updated_at: nowIso
-      };
-    },
-
-    async appendMessage({ sessionId, role, content, intent = "general", aiProvider = "deterministic", degraded = false, nowIso }) {
-      const id = generateId("msg");
-      const degInt = degraded ? 1 : 0;
-      await db
-        .prepare(
-          "INSERT INTO messages (id, session_id, role, content, intent, ai_provider, degraded, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        .bind(id, sessionId, role, String(content), intent, aiProvider, degInt, nowIso)
-        .run();
-      return {
-        id,
-        session_id: sessionId,
-        role,
-        content: String(content),
-        intent,
-        ai_provider: aiProvider,
-        degraded: degInt,
-        created_at: nowIso
-      };
-    },
-
-    async getRecentMessages({ sessionId, ownerId, limit = 8 }) {
-      const clamped = Math.min(Math.max(1, Number(limit) || 8), 30);
-      const res = await db
-        .prepare(
-          "SELECT m.id, m.session_id, m.role, m.content, m.intent, m.ai_provider, m.degraded, m.created_at FROM messages m INNER JOIN sessions s ON s.id = m.session_id WHERE m.session_id = ? AND s.owner_id = ? ORDER BY m.created_at DESC LIMIT ?"
-        )
-        .bind(sessionId, ownerId, clamped)
-        .all();
-      return (res?.results || []).reverse();
-    },
-
-    async getSessionWithMessages({ sessionId, ownerId }) {
-      const session = await db
-        .prepare("SELECT id, owner_id, channel, title, created_at, updated_at FROM sessions WHERE id = ?")
-        .bind(sessionId)
-        .first();
-      if (!session) return null;
-      if (session.owner_id !== ownerId) {
-        return { forbidden: true };
-      }
-      const res = await db
-        .prepare(
-          "SELECT id, session_id, role, content, intent, ai_provider, degraded, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC"
-        )
-        .bind(sessionId)
-        .all();
-      return { session, messages: res?.results || [] };
-    },
-
-    async getLatestSessionWithMessages({ ownerId, channel = "web", limit = 30 }) {
-      const session = await db
-        .prepare(
-          "SELECT id, owner_id, channel, title, created_at, updated_at FROM sessions WHERE owner_id = ? AND channel = ? ORDER BY updated_at DESC LIMIT 1"
-        )
-        .bind(ownerId, String(channel || "web"))
-        .first();
-      if (!session) return null;
-      const clamped = Math.min(Math.max(1, Number(limit) || 30), 100);
-      const res = await db
-        .prepare(
-          "SELECT id, session_id, role, content, intent, ai_provider, degraded, created_at FROM messages WHERE session_id = ? ORDER BY created_at DESC LIMIT ?"
-        )
-        .bind(session.id, clamped)
-        .all();
-      const msgs = (res?.results || []).reverse();
-      return { session, messages: msgs };
-    },
+    ...d1Sessions(db),
+    ...d1Memos(db),
 
     async exportOwnerBackup({ ownerId }) {
       const statements = included.map(table => {
@@ -1630,79 +1326,6 @@ export function createD1OperationalStore(db) {
         if (!result?.success || result.error || !Array.isArray(result.results)) throw Error("Export query failed");
         return [table, result.results];
       }));
-    },
-
-    async saveMemo(input) {
-      const memo = makeMemo(input);
-      await insertMemo(memo, null, null).run();
-      return memo;
-    },
-
-    async saveMemoOnce(input, key) {
-      const memo = makeMemo(input);
-      const hash = await memoFingerprint(input);
-      const result = await insertMemo(memo, key, hash).run();
-      if (result.meta.changes === 1) return { ok: true, status: 201, code: "MEMO_SAVED", memo };
-      const prior = await db.prepare("SELECT * FROM memos WHERE owner_id = ? AND idempotency_key = ?")
-        .bind(input.ownerId, key).first();
-      if (!prior) throw new Error("Memo replay unavailable");
-      return memoReplay(memoFromRow(prior), prior.request_hash, hash);
-    },
-
-    async updateMemo({ ownerId, memoId, expectedUpdatedAt, relinkFrom, relinkTo, nowIso, ...fields }) {
-      const row = await db.prepare("SELECT * FROM memos WHERE id = ?").bind(memoId).first();
-      const error = memoEditError(row, ownerId, expectedUpdatedAt);
-      if (error) return error;
-      const updatedAt = nextTimestamp(expectedUpdatedAt, nowIso);
-      const next = memoChange(row, fields);
-      const result = await db.prepare(
-        `UPDATE memos SET content = ?, title = ?, links_json = ?, updated_at = ?
-         WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND COALESCE(updated_at, created_at) = ?`
-      ).bind(next.content, next.title, next.links_json, updatedAt, memoId, ownerId, expectedUpdatedAt).run();
-      if (result.meta.changes !== 1) return versionConflict();
-      const name = next.title || relinkTo;
-      if (relinkFrom && name) {
-        const from = linkText(relinkFrom);
-        await db.prepare(
-          `UPDATE memos SET content = replace(content, ?, ?),
-             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', max(julianday(?), julianday(COALESCE(updated_at, created_at)) + 0.00000002))
-           WHERE owner_id = ? AND id <> ? AND deleted_at IS NULL AND instr(content, ?) > 0`
-        ).bind(from, linkText(name), nowIso, ownerId, memoId, from).run();
-      }
-      return { ok: true, memo: memoFromRow({ ...row, ...next, updated_at: updatedAt }) };
-    },
-
-    // Where a memo sits is not part of its text, so this never touches updated_at.
-    async placeMemos({ ownerId, items, onlyEmpty }) {
-      await db.batch(items.map(({ id, x, y, color }) => db.prepare(
-        `UPDATE memos SET board_x = ?, board_y = ?, color = COALESCE(color, ?)
-         WHERE id = ? AND owner_id = ? AND deleted_at IS NULL${onlyEmpty ? " AND board_x IS NULL" : ""}`
-      ).bind(x, y, color ?? null, id, ownerId)));
-    },
-
-    async paintMemo({ ownerId, memoId, color }) {
-      const result = await db.prepare("UPDATE memos SET color = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL")
-        .bind(color, memoId, ownerId).run();
-      return result.meta.changes === 1;
-    },
-
-    async setMemoDeleted({ ownerId, memoId, deletedAt }) {
-      const result = await db.prepare("UPDATE memos SET deleted_at = ? WHERE id = ? AND owner_id = ?")
-        .bind(deletedAt, memoId, ownerId).run();
-      return result.meta.changes === 1;
-    },
-
-    async searchMemos({ ownerId, query = "", limit = 20 }) {
-      const pattern = `%${String(query ?? "").trim().replace(/[\\%_]/g, "\\$&")}%`;
-      const res = await db
-        .prepare(
-          `SELECT * FROM memos WHERE owner_id = ? AND deleted_at IS NULL
-             AND (content LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\')
-           ORDER BY created_at DESC LIMIT ?`
-        )
-        .bind(ownerId, pattern, pattern, pattern, Math.min(Math.max(1, Number(limit) || 20), MEMO_LIMIT))
-        .all();
-      return (res?.results || []).map(memoFromRow);
     },
 
     async createApproval({ ownerId, actionType, payload, idempotencyKey, expiresAtIso, nowIso }) {
