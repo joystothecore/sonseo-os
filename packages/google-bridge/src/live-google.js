@@ -281,6 +281,9 @@ function eventLock(item) {
   return null;
 }
 
+// The task lists last seen with a sign-in, kept as long as the Worker keeps that sign-in.
+const taskListMemory = new WeakMap();
+
 export function createLiveGoogleCalendarTasks({
   oauthClient,
   calendarId = "primary",
@@ -290,6 +293,7 @@ export function createLiveGoogleCalendarTasks({
 } = {}) {
   const safeCalId = encodeURIComponent(String(calendarId || "primary").trim());
   const eventIdemMap = new Map();
+  if (oauthClient && !taskListMemory.has(oauthClient)) taskListMemory.set(oauthClient, {});
   async function listEventsInRange(startDateKst = "today", endDateKst = startDateKst) {
     const startDate = resolveDateKst(startDateKst, now());
     const rawEnd = resolveDateKst(endDateKst, now());
@@ -575,6 +579,7 @@ export function createLiveGoogleCalendarTasks({
     },
     addApprovedEvent,
     ...taskModel({
+      memory: taskListMemory.get(oauthClient),
       defaultList: String(taskListId || "@default").trim(), now,
       today: () => resolveDateKst("today", now()), extractTime: extractTaskTimeKst,
       request: (endpoint, opts) => googleApiFetch(oauthClient, fetchFn, GOOGLE_TASKS_API_BASE + endpoint, {
