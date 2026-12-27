@@ -1,4 +1,3 @@
-import { taskModel } from "./task-model.js";
 /**
  * SONSEO OS — Live Google Bridge Adapters (M4-01 ~ M4-03 / M4-08 P0)
  *
@@ -13,75 +12,25 @@ import { taskModel } from "./task-model.js";
  */
 
 import {
-  ALLOWED_RETRIEVAL_TIERS,
-  ALLOWED_TARGET_SURFACES,
-  CATEGORY_DEFAULT_SENSITIVITY,
-  MEMORY_CORE_SHEETS,
-  PROHIBITED_CATEGORIES,
-  RETRIEVAL_LIMITS,
-  SENSITIVITY_RANK,
-  SHAREABLE_LIFE_CATEGORIES
+  ALLOWED_RETRIEVAL_TIERS, ALLOWED_TARGET_SURFACES, CATEGORY_DEFAULT_SENSITIVITY, MEMORY_CORE_SHEETS,
+  PROHIBITED_CATEGORIES, RETRIEVAL_LIMITS, SENSITIVITY_RANK, SHAREABLE_LIFE_CATEGORIES
 } from "./constants.js";
+import { googleApiFetch } from "./google/request.js";
 import {
-  hasFormulaInjection,
-  hasSecretContent,
-  isValidIdempotencyKey,
-  neutralizeUntrustedText,
-  queryHash12,
-  sha256Hex,
+  addDaysYmd, cleanUntrusted, generateId, KST_OFFSET_MS, resolveDateKst, toKstDateString, toKstHHMM
+} from "./google/shared.js";
+import { taskModel } from "./task-model.js";
+import {
+  hasFormulaInjection, hasSecretContent, isValidIdempotencyKey, queryHash12, sha256Hex,
   validateCandidateInput
 } from "./validation.js";
 
-const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+export { createGoogleOAuthClient } from "./google/oauth.js";
+
 const GOOGLE_CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3";
 const GOOGLE_TASKS_API_BASE = "https://tasks.googleapis.com/tasks/v1";
 const GOOGLE_SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
-
-const KST_OFFSET_MS = 9 * 3600 * 1000;
 const SAFE_SHEET_ID_REGEX = /^[A-Za-z0-9_-]{10,120}$/;
-
-function generateId(prefix) {
-  if (typeof globalThis.crypto?.randomUUID === "function") {
-    return `${prefix}_${globalThis.crypto.randomUUID().slice(0, 12)}`;
-  }
-  return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
-}
-
-function toKstDateString(nowMs = Date.now()) {
-  return new Date(nowMs + KST_OFFSET_MS).toISOString().slice(0, 10);
-}
-
-function resolveDateKst(dateKst, nowMs) {
-  const s = String(dateKst ?? "today").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  return toKstDateString(nowMs);
-}
-
-function addDaysYmd(ymd, deltaDays) {
-  const ms = Date.parse(`${ymd}T00:00:00Z`);
-  if (!Number.isFinite(ms)) return ymd;
-  return new Date(ms + deltaDays * 86400_000).toISOString().slice(0, 10);
-}
-
-async function fetchWithTimeout(fetchFn, url, init = {}, timeoutMs = 12000) {
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  try {
-    return await fetchFn(url, {
-      ...init,
-      ...(controller ? { signal: controller.signal } : {})
-    });
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
-}
-
-function toKstHHMM(isoString) {
-  if (!isoString) return "09:00";
-  const ms = Date.parse(isoString);
-  if (!Number.isFinite(ms)) return "09:00";
-  return new Date(ms + KST_OFFSET_MS).toISOString().slice(11, 16);
-}
 
 function tokenize(text) {
   return String(text ?? "")
@@ -89,10 +38,6 @@ function tokenize(text) {
     .replace(/[^\p{L}\p{N}._-]+/gu, " ")
     .split(/\s+/)
     .filter((tok) => tok.length >= 2);
-}
-
-function cleanUntrusted(val) {
-  return neutralizeUntrustedText(val).text;
 }
 
 function parseBool(val) {
@@ -140,138 +85,6 @@ function rowsToObjects(values) {
   return out;
 }
 
-/**
- * 1. Google OAuth2 Access Token Provider (fail-closed, single-flight refresh)
- */
-export function createGoogleOAuthClient({
-  clientId,
-  clientSecret,
-  refreshToken,
-  fetchFn = (...args) => globalThis.fetch(...args),
-  now = () => Date.now(),
-  timeoutMs = 10000
-} = {}) {
-  let cachedAccessToken = null;
-  let expiresAtMs = 0;
-  let reauthRequired = false;
-  let inFlight = null;
-
-  async function fetchFreshAccessToken() {
-    if (reauthRequired) {
-      const err = new Error("Google OAuth refresh token revoked or expired; manual re-consent required.");
-      err.code = "GOOGLE_OAUTH_REAUTH_REQUIRED";
-      throw err;
-    }
-    if (!clientId || !clientSecret || !refreshToken) {
-      const err = new Error("Google OAuth configuration incomplete.");
-      err.code = "GOOGLE_OAUTH_NOT_CONFIGURED";
-      throw err;
-    }
-    if (typeof fetchFn !== "function") {
-      const err = new Error("Fetch unavailable.");
-      err.code = "GOOGLE_FETCH_UNAVAILABLE";
-      throw err;
-    }
-
-    const body = new URLSearchParams({
-      client_id: String(clientId),
-      client_secret: String(clientSecret),
-      refresh_token: String(refreshToken),
-      grant_type: "refresh_token"
-    });
-
-    const response = await fetchWithTimeout(
-      fetchFn,
-      GOOGLE_OAUTH_TOKEN_URL,
-      {
-        method: "POST",
-        redirect: "error",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: body.toString()
-      },
-      timeoutMs
-    );
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data?.access_token) {
-      console.error("GOOGLE_OAUTH_REFRESH_ERROR", response.status, String(data?.error || "unknown").slice(0, 60));
-      if (data?.error === "invalid_grant" || response.status === 400 || response.status === 401) {
-        reauthRequired = true;
-        cachedAccessToken = null;
-        expiresAtMs = 0;
-        const err = new Error("Google OAuth grant invalid or expired.");
-        err.code = "GOOGLE_OAUTH_REAUTH_REQUIRED";
-        throw err;
-      }
-      const err = new Error(`Google OAuth token refresh failed (${response.status}).`);
-      err.code = "GOOGLE_OAUTH_REFRESH_FAILED";
-      throw err;
-    }
-
-    const expiresInSec = Math.max(60, Number(data.expires_in) || 3600);
-    cachedAccessToken = String(data.access_token);
-    expiresAtMs = now() + expiresInSec * 1000;
-    return cachedAccessToken;
-  }
-
-  async function getAccessToken({ forceRefresh = false } = {}) {
-    if (!forceRefresh && cachedAccessToken && now() < expiresAtMs - 60_000) {
-      return cachedAccessToken;
-    }
-    if (!inFlight) {
-      inFlight = fetchFreshAccessToken().finally(() => {
-        inFlight = null;
-      });
-    }
-    return inFlight;
-  }
-
-  function invalidate() {
-    cachedAccessToken = null;
-    expiresAtMs = 0;
-  }
-
-  return {
-    getAccessToken,
-    invalidate,
-    isReauthRequired: () => reauthRequired
-  };
-}
-
-async function googleApiFetch(oauthClient, fetchFn, url, opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? 12000;
-  const allowSingleAuthRetry = opts.allowSingleAuthRetry === true;
-
-  async function attempt(forceRefresh) {
-    const token = await oauthClient.getAccessToken({ forceRefresh });
-    return fetchWithTimeout(
-      fetchFn,
-      url,
-      {
-        method: opts.method || "GET",
-        redirect: "error",
-        headers: {
-          authorization: `Bearer ${token}`,
-          ...(opts.body ? { "content-type": "application/json" } : {}),
-          ...(opts.headers || {})
-        },
-        body: opts.body ? JSON.stringify(opts.body) : undefined
-      },
-      timeoutMs
-    );
-  }
-
-  let res = await attempt(false);
-  if (res.status === 401 && allowSingleAuthRetry) {
-    oauthClient.invalidate();
-    res = await attempt(true);
-  }
-  return res;
-}
-
-/**
- * 2. Live Google Calendar v3 & Google Tasks v1 Adapter (M4-03)
- */
 // Why an event has to be changed in Google Calendar itself, or null when it can be moved here.
 function eventLock(item) {
   if (!item?.start?.dateTime || !item?.end?.dateTime) return "all_day";
@@ -284,6 +97,9 @@ function eventLock(item) {
 // The task lists last seen with a sign-in, kept as long as the Worker keeps that sign-in.
 const taskListMemory = new WeakMap();
 
+/**
+ * 2. Live Google Calendar v3 & Google Tasks v1 Adapter (M4-03)
+ */
 export function createLiveGoogleCalendarTasks({
   oauthClient,
   calendarId = "primary",
@@ -294,6 +110,9 @@ export function createLiveGoogleCalendarTasks({
   const safeCalId = encodeURIComponent(String(calendarId || "primary").trim());
   const eventIdemMap = new Map();
   if (oauthClient && !taskListMemory.has(oauthClient)) taskListMemory.set(oauthClient, {});
+
+  const timeLine = /^SONSEO_TIME_KST=((?:[01]\d|2[0-3]):[0-5]\d)(\r\n|\n|\r|$)/m;
+
   async function listEventsInRange(startDateKst = "today", endDateKst = startDateKst) {
     const startDate = resolveDateKst(startDateKst, now());
     const rawEnd = resolveDateKst(endDateKst, now());
@@ -387,8 +206,6 @@ export function createLiveGoogleCalendarTasks({
   async function listTodayEvents() {
     return listEventsByDate("today");
   }
-
-  const timeLine = /^SONSEO_TIME_KST=((?:[01]\d|2[0-3]):[0-5]\d)(\r\n|\n|\r|$)/m;
 
   function extractTaskTimeKst({ due = "", title = "", notes = "" } = {}) {
     let m = String(notes ?? "").match(timeLine);
