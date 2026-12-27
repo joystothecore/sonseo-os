@@ -1,13 +1,11 @@
-import { hm } from "./now-model.js";
 import { demoTasks } from "./tasks-demo.js";
 import { addDial, ring } from "./tasks-dial.js";
 import { addDone } from "./tasks-done.js";
+import { addFormSave } from "./tasks-form-save.js";
+import { addForm } from "./tasks-form.js";
 import { TASKS_HTML } from "./tasks-html.js";
-import {
-  autoLength, clampLength, dates, iso, lengthChoices, md, openSubtasks, ownDay, patch,
-  pickedLength, plannedDate, slots, tree
-} from "./tasks-model.js";
-import { attempt, message, save, valid } from "./tasks-save.js";
+import { iso, patch, tree } from "./tasks-model.js";
+import { attempt, save, valid } from "./tasks-save.js";
 import { addSync } from "./tasks-sync.js";
 import { addView } from "./tasks-view.js";
 
@@ -26,285 +24,15 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   addView(hub);
   addDial(hub);
   addDone(hub);
+  addForm(hub);
+  addFormSave(hub);
 
-  let ed;
-  let original;
-  hub.last = null;
-  let ownLength = false;
   let onReview = () => {};
-  function chips() {
-    const c = (k, v, t, on) =>
-      `<button type="button" data-${k}="${v}" aria-pressed="${on}">${t}</button>`;
-    const time = $("time").value,
-      date = $("date").value || (time ? iso() : ""),
-      planned = plannedDate(original, date, time),
-      own = $("date").value && ownDay(planned, time);
-    $("night").hidden = planned === date;
-    $("night").textContent = planned === date ? "" : `${time}은 ${md(planned)} 날짜로 저장돼요`;
-    $("dch").innerHTML =
-      dates($("dead").value)
-        .map(([k, t]) => c("date", iso(k), t || md(iso(k)), own == iso(k)))
-        .join("") + ($("date").value ? c("date", "", "지우기", false) : "");
-    $("tch").innerHTML =
-      slots(
-        events,
-        hub.all().filter((x) => x.id !== ed.id),
-        $("date").value || iso(),
-      )
-        .map((t) => c("time", t, t, $("time").value == t))
-        .join("") + ($("time").value ? c("time", "", "지우기", false) : "");
-    $("ranks").innerHTML = ["없음", "1순위", "2순위", "3순위"]
-      .map((t, i) => c("rank", i, t, ed.rank == i))
-      .join("");
-    $("star").setAttribute("aria-pressed", ed.star);
-    lengths();
-  }
-  function lengths() {
-    $("lrow").hidden = !!ed.parentId;
-    const auto = autoLength(ed, S.chk),
-      choices = lengthChoices(ed, S.chk),
-      own = ownLength || !choices.some((m) => pickedLength(m, ed.len, auto)),
-      typed = $("ml")?.value,
-      open = openSubtasks(ed, S.chk);
-    const chip = (v, t, on) =>
-      `<button type="button" data-len="${v}" aria-pressed="${on}">${t}</button>`;
-    $("lch").innerHTML =
-      choices
-        .map((m) =>
-          chip(
-            m ?? "auto",
-            m ? hm(m) : ed.sub.length && open ? `하위 ${open}개, ${hm(auto)}` : hm(auto),
-            !own && pickedLength(m, ed.len, auto),
-          ),
-        )
-        .join("") +
-      chip("own", "직접", own) +
-      (own
-        ? `<input id="ml" type="number" inputmode="numeric" min="5" max="600" aria-label="걸리는 시간, 분">`
-        : "");
-    if (own) $("ml").value = typed ?? ed.len ?? auto;
-  }
-  let scheduleDay, events;
-  async function suggest() {
-    const date = $("date").value || iso();
-    if (date === scheduleDay) return;
-    scheduleDay = date;
-    events = null;
-    chips();
-    if (!hub.liveMode) {
-      events = [];
-      chips();
-      return;
-    }
-    try {
-      const r = await api("/api/schedule?start=" + date + "&end=" + date, {
-        timeoutMs: 20000,
-      });
-      if (date === scheduleDay && r.ok && r.data.ok && !r.data.degraded) {
-        events = r.data.events;
-        chips();
-      }
-    } catch {}
-  }
-  function children() {
-    const box = $("children");
-    box.replaceChildren();
-    lengths();
-    if (original?.parentId) return;
-    function move(i, j) {
-      if (j < 0 || j >= ed.sub.length || i === j) return;
-      ed.sub.splice(j, 0, ed.sub.splice(i, 1)[0]);
-      children();
-      box.children[j].firstChild.focus();
-    }
-    ed.sub.forEach((s, i) => {
-      const line = document.createElement("div");
-      line.className = "child";
-      line.innerHTML =
-        '<button type="button" class="handle" aria-label="순서 변경">☰</button><button type="button" class="ck" aria-label="체크"><i></i></button><input required aria-label="하위 할 일"><select aria-label="순위"><option value="0">없음</option><option>1</option><option>2</option><option>3</option></select><button type="button" aria-label="삭제">×</button>';
-      const [handle, check, input, rank, remove] = line.children;
-      input.value = s.t;
-      rank.value = s.rank;
-      input.oninput = () => (s.t = input.value);
-      rank.onchange = () => (s.rank = +rank.value);
-      check.disabled = !!ed.arc;
-      check.setAttribute(
-        "aria-pressed",
-        s.id ? S.chk.includes(s.id) : !!s.checked,
-      );
-      check.onclick = () => {
-        if (s.id) hub.toggle(s.id);
-        else s.checked = !s.checked;
-        children();
-      };
-      remove.onclick = () => {
-        ed.sub.splice(i, 1);
-        children();
-      };
-      handle.onkeydown = (e) => {
-        if (["ArrowUp", "ArrowDown"].includes(e.key)) {
-          e.preventDefault();
-          move(i, i + (e.key === "ArrowUp" ? -1 : 1));
-        }
-      };
-      handle.onpointerdown = (e) => handle.setPointerCapture(e.pointerId);
-      handle.onpointerup = (e) => {
-        const target = root
-          .elementFromPoint(e.clientX, e.clientY)
-          ?.closest(".child");
-        if (target) move(i, [...box.children].indexOf(target));
-      };
-      box.append(line);
-    });
-    const more = document.createElement("button");
-    more.id = "more";
-    more.type = "button";
-    more.textContent = "+ 하위 할 일 추가";
-    more.onclick = () => {
-      ed.sub.push({ t: "", rank: 0, sub: [], key: crypto.randomUUID() });
-      children();
-      box.children[ed.sub.length - 1].querySelector("input").focus();
-    };
-    box.append(more);
-  }
-  function open(x, draft) {
-    if (!hub.writable()) return;
-    if (x && x.id.startsWith("local-") && !draft)
-      return hub.say("추가 중이에요. 잠시만 기다려 주세요.");
-    original = x;
-    ownLength = false;
-    $("ml")?.remove();
-    $("title").setCustomValidity("");
-    ed = structuredClone(
-      draft ||
-        x || { rank: 0, star: false, sub: [], d: S.tab === 0 ? iso() : "" },
-    );
-    $("dt").textContent = x ? "할 일 수정" : "할 일 추가";
-    $("save").textContent = x ? "저장" : "추가";
-    $("done").hidden = !x || !!x.arc;
-    for (const [id, k] of Object.entries({
-      title: "t",
-      date: "d",
-      time: "time",
-      dead: "dl",
-      memo: "m",
-    }))
-      $(id).value = ed[k] || "";
-    children();
-    scheduleDay = null;
-    chips();
-    suggest();
-    $("dlg").showModal();
-    $("title").focus();
-  }
-  $("form").onsubmit = (e) => {
-    e.preventDefault();
-    if (!hub.writable()) return;
-    const old = original,
-      x = ed;
-    for (const [id, k] of Object.entries({
-      title: "t",
-      date: "d",
-      time: "time",
-      dead: "dl",
-      memo: "m",
-    })) {
-      const value = $(id).value;
-      if (
-        old &&
-        ["m", "t"].includes(k) &&
-        value ===
-          String(old[k] || "").replace(/\r\n?|\n/g, k === "m" ? "\n" : "")
-      )
-        x[k] = old[k];
-      else x[k] = value;
-    }
-    if (!x.t.trim() || x.sub.some((s) => !s.t.trim())) return;
-    const typed = $("ml")?.valueAsNumber;
-    if (typed !== undefined) x.len = Number.isFinite(typed) ? clampLength(typed) : null;
-    x.len ??= null;
-    x.d = plannedDate(old, x.d, x.time);
-    if (x.time && !x.d) x.d = patch(old, x).due_date || "";
-    if (!old) {
-      hub.last = attempt(hub.last, patch(null, x));
-      x.key = hub.last.key;
-      x.id = "local-" + x.key;
-      x.createdAt = new Date().toISOString();
-    }
-    const index = old ? S.items.findIndex((z) => z.id === old.id) : -1;
-    const list =
-      index >= 0
-        ? S.items
-        : S.items.find((z) => z.sub.some((s) => s.id === old?.id))?.sub ||
-          S.items;
-    if (old && !list.some((z) => z.id === old.id)) {
-      $("title").setCustomValidity(
-        "목록이 바뀌었습니다. 내용을 복사한 뒤 다시 열어 주세요.",
-      );
-      $("title").reportValidity();
-      return;
-    }
-    $("dlg").close();
-    if (old) x.id = hub.resolve(x.id);
-    // The edit is queued behind a running replan and sends only its own changes,
-    // so the planned time must still be saved first.
-    hub.onMutation(old ? [] : [x.id]);
-    if (old) list[list.findIndex((z) => z.id === old.id)] = x;
-    else list.unshift(x);
-    hub.refresh();
-    let newId = null;
-    const added = () => {
-      hub.aliases.set(x.id, newId);
-      S.chk = S.chk.map((k) => (k === x.id ? newId : k));
-      x.id = newId;
-      if (hub.last?.key === x.key) hub.last = null;
-    };
-    hub.enqueue(async () => {
-      try {
-        await save(old, x, hub.send, (id) => (newId = id));
-        if (!old) added();
-        for (const s of x.sub)
-          if (s.checked && !S.chk.includes(s.id)) S.chk.push(s.id);
-        for (const s of x.sub) delete s.checked;
-      } catch (error) {
-        const i = list.indexOf(x);
-        if (newId) {
-          // The task itself was saved. Keep it with the subtasks that made it, and offer the rest again.
-          added();
-          const saved = { ...x, sub: x.sub.filter((s) => s.id) };
-          if (i >= 0) list[i] = saved;
-          hub.say("하위 할 일을 다 넣지 못했어요", () => open(hub.find(saved.id) || saved, x), "다시 열기", true);
-          return hub.refresh();
-        }
-        if (i >= 0) list.splice(i, 1, ...(old ? [old] : []));
-        if (!old) S.chk = S.chk.filter((k) => k !== x.id);
-        hub.say(
-          message(error.code),
-          () => open(old ? hub.find(old.id) || old : null, x),
-          "다시 열기",
-          true,
-        );
-      }
-      hub.refresh();
-    });
-  };
-  $("add").onclick = () => open();
-  $("x").onclick = () => $("dlg").close();
-  $("star").onclick = () => {
-    ed.star = !ed.star;
-    chips();
-  };
+  $("add").onclick = () => hub.open();
   $("done").onclick = () => {
     $("dlg").close();
-    hub.complete([ed.id]);
+    hub.complete([hub.ed.id]);
   };
-  $("date").onchange =
-    $("time").onchange =
-    $("dead").onchange =
-      () => {
-        chips();
-        suggest();
-      };
   $("home").onclick = () => (S.tab ? hub.toTab(0) : hub.load());
   $("push").onclick = () => {
     hub.buzz();
@@ -331,31 +59,31 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       hub.draw();
       root.querySelector(`[data-sg="${g}"]`).focus({ preventScroll: true });
     } else if (d.arc) hub.archive(hub.find(d.arc), !hub.find(d.arc).arc);
-    else if (d.ed) open(hub.find(d.ed));
+    else if (d.ed) hub.open(hub.find(d.ed));
     else if (d.op) {
       S.open.push(d.op);
       hub.draw();
     } else if (d.date != null) {
       $("date").value = d.date;
-      chips();
-      suggest();
+      hub.chips();
+      hub.suggest();
     } else if (d.time != null) {
       $("time").value = d.time;
-      chips();
+      hub.chips();
     } else if (d.len) {
-      ownLength = d.len === "own";
-      if (!ownLength) {
+      hub.ownLength = d.len === "own";
+      if (!hub.ownLength) {
         $("ml")?.remove();
-        ed.len = d.len === "auto" ? null : +d.len;
+        hub.ed.len = d.len === "auto" ? null : +d.len;
       }
-      lengths();
-      if (ownLength) {
+      hub.lengths();
+      if (hub.ownLength) {
         $("ml").focus();
         $("ml").select();
       } else root.querySelector(`[data-len="${d.len}"]`)?.focus();
     } else if (d.rank) {
-      ed.rank = +d.rank;
-      chips();
+      hub.ed.rank = +d.rank;
+      hub.chips();
     }
   });
   let today = iso();
@@ -364,15 +92,14 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       today = iso();
       hub.refresh();
       if ($("dlg").open) {
-        chips();
-        suggest();
+        hub.chips();
+        hub.suggest();
       }
     }
   }
   setInterval(midnight, 1000);
   document.addEventListener("visibilitychange", midnight);
 
-  Object.assign(hub, { open });
   hub.turn(0);
   hub.refresh();
   // Without a date unless one is given.
@@ -472,7 +199,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
       },
     },
     complete: hub.complete,
-    edit: (id, draft) => open(hub.find(id), draft),
+    edit: (id, draft) => hub.open(hub.find(id), draft),
     onReview(fn) { onReview = fn; },
     showList(tab) {
       S.box = false;
