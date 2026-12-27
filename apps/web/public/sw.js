@@ -12,6 +12,7 @@ const STATIC_TYPES = new Map([
   ["/tasks-html.js", "javascript"],
   ["/tasks-save.js", "javascript"],
   ["/tasks-sync.js", "javascript"],
+  ["/tasks-view.js", "javascript"],
   ["/tasks.css", "text/css"],
   ["/now-model.js", "javascript"],
   ["/replan-board.js", "javascript"],
