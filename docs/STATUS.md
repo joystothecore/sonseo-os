@@ -1,5 +1,13 @@
 # 개발 상태
 
+## 자동 배포
+
+`main`에 합치면 GitHub Actions의 `Deploy`가 시험, Worker, 웹 순서로 배포한다(`.github/workflows/deploy.yml`). 시험이 실패하면 배포하지 않는다.
+
+- 저장소 비밀값 `CLOUDFLARE_API_TOKEN`(Workers 스크립트와 Pages 편집만)과 `CLOUDFLARE_ACCOUNT_ID`가 필요하다. 다른 비밀값은 Cloudflare에만 둔다.
+- D1 변경은 자동으로 적용하지 않는다. `apps/worker/migrations`가 바뀐 채 합치면 배포가 멈춘다. 주인이 D1을 먼저 적용한 뒤 Actions에서 `Deploy`를 직접 실행한다.
+- GitHub가 안 될 때는 전처럼 PC에서 배포할 수 있다.
+
 ## 메모 캡처에 적어 준 것 고치기
 
 `feat/v61`. 화면 v60 위에 만들었다. 화면 v61, 앱 1.6. Worker, 웹, 앱이 바뀌었다. D1은 그대로다. 규칙은 `docs/DECISIONS.md`에 있다.
