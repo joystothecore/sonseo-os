@@ -4,13 +4,15 @@ import {
   bare, fill, frame, insert, long, send, short, site, split, token, without
 } from "./memo-media.js";
 import {
-  COLORS, face, freeSpot, isPlan, kin, linked, markdown, parts, seek, SIZE, tagAt, tagsLike, tick,
-  titleOf, unsettled, when, whole
+  face, isPlan, kin, linked, markdown, parts, seek, tick, titleOf, unsettled, when, whole
 } from "./memo-model.js";
+import { addSearch } from "./memo-search.js";
+import { addSuggest } from "./memo-suggest.js";
 import { addSync } from "./memo-sync.js";
-import { slashAt, toolRow, TOOLS, toolsLike } from "./memo-tools.js";
+import { toolRow, TOOLS } from "./memo-tools.js";
 import { addTouch } from "./memo-touch.js";
 import { addView, MAP } from "./memo-view.js";
+import { addWrite, LONG } from "./memo-write.js";
 import { esc } from "./now-model.js";
 
 const PAPER = ["노랑", "보라", "분홍", "초록"];
@@ -22,190 +24,17 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   const page = $("one");
 
   // What the parts share: the app's tools, the screen, and each part's own state and functions.
-  const hub = { root, $, page, api, base, connected, demo, onChange };
+  const hub = { root, $, page, api, base, connected, demo, nowFn, onChange };
   addSync(hub);
   addView(hub);
   addTouch(hub);
+  addSearch(hub);
+  addWrite(hub);
+  addSuggest(hub);
 
   hub.open = null; // The memo on screen, and the draft while it is being edited.
   hub.draft = null;
   let found = [];
-  hub.seeking = false; // The search row and its results stand in for the board.
-
-  function drawHits() {
-    const q = $("sq").value;
-    const hits = seek(hub.memos, q);
-    $("sr").innerHTML = hits
-      .map(({ m, t, line }) => `<button type="button" class="hr c${m.color ?? 0}" data-go="${esc(m.id)}"><b>${esc(t)}</b>${line ? `<small>${esc(line)}</small>` : ""}</button>`)
-      .join("") || (q.trim() ? '<p class="hint">찾은 메모가 없어요</p>' : "");
-  }
-  function seekOn(on, text = "") {
-    hub.seeking = on;
-    $("sq").value = text;
-    if (on) $("memo").classList.remove("full");
-    hub.render();
-    if (on && !text) $("sq").focus();
-  }
-  $("sb").onclick = () => seekOn(true);
-  $("sx").onclick = () => seekOn(false);
-  $("sq").oninput = drawHits;
-  $("sq").onkeydown = (e) => {
-    if (e.key === "Enter" && !e.isComposing) $("sq").blur();
-    if (e.key === "Escape") seekOn(false);
-  };
-  $("sr").onclick = (e) => {
-    const id = e.target.closest("[data-go]")?.dataset.go;
-    if (id) openMemo(id);
-  };
-
-  let sending = false;
-  let attempt = null;
-  async function create({ title, content, near }) {
-    const [w, h] = hub.middle();
-    const v = !near && hub.view && hub.view.z >= MAP ? hub.view : { x: 0, y: 0, z: 1 };
-    const spot = near
-      ? freeSpot(hub.memos, near.board_x + SIZE, near.board_y)
-      : freeSpot(hub.memos, ((w || 200) - v.x) / v.z - SIZE / 2, ((h || 200) - v.y) / v.z - SIZE / 2);
-    const same = JSON.stringify([title, content]);
-    // The same draft keeps its key and place, so pressing again cannot stick it on twice.
-    if (attempt?.same !== same) attempt = { same, key: crypto.randomUUID(), body: { title, content, ...spot, color: hub.memos.length % COLORS } };
-    const { key, body } = attempt;
-    let memo;
-    if (connected()) {
-      const r = await hub.queue(() => hub.call("/api/memos", "POST", body, { "Idempotency-Key": key }));
-      if (!r.ok) return { code: r.status === 413 ? "LONG" : "FAILED" };
-      memo = r.data.memo;
-    } else {
-      const at = new Date(nowFn()).toISOString();
-      memo = { id: "memo_demo_" + key, title, content, board_x: body.x, board_y: body.y, color: body.color, links: [], created_at: at, updated_at: at };
-    }
-    attempt = null;
-    if (!hub.get(memo.id)) hub.memos.unshift(memo);
-    onChange(hub.memos);
-    return { memo };
-  }
-  const LONG = "글이 너무 길어요. 나눠서 저장해 주세요";
-  let held = new Map(); // The files in the field, by the names shown for them.
-  let after = false; // Saving waits for the files still on their way.
-  const written = () => long($("mb").value, held);
-  $("save").onclick = async () => {
-    const [title, content] = [$("mt").value.trim(), written().trim()];
-    const coming = ups.some((u) => !u.memo);
-    if (!title && !content && !coming) return $("mt").focus();
-    if (sending || !hub.online()) return;
-    if (coming) {
-      after = true;
-      return void ($("save").textContent = "다 올라가면 저장해요");
-    }
-    sending = true;
-    $("save").textContent = "붙이고 있어요";
-    const { memo, code } = await create({ title, content });
-    sending = false;
-    $("save").textContent = "저장하기";
-    if (!memo) return hub.say(code === "LONG" ? LONG : "저장하지 못했어요. 적은 글은 그대로 있어요");
-    // What was typed while it was being saved stays.
-    if ($("mt").value.trim() === title && written().trim() === content) {
-      $("mt").value = $("mb").value = "";
-      held = new Map();
-    }
-    root.activeElement?.blur();
-    hub.center(memo);
-    hub.render();
-    hub.say("보드에 붙였어요");
-  };
-
-  let hideTags = () => {};
-  // Where the character at `i` sits on the screen, read from a copy of the field.
-  function spot(t, i) {
-    const css = getComputedStyle(t);
-    const copy = document.createElement("div");
-    for (const k of ["font", "letterSpacing", "lineHeight", "padding", "border", "boxSizing", "wordBreak"]) copy.style[k] = css[k];
-    copy.style.cssText += `;position:fixed;left:-9999px;top:0;width:${t.clientWidth}px;white-space:pre-wrap;overflow-wrap:break-word`;
-    copy.textContent = t.value.slice(0, i);
-    const mark = document.createElement("span");
-    mark.textContent = t.value.slice(i, i + 1) || ".";
-    copy.append(mark);
-    root.append(copy);
-    const box = t.getBoundingClientRect();
-    const at = { x: box.left + mark.offsetLeft, top: box.top + mark.offsetTop - t.scrollTop, h: parseFloat(css.lineHeight) || mark.offsetHeight };
-    copy.remove();
-    return at;
-  }
-  function suggest(t) {
-    const list = $("tgs");
-    let word = null; // Where the # or / is.
-    let on = -1;
-    const hide = () => {
-      word = null;
-      list.hidden = true;
-    };
-    const show = () => {
-      const still = t.selectionStart === t.selectionEnd;
-      const tag = still && tagAt(t.value, t.selectionStart);
-      const slash = still && slashAt(t.value, t.selectionStart);
-      word = tag || slash;
-      const rows = tag
-        ? tagsLike(hub.memos, tag.word).slice(0, 30).map((n) => `<button type="button" role="option" tabindex="-1" data-tag="${esc(n)}">#${esc(n)}</button>`)
-        : slash
-          ? toolsLike(slash.word).map((o) => `<button type="button" role="option" tabindex="-1" data-tool="${TOOLS.indexOf(o)}">${o.icon || "<i></i>"}<span>${o.name}<small>${o.hint}</small></span></button>`)
-          : [];
-      if (!rows.length) return hide();
-      hideTags = hide;
-      on = -1;
-      list.innerHTML = rows.join("");
-      list.setAttribute("aria-label", tag ? "쓰던 태그" : "메모에 넣기");
-      list.onclick = (e) => pick(e.target.closest("button"));
-      list.hidden = false;
-      list.scrollTop = 0;
-      const at = spot(t, word.start);
-      const low = window.visualViewport?.height ?? innerHeight;
-      const under = low - (at.top + at.h) - 14;
-      const h = Math.min(list.scrollHeight, tag ? 220 : 300);
-      // Below the line, or above it when the keyboard leaves no room there.
-      const above = under < Math.min(h, tag ? 92 : 150) && at.top - 14 > under;
-      const room = Math.min(h, above ? at.top - 14 : under);
-      list.style.maxHeight = room + "px";
-      list.style.top = (above ? at.top - room - 6 : at.top + at.h + 6) + "px";
-      list.style.left = Math.max(10, Math.min(at.x, innerWidth - list.offsetWidth - 10)) + "px";
-    };
-    const pick = (row) => {
-      if (!row || !word) return;
-      const { start } = word;
-      const { tag: name, tool } = row.dataset;
-      // Leaving the field first ends a syllable the keyboard is still putting together.
-      t.blur();
-      const end = start + 1 + t.value.slice(start + 1).match(tool ? /^\p{L}*/u : /^[\p{L}\p{N}_-]*/u)[0].length;
-      if (tool) {
-        t.setRangeText("", start, end, "end");
-        t.dispatchEvent(new Event("input"));
-        hide();
-        return use(t, TOOLS[tool]);
-      }
-      t.setRangeText(`#${name}${/^\s/.test(t.value.slice(end)) ? "" : " "}`, start, end, "end");
-      t.focus();
-      t.dispatchEvent(new Event("input"));
-      hide();
-    };
-    t.addEventListener("input", show);
-    t.addEventListener("click", show);
-    t.addEventListener("blur", hide);
-    t.addEventListener("scroll", hide);
-    t.addEventListener("keydown", (e) => {
-      if (!word || e.isComposing) return;
-      const rows = [...list.children];
-      if (e.key === "Escape") hide();
-      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        on = (on + (e.key === "ArrowDown" ? 1 : on < 0 ? 0 : -1) + rows.length) % rows.length;
-        rows.forEach((r, i) => r.setAttribute("aria-selected", String(i === on)));
-        rows[on].scrollIntoView({ block: "nearest" });
-      } else if (e.key === "Enter" && on >= 0) pick(rows[on]);
-      else return;
-      e.preventDefault();
-    });
-  }
-  // A press on the list must not take the caret out of the text.
-  $("tgs").addEventListener("mousedown", (e) => e.preventDefault());
-  suggest($("mb"));
 
   function openMemo(id) {
     hub.open = id;
@@ -229,7 +58,7 @@ export function mountMemos(host, { api, base = () => "", auth = () => ({}), conn
   // A memo is written where it is read: the title is always a field, and a tap on the text turns
   // it into one, on the same paper.
   function drawOne() {
-    hideTags();
+    hub.hideTags();
     const m = hub.get(hub.open);
     const f = face(m);
     const near = hub.memos.filter((o) => o !== m && (linked(m, hub.memos).includes(o) || linked(o, hub.memos).includes(m)));
@@ -258,7 +87,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     };
     if (!writing) return peek();
     hub.draft.names = words.names;
-    suggest($("nb"));
+    hub.suggest($("nb"));
     $("nb").addEventListener("input", keep);
     // The tools act on the caret, so a press on them must not take it away.
     page.querySelector(".tl").onmousedown = (e) => e.preventDefault();
@@ -354,7 +183,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
         const now = hub.get(m.id);
         // The answer to an earlier try may have been lost: then it is already there.
         if (now && now.content === content && titleOf(now) === name) return true;
-        const copy = await create({ title: fields.title ?? m.title ?? "", content, near: now || m });
+        const copy = await hub.create({ title: fields.title ?? m.title ?? "", content, near: now || m });
         if (!copy.memo) return hub.say("다른 곳에서 먼저 바뀌었고, 지금 적은 글은 아직 저장하지 못했어요"), false;
         hub.say("다른 곳에서 먼저 바뀌어서, 지금 적은 글은 새 메모로 붙였어요");
         if (hub.open === m.id) hub.open = copy.memo.id;
@@ -452,7 +281,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     if (line !== undefined) return toggle(Number(line));
     if (tag) {
       shut();
-      return seekOn(true, "#" + tag);
+      return hub.seekOn(true, "#" + tag);
     }
     const m = hub.memos.find((o) => titleOf(o) === link && o.id !== hub.open);
     m ? openMemo(m.id) : hub.say("그 제목의 메모가 없어요");
@@ -472,7 +301,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     if (put) return mark(t, put);
     if (act === "memo") return pickLink(t);
     if (act === "find") return findIn(t);
-    const full = t.id === "nb" ? hub.draft.body : written();
+    const full = t.id === "nb" ? hub.draft.body : hub.written();
     // Below the line where the caret is, counted in the whole memo.
     const above = t.id === "nb" && hub.draft.head !== null ? hub.draft.head.split("\n").length : 0;
     const n = t.value.slice(0, t.selectionEnd).split("\n").length - 1;
@@ -543,10 +372,10 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   function add(line) {
     const t = $("mb");
     const [old, caret] = [t.value, t.selectionStart];
-    const next = insert(written(), line, below);
+    const next = insert(hub.written(), line, below);
     below = next.spot;
     const words = short(next.text);
-    held = words.names;
+    hub.held = words.names;
     t.value = words.shown;
     // The caret stays with the words it was at.
     const end = words.shown.split("\n").slice(0, next.spot.at + 1).join("\n").length;
@@ -639,8 +468,8 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
         break;
       }
     }
-    if (id || !after || (all && ups.some((u) => !u.memo))) return;
-    after = false;
+    if (id || !hub.after || (all && ups.some((u) => !u.memo))) return;
+    hub.after = false;
     $("save").textContent = "저장하기";
     // Something that did not arrive is for the owner to decide about first.
     if (all) $("save").click();
@@ -707,7 +536,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   let looking = false;
   // From a memo it reads what is saved, so that comes first.
   async function findIn(t) {
-    if (t.id === "mb") return search(bare(written()).trim() || $("mt").value.trim(), null);
+    if (t.id === "mb") return search(bare(hub.written()).trim() || $("mt").value.trim(), null);
     if (!(await finish())) return;
     drawOne();
     const m = hub.get(hub.open);
@@ -855,7 +684,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
   root.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
   $("mnote").lastChild.onclick = hub.load;
 
-  Object.assign(hub, { drawHits, drawOne, left, openMemo, shut });
+  Object.assign(hub, { drawOne, left, openMemo, shut, ups, use });
 
   hub.render();
   return {
@@ -874,7 +703,7 @@ ${same.length ? `<h3>같은 태그 ${same.length}</h3><div class="near">${same.m
     },
     compose() {
       if (hub.open && !hub.draft) shut();
-      if (hub.seeking && !hub.open) seekOn(false);
+      if (hub.seeking && !hub.open) hub.seekOn(false);
       if (!hub.open) $("mt").focus();
     },
   };
