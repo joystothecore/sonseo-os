@@ -180,8 +180,16 @@ function applyEnergyMode(mode) {
   calendar?.render();
 }
 
+// Asked for by index.html before this file arrived. Good for one read while the app opens.
+let earlyTasks = window.earlyTasks;
 async function apiFetch(path, opts = {}) {
   const { timeoutMs = 8000, ...fetchOpts } = opts;
+  if (earlyTasks && path === "/api/tasks" && !fetchOpts.method) {
+    const early = earlyTasks;
+    earlyTasks = null;
+    const res = performance.now() < 30_000 ? await early.catch(() => null) : null;
+    if (res?.ok) return res;
+  }
   const headers = { "content-type": "application/json", ...(fetchOpts.headers || {}) };
   if (state.devJwt) {
     headers["cf-access-jwt-assertion"] = state.devJwt;

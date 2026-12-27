@@ -125,7 +125,7 @@ function changes(row, input, today, initialNotes) {
   return body;
 }
 
-export function taskModel({ request, defaultList, extractTime, now, today }) {
+export function taskModel({ request, defaultList, extractTime, now, today, memory = {} }) {
   const view = (row, slot) => present(row, slot, extractTime);
 
   async function pages(endpoint, options = {}) {
@@ -182,18 +182,25 @@ export function taskModel({ request, defaultList, extractTime, now, today }) {
     }
   }
 
-  async function readAll(options, archive = true) {
-    const lists = await discover();
-    const groups = await Promise.all(lists.map(async (list, slot) => {
+  // With `ahead`, the lists known from last time are read while Google is asked which lists
+  // there are. That answer still decides: when it differs, the right lists are read again.
+  async function readAll(options, archive = true, ahead = false) {
+    const read = lists => Promise.all(lists.map(async (list, slot) => {
       if (!list || (!archive && slot === 4)) return [];
       const rows = await pages(path(list), options);
       return rows.filter(row => !row.deleted).map(row => ({ row, list, slot }));
     }));
-    return { lists, entries: groups.flat() };
+    const known = ahead ? memory.lists : null;
+    const early = known && read(known);
+    early?.catch(() => {});
+    const lists = await discover();
+    memory.lists = lists;
+    const same = known && lists.every((list, slot) => list === known[slot]);
+    return { lists, entries: (await (same ? early : read(lists))).flat() };
   }
 
   async function board(archive = true) {
-    const { entries } = await readAll({ showCompleted: "false", showHidden: "false" }, archive);
+    const { entries } = await readAll({ showCompleted: "false", showHidden: "false" }, archive, true);
     const tasks = [], archived = [];
     // Morning fallback consumes the first candidate. Keep sibling order within each list.
     const order = [3, 0, 1, 2, 4];

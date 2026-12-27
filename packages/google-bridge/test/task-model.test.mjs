@@ -352,3 +352,38 @@ test("a whole task is deleted only when asked for as it was seen, subtasks first
   assert.deepEqual(writes.slice(2).map(w => w.id), ["s2", "a"]);
   assert.equal(rows["@default"].length, 0);
 });
+
+test("known lists are read together with the list of lists, and a changed list is read again", async () => {
+  const oauthClient = { getAccessToken: async () => "fake" };
+  let lists = [{ id: "one", title: "1순위" }];
+  const rows = { "@default": [{ id: "a", title: "가" }], one: [{ id: "b", title: "나" }], two: [{ id: "c", title: "다" }] };
+  let running = 0, log = [], broken = "";
+  // Each worker request makes its own adapter; the sign-in client is what they share.
+  const board = () => createLiveGoogleCalendarTasks({ oauthClient, fetchFn: async (url) => {
+    const list = decodeURIComponent(new URL(url).pathname.match(/\/lists\/([^/]+)\/tasks/)?.[1] ?? "");
+    log.push([list || "lists", running++]);
+    await new Promise((r) => setTimeout(r, 5));
+    running--;
+    if (broken && list === broken) return new Response(null, { status: 404 });
+    return Response.json({ items: list ? rows[list] : lists });
+  } }).listTaskBoard();
+  const ids = async () => (await board()).tasks.map((t) => t.id).sort();
+
+  assert.deepEqual(await ids(), ["a", "b"]);
+  assert.equal(log[0][0], "lists");
+  assert.equal(log[1][1], 0, "the first time it has to wait for the names");
+
+  log = [];
+  assert.deepEqual(await ids(), ["a", "b"]);
+  assert.equal(log.length, 3);
+  assert.deepEqual(log.map(([, n]) => n), [0, 1, 2], "all three at the same time");
+
+  // The list was removed and made again under the same name.
+  lists = [{ id: "two", title: "1순위" }];
+  broken = "one";
+  assert.deepEqual(await ids(), ["a", "c"]);
+
+  // A list that cannot be read still fails the whole answer.
+  broken = "two";
+  await assert.rejects(board(), { taskCode: "GOOGLE_TASKS_READ_FAILED" });
+});
