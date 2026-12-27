@@ -1,243 +1,32 @@
-import {
-  iso,
-  md,
-  off,
-  group as grp,
-  tree,
-  selected,
-  patch,
-  day,
-  chain,
-  split,
-  sorts,
-  slots,
-  dates,
-  dead,
-  ownDay,
-  plannedDate,
-  autoLength,
-  clampLength,
-  lengthChoices,
-  openSubtasks,
-  pickedLength,
-  taskLength,
-} from "./tasks-model.js";
 import { hm, todayKst } from "./now-model.js";
-import { lightTasks } from "./today-model.js";
 import { targets } from "./overdue-model.js";
-export const esc = (s) =>
-  String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
-export const valid = (d) =>
-  d?.ok && !d.degraded && Array.isArray(d.tasks) && Array.isArray(d.archived);
-export function message(code) {
-  return (
-    {
-      TASK_CONFLICT: "다른 곳에서 바뀌어서 다시 불러왔어요.",
-      TASK_SAVED_NOT_MOVED: "내용은 저장됐지만 순위는 바꾸지 못했어요.",
-      TASK_SUBTASKS_DETACHED: "하위 할 일이 떨어졌을 수 있어요.",
-      PROVIDER_WRITE_UNCERTAIN_NO_RETRY:
-        "저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.",
-      TASK_DEADLINE_NOT_SAVED: "마감일이 저장되지 않았어요.",
-    }[code] || "저장하지 못했어요. 다시 확인해 주세요."
-  );
-}
-export function attempt(last, data) {
-  const signature = JSON.stringify(data);
-  return last?.signature === signature
-    ? last
-    : { signature, key: crypto.randomUUID() };
-}
-export function queue() {
-  let tail = Promise.resolve(),
-    pending = 0,
-    version = 0;
-  return {
-    stamp: () => version,
-    current: (v) => !pending && v === version,
-    busy: () => pending > 0,
-    run(fn) {
-      pending++;
-      version++;
-      const result = tail.then(fn).finally(() => pending--);
-      tail = result.catch(() => {});
-      return result;
-    },
-  };
-}
-export async function reopen(state, send) {
-  for (const id of state.done) {
-    const r = await send(id, "reopen");
-    if (!r.ok) state.failed.push(r);
-  }
-}
-export async function push(ids, state, send) {
-  state.done = [];
-  state.failed = [];
-  for (const id of ids) {
-    if (state.undo) break;
-    const r = await send(id, "complete");
-    const done = r.completed_ids || [];
-    state.done.push(
-      ...done.filter((k) => k === id),
-      ...done.filter((k) => k !== id),
-    );
-    if (!r.ok) state.failed.push(r);
-  }
-  if (state.undo) await reopen(state, send);
-  state.finished = true;
-}
-export async function save(old, x, send, onCreated = () => {}) {
-  const update = patch(old, x);
-  for (const s of x.sub)
-    if (!s.id && s.key) s.id = old?.sub.find((z) => z.key === s.key)?.id;
-  let id = x.id;
-  async function write(key, verb, data, token) {
-    const r = await send(key, verb, data, token);
-    if (!r.ok) throw r;
-    return r.task?.id || key;
-  }
-  async function addSub(s, parentId) {
-    s.id = await write(null, "create", { parent_id: parentId, title: s.t, rank: s.rank }, s.key);
-    if (!s.id) throw { code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
-    s.parentId = parentId;
-    s.sub = [];
-  }
-  if (!old) {
-    const created = await write(null, "create", update, x.key);
-    if (!created) throw { code: "PROVIDER_WRITE_UNCERTAIN_NO_RETRY" };
-    // From here on the task exists, also when a subtask below fails.
-    onCreated(created);
-    // Google puts each new subtask first, so the last one goes in first.
-    for (const s of [...(x.sub || [])].reverse()) await addSub(s, created);
-    return created;
-  }
-  if (Object.keys(update).length) id = await write(id, "update", update);
-  const order = [];
-  for (const s of old.sub) {
-    if (!x.sub.some((z) => z.id === s.id)) await write(s.id, "delete");
-    else order.push(s.id);
-  }
-  for (const s of x.sub.filter((s) => s.id)) {
-    const prev = old.sub.find((z) => z.id === s.id);
-    if (!prev) throw { code: "TASK_CONFLICT" };
-    const fields = {};
-    for (const k of ["t", "rank"])
-      if (s[k] !== prev[k]) fields[k === "t" ? "title" : k] = s[k];
-    if (Object.keys(fields).length) await write(s.id, "update", fields);
-  }
-  for (const s of x.sub.filter((s) => !s.id)) await addSub(s, id);
-  for (const [i, s] of x.sub.entries()) {
-    if (order[i] === s.id) continue;
-    await write(s.id, "reorder", { previous_id: x.sub[i - 1]?.id || null });
-    if (order.includes(s.id)) order.splice(order.indexOf(s.id), 1);
-    order.splice(i, 0, s.id);
-  }
-  return id;
-}
+import { demoTasks } from "./tasks-demo.js";
+import { esc, TASKS_HTML } from "./tasks-html.js";
+import {
+  autoLength, chain, clampLength, dates, day, dead, group as grp, iso, lengthChoices, md, off,
+  openSubtasks, ownDay, patch, pickedLength, plannedDate, selected, slots, sorts, split,
+  taskLength, tree
+} from "./tasks-model.js";
+import { attempt, message, push, queue, reopen, save, valid } from "./tasks-save.js";
+import { lightTasks } from "./today-model.js";
+
+export { esc } from "./tasks-html.js";
+export { valid, message, attempt, queue, reopen, push, save } from "./tasks-save.js";
+
 export function mountTasks(host, api, connected, publish, onComplete) {
   const root = host.attachShadow({ mode: "open" });
   const $ = (id) => root.getElementById(id);
-  root.innerHTML = `<link rel="stylesheet" href="/tasks.css"><main><div class="top"><h1><button id="home">할 일</button></h1><button id="add" aria-label="할 일 추가"><svg viewBox="0 0 18 18"><path d="M9 2v14M2 9h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button></div>
-<div class="dial" id="dial" role="tablist" aria-label="보기">
-<div id="lbs"></div><button id="push">PUSH</button></div><div class="base"></div>
-<div class="sw" id="sw" role="radiogroup" aria-label="정렬"><i id="th"></i><button role="radio" id="s0">우선순위순</button><button role="radio" id="s1">시간순</button><button role="radio" id="s2">최근 추가순</button></div><div id="notice" role="status"></div><div id="list"></div><div id="soft" hidden><p id="sfp"></p><div id="sfl"></div><button type="button" id="sfb"></button></div></main>
-<div id="toast" role="status" hidden><span></span><button>되돌리기</button></div>
-<dialog id="dlg"><form id="form"><div class="hd"><h2 id="dt">할 일 추가</h2><button type="button" id="x" aria-label="닫기">✕</button></div>
-<div class="tt"><input id="title" aria-label="제목" placeholder="할 일 제목" required  autocomplete="off"><button type="button" id="star" aria-label="별표"><svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5l-5.9 3.1 1.2-6.5L2.5 9.5l6.6-.9z"/></svg></button></div>
-<div class="f"><label for="date">날짜</label><input id="date" type="date"><div class="ch" id="dch"></div></div>
-<div class="f"><label for="time">시간</label><input id="time" type="time"><div class="ch" id="tch"></div><small id="night" hidden></small></div>
-<div class="f" id="lrow"><span>걸리는 시간</span><div class="ch" id="lch"></div></div>
-<div class="f"><label for="dead">마감일</label><input id="dead" type="date"></div>
-<div class="f"><span>우선순위</span><div class="ch" id="ranks"></div></div>
-<div id="children"></div><label class="ml" for="memo">메모</label><textarea id="memo" placeholder="메모 입력"></textarea>
-<div class="bt"><button type="button" id="done">완료 처리</button><button id="save">저장</button></div></form></dialog>
-`;
-  const T = (t, d, time, rank, o = {}) => ({
-    t,
-    d: d == null ? "" : iso(d),
-    time,
-    rank,
-    star: !!o.s,
-    dl: o.dl == null ? "" : iso(o.dl),
-    m: o.m || "",
-    sub: o.sub || [],
-    u: o.u,
-  });
-  const init = {
-    mode: 1,
-    tab: 0,
-    open: [],
-    chk: ["2"],
-    groups: [],
-    box: false,
-    items: [
-      T("공연 의상 고르기", 0, "12:00", 1, { s: 1, dl: 0, u: 5 }),
-      T("은행 서류 보내기", 0, "12:00", 1, { u: 9 }),
-      T("악기 수리점 전화", 0, "12:00", 2, {
-        m: "픽업 가능한 날짜 물어보기",
-        u: 12,
-      }),
-      T("택배 접수", 0, "12:00", 2, { u: 3 }),
-      T("합주곡 정리하기", 0, "14:00", 1, {
-        s: 1,
-        dl: 3,
-        m: "세트리스트 초안을 보고 순서를 정한다.\n1. 첫 곡은 템포가 빠른 곡으로\n2. 중간에 쉬어가는 곡 하나\n3. 마지막 곡 후보 두 개 비교",
-        sub: [
-          ["후보곡 여섯 개 듣기", 1],
-          ["멤버에게 순서 공유", 0],
-        ],
-        u: 11,
-      }),
-      T("메일함 정리", 0, "", 3, { u: 7 }),
-      T("장보기", 1, "19:00", 2, {
-        sub: [
-          ["우유", 0],
-          ["달걀", 0],
-          ["세제", 0],
-        ],
-        u: 10,
-      }),
-      T("합주실 예약", 1, "", 1, { dl: 1, u: 8 }),
-      T("공연 포스터 확인", 3, "15:00", 1, {
-        s: 1,
-        dl: 5,
-        m: "인쇄소에 보내기 전에 날짜와 장소 확인",
-        u: 6,
-      }),
-      T("서랍 정리", 4, "", 3, { u: 2 }),
-      T("책장 정리", null, "", 0, { u: 4 }),
-      T("신청서 제출", -2, "", 1, {
-        dl: -1,
-        m: "증명사진 파일 첨부하기",
-        u: 1,
-      }),
-      T("기타 줄 주문", -3, "", 2, { s: 1, u: 0 }),
-      T("사진 백업", -5, "", 0, { u: -1 }),
-      { ...T("겨울 옷 정리", -12, "", 3, { u: -2 }), arc: true },
-    ],
-  };
+  root.innerHTML = TASKS_HTML;
+  const S = demoTasks();
 
-  init.items.forEach((x, i) => {
-    x.id = String(i + 1);
-    x.len = null;
-    x.createdAt = String(x.u + 20);
-    x.sub = x.sub.map(([t, rank], j) => ({
-      id: x.id + "-" + j,
-      t,
-      rank,
-      sub: [],
-      parentId: x.id,
-    }));
-  });
-  let S = init,
-    ed,
-    original,
-    last,
-    ownLength = false,
-    blocked = false,
-    liveMode = false,
-    initialLoaded = false,
-    readId = 0;
+  let ed;
+  let original;
+  let last;
+  let ownLength = false;
+  let blocked = false;
+  let liveMode = false;
+  let initialLoaded = false;
+  let readId = 0;
   const listeners = new Set();
   const notify = () => {
     const snap = getState();
@@ -1174,6 +963,7 @@ export function mountTasks(host, api, connected, publish, onComplete) {
   }
   setInterval(midnight, 1000);
   document.addEventListener("visibilitychange", midnight);
+
   turn(0);
   refresh();
   // Without a date unless one is given.
